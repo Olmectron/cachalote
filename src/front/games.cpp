@@ -187,25 +187,30 @@ void Games::stop() {
     stopping = true, thread.join(), stopping = false, done = true;
 }
 
+u64 picture_now(const Stage &stage, WiiLayout &l, float seen_width, float seen_height, u32 tw, u32 th, std::vector<u32> &p) {
+    std::vector<u8> seen;
+    u32 w = 0, h = 0;
+    u64 detail = 1;
+    if (!stage.look(l, seen_width, seen_height, seen, w, h) || w < tw || h < th) return 0;
+    p.assign(tw * th, 0xFF000000);
+    for (u32 y = 0; y < th; y++) for (u32 x = 0; x < tw; x++) {
+        u32 sum[3]{}, n = 0;
+        for (u32 j = y * h / th; j < (y + 1) * h / th; j++) for (u32 i = x * w / tw; i < (x + 1) * w / tw; i++, n++) for (u32 b = 0; b < 3; b++) sum[b] += seen[4 * (j * w + i) + b];
+        u32 &q = p[y * tw + x];
+        for (u32 b = 0; b < 3; b++) q |= sum[b] / std::max(1u, n) << 8 * b;
+        if (x) for (u32 b = 0; b < 24; b += 8) detail += std::abs((int)(q >> b & 255) - (int)(p[y * tw + x - 1] >> b & 255));
+    }
+    return detail;
+}
 // Of what its icon does with time, the moment with the most to see
 static std::vector<u32> best_picture(const Stage &stage, WiiLayout &l) {
     std::vector<u32> best;
     u64 most = 0;
     stage.put(l, Stage::SECOND);  // (beside a channel's, which may be seen now)
     for (u32 k = 0; k < 6; k++) {
-        std::vector<u8> seen;
-        u32 w = 0, h = 0;
-        if (!stage.look(l, 170, 96, seen, w, h) || w < list::PIC_W) break;
-        std::vector<u32> p(list::PIC_W * list::PIC_H);
-        u64 detail = 0;
-        for (u32 y = 0; y < list::PIC_H; y++) for (u32 x = 0; x < list::PIC_W; x++) {
-            u32 sum[3]{}, n = 0;
-            for (u32 j = y * h / list::PIC_H; j < (y + 1) * h / list::PIC_H; j++) for (u32 i = x * w / list::PIC_W; i < (x + 1) * w / list::PIC_W; i++, n++) for (u32 b = 0; b < 3; b++) sum[b] += seen[4 * (j * w + i) + b];
-            u32 &q = p[y * list::PIC_W + x];
-            q = 0xFF000000;
-            for (u32 b = 0; b < 3; b++) q |= sum[b] / std::max(1u, n) << 8 * b;
-            if (x) for (u32 b = 0; b < 24; b += 8) detail += std::abs((int)(q >> b & 255) - (int)(p[y * list::PIC_W + x - 1] >> b & 255));
-        }
+        std::vector<u32> p;
+        const u64 detail = picture_now(stage, l, 170, 96, list::PIC_W, list::PIC_H, p);
+        if (!detail) break;
         if (detail > most * 11 / 10 || best.empty()) most = detail, best.swap(p);
         for (u32 n = 0; n < 60; n++) l.step();
     }

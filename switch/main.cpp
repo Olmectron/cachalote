@@ -37,10 +37,13 @@
 #include "../src/hw/joy.h"
 #include "../src/hw/platform.h"
 #include "../src/hw/system.h"
+#include "../src/icon/cover.h"
+#include "../src/icon/game.h"
 #include "../src/input/link.h"
 #include "../src/input/options.h"
 #include "../src/net/together.h"
 #include "../src/version.h"
+#include "home.h"
 #include "memory.h"
 #include "pads.h"
 
@@ -504,6 +507,15 @@ static s64 ahead() {
     return R_SUCCEEDED(timeToCalendarTimeWithMyRule((u64)time(nullptr), &day, &more)) ? more.offset : 0;
 }
 // ---- the menus
+static std::string g_self;                                           // this program's file
+static void type(std::string &text, const char *what) {  // the console's keyboard
+    SwkbdConfig k;
+    if (R_FAILED(swkbdCreate(&k, 0))) return;
+    char to[256] = {};
+    swkbdConfigMakePresetDefault(&k), swkbdConfigSetInitialText(&k, text.c_str()), swkbdConfigSetGuideText(&k, what), swkbdConfigSetHeaderText(&k, what), swkbdConfigSetStringLenMax(&k, 100);
+    if (R_SUCCEEDED(swkbdShow(&k, to, sizeof to)) && to[0]) text = to;
+    swkbdClose(&k);
+}
 static FrontHost front_host() {
     FrontHost h;
     h.home = k_home, h.root = "sdmc:", h.other_theme = "sdmc:/3ds-nx/theme.txt";
@@ -514,6 +526,8 @@ static FrontHost front_host() {
     h.docked = [] { return look_where(), g_docked; };
 #ifndef __SWITCH2__
     h.effects = true;
+    h.icon_there = home::installed, h.take_icon = home::remove, h.type = type, h.net = icon::new_net;
+    h.put_icon = [](const icon::Shortcut &s, const std::vector<u32> &picture, std::string &why) { return home::install(g_self.c_str(), s, picture, why); };
 #endif
     h.arrange = pads::arrange, h.link = k_together, h.now = [] { return (s64)time(nullptr) + ahead(); };
     return h;
@@ -974,6 +988,11 @@ static std::string play(Chosen &chosen) {
     ticks = armGetSystemTick();
     scribe::start();
     while (!s.quit) s.run_frame();
+    if (!program && s.frames > 600) {  // (for its icon in the HOME menu: icon/game.h)
+        std::vector<u8> seen;
+        u32 w = 0, h = 0;
+        if (last.on && s.gx->render->look(last.addr, seen, w, h)) icon::keep_seen(icon::seen_file(k_home, path), seen.data(), w, h, s.wide);
+    }
     scribe::stop();
     cores::stop(), appletSetMediaPlaybackState(false), sound::stop(), sound::advances = nullptr, prof::stop(s.code);
     s.gx_now(), stop_painter(s.gx->render), s.gx->render->share(nullptr), pads::linked = nullptr, g_link.reset();
@@ -1005,12 +1024,13 @@ static bool go_together(Chosen &c) {
 static char g_test[4096], *g_test_args[3];
 int main(int argc, char **argv) {
     const std::string came = moved::bring("sdmc:/" BEFORE, k_home);
-    for (const char *d : {"", "/games", "/saves", "/settings", "/cache", "/pictures", "/gba"}) mkdir((k_home + d).c_str(), 0777);
+    for (const char *d : {"", "/games", "/saves", "/settings", "/cache", "/pictures", "/gba", "/icons"}) mkdir((k_home + d).c_str(), 0777);
     // (the last three stay, for who tells of something that went wrong)
     remove((k_home + "/log-2.txt").c_str()), rename((k_home + "/log-1.txt").c_str(), (k_home + "/log-2.txt").c_str()), rename((k_home + "/log.txt").c_str(), (k_home + "/log-1.txt").c_str());
     scribe::file = fopen((k_home + "/log.txt").c_str(), "w");
     std::set_terminate(unexpected);
     LOG("Cachalote %s\n", VERSION);
+    if (argc > 0 && argv[0]) g_self = argv[0];
     if (!came.empty()) LOG("[moved] %s\n", came.c_str());
     if (FILE *f = argc < 2 ? fopen((k_home + "/test.txt").c_str(), "r") : nullptr) {
         if (fgets(g_test, sizeof g_test, f)) {
@@ -1025,7 +1045,9 @@ int main(int argc, char **argv) {
     std::string why;
     const char *const no = start_memory(argc < 3 || !strstr(argv[2], ":masks"), argc < 3 || !strstr(argv[2], ":small"));  // (tests: the other ways)
     Chosen c;
-    bool left = argc > 2 && !strcmp(argv[2], "again");  // (it asked for that, and had been chosen in the list)
+    // (it asked to be started again: it had been chosen in the list, or its icon in the HOME menu was)
+    const bool again = argc > 2 && (!strcmp(argv[2], "again") || !strcmp(argv[2], "itself"));
+    bool left = again && argv[2][0] == 'a';
     if (no) why = no;
     else {
         appletSetCpuBoostMode(ApmCpuBoostMode_Normal), g_held = argc > 2 && strstr(argv[2], ":held");
@@ -1033,11 +1055,21 @@ int main(int argc, char **argv) {
         if (name == "front") g_script.read(argc > 2 ? argv[2] : ""), argc = 1, name = "";
         theme::load(k_home + "/theme.txt", "sdmc:/3ds-nx/theme.txt"), filters::open({k_home + "/filters", "sdmc:/3ds-nx/filters"}), around::open(k_home + "/pictures");
         if (name.empty()) c = choose(), left = !c.path.empty();
-        else c.path = name[0] == '/' || name.find(':') != name.npos ? name : k_home + "/games/" + name, c.title = short_name(c.path);
+        else {
+            c.path = name[0] == '/' || name.find(':') != name.npos ? name : k_home + "/games/" + name;
+            // (an icon's game may have been put in another of the games' folders)
+            struct stat there;
+            if (name != "scenes" && stat(c.path.c_str(), &there)) {
+                Games g;
+                g.home = k_home, g.look();
+                for (const Game &o : g.all) if (!strcasecmp(o.file.c_str(), short_name(c.path).c_str())) { LOG("[moved] %s is %s\n", c.path.c_str(), o.path.c_str()), c.path = o.path; break; }
+            }
+            c.title = short_name(c.path);
+        }
         if (!c.path.empty()) {
             g_options = options_of(front_host(), c.path);
-            if (left && argc > 3) c.inside = argv[3];
-            if (argc > 2 && strcmp(argv[2], "again")) read_presses(argv[2]);
+            if (again && argc > 3) c.inside = argv[3];
+            if (argc > 2 && !again) read_presses(argv[2]);
             if (g_kind >= 0) g_options.controls.kind[0] = g_kind;
             else if (!g_presses.empty() && g_options.controls.kind[0] != controls::ADVANCE) g_options.controls.kind[0] = controls::GAMECUBE;  // (what they press is its)
             why = name == "scenes" ? play_scenes() : g_others >= 0 && !go_together(c) ? "The others weren't found." : play(c);
@@ -1050,7 +1082,8 @@ int main(int argc, char **argv) {
     if (!why.empty()) LOG("%s: %s\n", c.path.c_str(), why.c_str()), tell(why);
     // One program for each start, its memory and its code go with the process: after one that was chosen in the list, the list
     // again, or itself if it asked to be started again, as a console's button does, with the disc that was in
-    if (left && appletMainLoop() && envHasNextLoad() && argc > 0 && argv[0][0]) envSetNextLoad(argv[0], (std::string("\"") + argv[0] + (g_again.empty() ? "\"" : "\" \"" + c.path + "\" again \"" + g_again + "\"")).c_str());
+    if ((left || !g_again.empty()) && appletMainLoop() && envHasNextLoad() && !g_self.empty())
+        envSetNextLoad(g_self.c_str(), ("\"" + g_self + (g_again.empty() ? "\"" : "\" \"" + c.path + (left ? "\" again \"" : "\" itself \"") + g_again + "\"")).c_str());
     switch_sockets_close(), nvExit();
     if (scribe::file) fclose(scribe::file);
     return 0;

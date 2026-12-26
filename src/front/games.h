@@ -24,6 +24,8 @@ struct Game {
 };
 bool is_game(const std::string &file);
 std::string short_name(const std::string &path);  // Game::file
+// A layout as it is now, seen_width by seen_height of it, to tw by th points, and how much there is to see in it. 0: it couldn't be drawn
+u64 picture_now(const Stage &stage, WiiLayout &l, float seen_width, float seen_height, u32 tw, u32 th, std::vector<u32> &p);
 
 struct Games {
     std::string home;           // the program's folder: games, cache, folders.txt and common.key are there

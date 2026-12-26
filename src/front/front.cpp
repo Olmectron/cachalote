@@ -330,17 +330,18 @@ Options options_of(const FrontHost &host, const std::string &path) {
 }
 bool Front::settings(const Game &g) {
     Options o = options_of(host, g.path);
-    const int asked = settings(host, o, g.path, g.wii || g.program, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); });
+    const int asked = settings(host, o, g.path, g.wii || g.program, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); },
+        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr);
     fresh = true, in.held = ~0u;  // (the button that closed it isn't for what's under it)
-    return asked == Menu::START;
+    return asked == Menu::START && !over;
 }
-int Front::settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *)> &show) {
+int Front::settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *)> &show, const std::function<bool(bool)> &home) {
     std::vector<u32> px(1280 * 720);
     Canvas c{px.data()};
     Input in;
     const bool docked = host.docked();
     Menu m(o, wii, playing, docked);
-    m.alike = host.alike, m.effects = host.effects;
+    m.alike = host.alike, m.effects = host.effects, m.home = home ? 1 + home(false) : 0;
     std::vector<std::string> folders = {host.home + "/gba", host.home + "/roms/gba", host.home + "/roms", host.root + "/roms/gba", host.root + "/roms", host.root + "/gba", host.root + "/3ds-nx/roms/gba", host.root + "/3ds-nx/roms"};
     if (!wii && k_gba) cartridges::open(folders);
     int left = Menu::STAY;
@@ -361,6 +362,9 @@ int Front::settings(const FrontHost &host, Options &o, const std::string &path, 
         in.next(held, t);
         const Menu::Asked asked = m.keys(in);
         if (asked == Menu::ARRANGE && host.arrange) host.arrange(), m.changed = true;
+        if (asked == Menu::HOME) {
+            m.home = 1 + home(true), m.changed = true, in.held = ~0u;
+        }
         if (asked == Menu::FOR_ALL) {
             Options all = o;
             for (std::string &c : all.cartridge) c.clear();

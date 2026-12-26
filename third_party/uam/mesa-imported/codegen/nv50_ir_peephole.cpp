@@ -899,7 +899,8 @@ ConstantFolding::tryCollapseChainedMULs(Instruction *mul2,
             mul2->def(0).replace(mul1->getDef(0), false);
             mul1->saturate = mul2->saturate;
          } else
-         if (prog->getTarget()->isPostMultiplySupported(OP_MUL, f, e)) {
+         // (Cachalote) not where zero wins: nobody's seen both in one instruction
+         if (!mul1->dnz && prog->getTarget()->isPostMultiplySupported(OP_MUL, f, e)) {
             // c = mul a, b
             // d = mul c, imm   -> d = mul_x_imm a, b
             mul1->postFactor = e;
@@ -925,7 +926,7 @@ ConstantFolding::tryCollapseChainedMULs(Instruction *mul2,
       if (insn->op == OP_MUL && insn->dType == TYPE_F32)
          if (!insn->src(s2).mod && !insn->src(t2).getImmediate(imm1))
             mul2 = insn;
-      if (mul2 && prog->getTarget()->isPostMultiplySupported(OP_MUL, f, e)) {
+      if (mul2 && !mul2->dnz && prog->getTarget()->isPostMultiplySupported(OP_MUL, f, e)) {
          mul2->postFactor = e;
          mul2->setSrc(s2, mul1->src(t));
          if (f < 0)

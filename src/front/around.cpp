@@ -1,22 +1,13 @@
 // The holes are found as Toronja Loader finds those of its two screens, here for one: a picture made for one program serves the other.
 #include "around.h"
 
-#include <dirent.h>
 #include <strings.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
-#define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_STATIC
-#define STBI_ONLY_PNG
-#define STBI_ONLY_JPEG
-#define STBI_ONLY_BMP
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#include "../../third_party/stb/stb_image.h"
-#pragma GCC diagnostic pop
+#include "picture.h"
 
 namespace around {
 namespace {
@@ -105,15 +96,7 @@ Area flat_hole(const std::vector<u32> &px) {
 }  // namespace
 
 void open(const std::string &folder) {
-    g_folder = folder, g_list.clear();
-    if (DIR *d = opendir((folder + "/").c_str())) {
-        while (const dirent *e = readdir(d)) {
-            const char *dot = strrchr(e->d_name, '.');
-            if (e->d_name[0] != '.' && dot) for (const char *k : {".png", ".jpg", ".jpeg", ".bmp"}) if (!strcasecmp(dot, k)) g_list.push_back(e->d_name);
-        }
-        closedir(d);
-    }
-    std::sort(g_list.begin(), g_list.end(), [](const std::string &a, const std::string &b) { return strcasecmp(a.c_str(), b.c_str()) < 0; });
+    g_folder = folder, g_list = picture::in(folder);
 }
 static int place_of(const std::string &file) { return (int)(std::find(g_list.begin(), g_list.end(), file) - g_list.begin()); }
 std::string next(const std::string &file, int by) {
@@ -123,15 +106,11 @@ std::string next(const std::string &file, int by) {
 std::string name(const std::string &file) { return place_of(file) < (int)g_list.size() ? file.substr(0, file.rfind('.')) : ""; }
 
 bool read(const std::string &file, Around &to, bool wide) {
-    const auto no = [&](const char *why) { return LOG("[around] %s: %s\n", file.c_str(), why), false; };
-    FILE *f = fopen((g_folder + "/" + file).c_str(), "rb");
-    if (!f) return no("it isn't there");
-    int w = 0, h = 0, n = 0;
-    if (!stbi_info_from_file(f, &w, &h, &n) || w < 64 || h < 64 || (s64)w * h > 20000000) return fclose(f), no(w ? "it's too large, or too small" : "it isn't a picture that can be read");
-    u8 *const src = stbi_load_from_file(f, &w, &h, &n, 4);
-    fclose(f);
-    if (!src) return no("it can't be read");
-    to.px = fit(src, w, h), stbi_image_free(src);
+    std::vector<u32> src;
+    std::string why;
+    int w = 0, h = 0;
+    if (!picture::read(g_folder + "/" + file, w, h, src, why, 64)) return LOG("[around] %s: %s\n", file.c_str(), why.c_str()), false;
+    to.px = fit((const u8 *)src.data(), w, h);
     to.solid = std::all_of(to.px.begin(), to.px.end(), [](u32 p) { return p >> 24 == 255; });
     Area a = to.solid ? Area() : clear_hole(to.px);
     const bool clear = a.n;

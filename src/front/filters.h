@@ -1,4 +1,4 @@
-// Filters of the picture shown: the ten that come with the program (filter_texts.h) and any other in some folders. Each is a file with a function of
+// Filters of the picture shown: the twelve that come with the program (filter_texts.h) and any other in some folders. Each is a file with a function of
 // GLSL, the color of each point: Toronja Loader's readme says how one is written, and the same files do here (gx/shaders.cpp has what they can use).
 #pragma once
 #include <string>

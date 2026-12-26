@@ -16,6 +16,10 @@ What differs from uam's own tree (its license asks altered sources to be marked 
   `g_uam_keep_frontend` is set (uam_lib.cpp sets it), instead of freeing them after every shader.
 - `source/glsl_frontend.cpp`: Mesa's context is each thread's own instead of the only one, so several threads can compile at once
   (`tests/uamtest.cpp` checks that what comes out is the same).
+- `mesa-imported/c11/threads.h`: Mesa's locks were made nothing, as uam's command line has one thread. They're real, and all one (`source/uam_lib.cpp`): several threads that
+  started with nothing made wrote over each other's types, and what came out was wrong or nothing. `mesa-imported/compiler/glsl_types.cpp`: a type is taken from its table before the
+  lock is let go, not after
+- `source/compiler_iface.h`, `uam_lib.cpp`, `mesa-imported/codegen/nv50_ir_peephole.cpp`: a program can be asked for where a multiplication by zero is zero whatever the other number is
 - `sources.txt` lists what `switch/libs.sh` compiles, all into one object whose only visible names are `uam_compile_mem` and `uam_id` (from uam's meson files).
 
 `LICENSE` is uam's (zlib-style for uam's own files, Mesa's licenses for `mesa-imported/`).

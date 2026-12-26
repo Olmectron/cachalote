@@ -38,6 +38,7 @@ public:
 	DekoCompiler(pipeline_stage stage, int optLevel = 3);
 	~DekoCompiler();
 
+	void MulZeroWins() { m_info.io.mul_zero_wins = true; }  // (Cachalote: x * 0 is 0 whatever x is, as older chips multiply)
 	bool CompileGlsl(const char* glsl);
 	void OutputDksh(const char* dkshFile);
 	void OutputDkshMem(std::string& out);  // (3ds-nx: the same bytes, into memory)

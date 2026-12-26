@@ -37,10 +37,10 @@ const char *k_head = "#version 450\n#define BLOCK layout(std140, binding = 0)\n#
 const char *k_full_v = "layout(location = 0) out vec2 uv;\nvoid main() { uv = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); }\n";
 
 // Programs' parts made on two more threads. While the picture goes on, they take what time the painter's core and the reader's have left; when it
-// waits for them, the painter makes them too, and they go before who waits for it meanwhile. Each part is made twice, for a rare bad one, given to
-// the chip, would stop the console: both must be the same
+// waits for them, the painter makes them too, and they go before who waits for it meanwhile: on this system a thread has no turn while a more important
+// one wants its core, and one of them may hold what the compiler shares
 struct Makers {
-    struct Part { bool vertex; u64 id; std::string text; std::vector<u8> code[2]; u32 left = 2; bool good() const { return !code[0].empty() && code[0] == code[1]; } };
+    struct Part { bool vertex; u64 id; std::string text; std::vector<u8> code; };
     static bool compile(bool vertex, const std::string &text, std::vector<u8> &out) {
         void *d = nullptr;
         unsigned n = 0;
@@ -52,7 +52,7 @@ struct Makers {
         start();
         std::unique_lock l(mutex);
         going.push_back(std::make_unique<Part>(Part{vertex, id, std::move(text), {}}));
-        for (u32 k = 0; k < 2; k++) todo.push_back({going.back().get(), k});
+        todo.push_back(going.back().get());
         wake.notify_all();
     }
     void hurry() {  // until all those asked for are made
@@ -74,11 +74,11 @@ private:
     std::mutex mutex;
     std::condition_variable wake, ended;
     std::vector<std::unique_ptr<Part>> going, made;
-    std::deque<std::pair<Part *, u32>> todo;
+    std::deque<Part *> todo;
     bool over = false, tried = false;
     void put(bool first) {  // where they run, and before whom (0x3B: nobody)
         const u32 here = svcGetCurrentProcessorNumber();
-        for (u32 k = 0; k < started; k++) { const u32 on = (here + first + k) % 3; svcSetThreadCoreMask(helpers[k].handle, on, 1 << on), svcSetThreadPriority(helpers[k].handle, first ? 0x2D : 0x3B); }
+        for (u32 k = 0; k < started; k++) { const u32 on = (here + first + k) % 3; svcSetThreadCoreMask(helpers[k].handle, on, 1 << on), svcSetThreadPriority(helpers[k].handle, first ? 0x2B : 0x3B); }
     }
     void start() {
         if (tried) return;
@@ -91,11 +91,10 @@ private:
     }
     void work() {
         for (std::unique_lock l(mutex); !todo.empty() && !over;) {
-            const auto [p, k] = todo.front();
+            Part *const p = todo.front();
             todo.pop_front();
-            l.unlock(), compile(p->vertex, p->text, p->code[k]), l.lock();
-            if (--p->left) continue;
-            const auto at = std::find_if(going.begin(), going.end(), [p = p](const auto &x) { return x.get() == p; });
+            l.unlock(), compile(p->vertex, p->text, p->code), l.lock();
+            const auto at = std::find_if(going.begin(), going.end(), [p](const auto &x) { return x.get() == p; });
             made.push_back(std::move(*at)), going.erase(at);
             if (going.empty()) ended.notify_all();
         }
@@ -433,7 +432,7 @@ struct DkPainter final : Painter {
     void take_made() {
         for (const auto &p : makers.take()) {
             asked.erase(p->id);
-            if (p->good()) keep(p->id, p->code[0]), known[p->id] = std::move(p->code[0]);
+            if (!p->code.empty()) keep(p->id, p->code), known[p->id] = std::move(p->code);
             else failed.insert(p->id);  // (the slow way: `compile`)
         }
     }
@@ -773,7 +772,7 @@ struct DkPainter final : Painter {
     void filter(const std::string &text) {
         filter_made = false;
         if (text.empty()) return;
-        filter_program = {show_program.v, shader(false, "layout(binding = 8) uniform sampler2D map;\nlayout(binding = 9) uniform sampler2D old;\nlayout(std140, binding = 1) uniform P { vec4 shape; ivec4 modes; };\n#define number modes.x\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n" + filter_shader(text))};
+        filter_program = {show_program.v, shader(false, k_filter_head + filter_shader(text))};
         if (!(filter_made = filter_program.f->ok)) LOG("[filter] it can't be made: the picture stays as it is\n");
     }
     // ---- what's around the picture

@@ -22,5 +22,5 @@ int main() {
     fclose(stdout);
 }
 M
-${A}g++ $ARCH -std=gnu++20 -O2 -w -D__SWITCH__ -I. -I$NX/include $OUT/uamtest_main.cpp src/gx/shaders.cpp $EXTRA -specs=$NX/switch.specs build/libs/uam.o -L$NX/lib -lnx -o $OUT/uamtest.elf
+${A}g++ $ARCH -std=gnu++20 -O2 -w -D__SWITCH__ -I. -I$NX/include $OUT/uamtest_main.cpp src/gx/shaders.cpp switch/small.cpp $EXTRA -specs=$NX/switch.specs build/libs/uam.o -L$NX/lib -lnx -o $OUT/uamtest.elf
 $D/tools/bin/elf2nro $OUT/uamtest.elf $OUT/uamtest.nro; ls -la $OUT/uamtest.nro

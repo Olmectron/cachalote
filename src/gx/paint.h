@@ -88,6 +88,10 @@ Painter *new_dk_painter(u32 scale, void *window, const std::function<void()> &be
 
 // ---- what both painters use (shaders.cpp)
 std::string filter_shader(const std::string &text);  // with `map` and `old` (the picture and the one before), shape (its size and how much larger it's shown), number and uv declared before it
+inline constexpr const char *k_filter_head =         // (those of deko3d's painter)
+    "layout(binding = 8) uniform sampler2D map;\nlayout(binding = 9) uniform sampler2D old;\n"
+    "layout(std140, binding = 1) uniform P { vec4 shape; ivec4 modes; };\n#define number modes.x\n"
+    "layout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n";
 // Patterns of dots and lines need some of the screen's pixels for each of the picture's: at less than one and a third (528 lines on a screen of 720), there's no filter. quarters: the size it was drawn at
 inline bool filtered(const Shown &s, u32 w, u32 h, u32 quarters) { return s.w * quarters * 10 >= 53 * w && s.h * quarters * 10 >= 53 * h; }
 // A place of the console's frame buffer in ours, which has the scene in its first part: from, and to

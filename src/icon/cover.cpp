@@ -1,0 +1,87 @@
+#include "cover.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace icon {
+static bool picture(const std::string &f) { return !f.rfind("\x89PNG", 0) || !f.rfind("\xff\xd8\xff", 0); }
+
+int find_covers(const std::string &code, Net &net, const std::function<void(Cover &&)> &found, std::string &why) {
+    static constexpr struct { char region; const char *folders; } k_regions[] = {{'E', "US"}, {'J', "JA"}, {'K', "KO"}, {'Q', "KO"}, {'T', "KO"}, {'W', "ZH"}, {'R', "RU,EN"}, {'D', "DE,EN"},
+        {'F', "FR,EN"}, {'S', "ES,EN"}, {'I', "IT,EN"}, {'H', "NL,EN"}, {'U', "AU,EN"}, {'A', "US,EN,JA"}};
+    static constexpr struct { const char *folder, *name; } k_languages[] = {{"US", "American"}, {"EN", "English"}, {"FR", "French"}, {"DE", "German"}, {"ES", "Spanish"}, {"IT", "Italian"},
+        {"NL", "Dutch"}, {"PT", "Portuguese"}, {"RU", "Russian"}, {"AU", "Australian"}, {"JA", "Japanese"}, {"KO", "Korean"}, {"ZH", "Chinese"}, {"other", "other"}};
+    if (code.size() != 6) return 0;
+    std::string folders = "EN,FR,DE,ES,IT,NL,PT,RU,AU";  // (Europe's: P, X, Y, Z...)
+    for (const auto &r : k_regions) if (r.region == code[3]) folders = r.folders;
+    folders += ",other";
+    std::vector<std::string> had;
+    bool lost = false, first = true;  // lost: the net is gone, or the player is
+    const auto take = [&](const char *kind, const std::string &folder, const std::string &what) {
+        std::string file;
+        if (lost || net.stopped) return lost = true, false;
+        const int says = net.get(k_gametdb, std::string("/wii/") + kind + "/" + folder + "/" + code + ".png", file, why);
+        if (!says) return lost = true, false;
+        if (says != 200 || !picture(file)) return false;
+        // (many languages have the very same)
+        if (std::find(had.begin(), had.end(), file) == had.end()) had.push_back(file), found({what, std::move(file), !strcmp(kind, "coverfull")});
+        return true;
+    };
+    for (size_t at = 0; at < folders.size() && !lost;) {
+        const size_t e = std::min(folders.find(',', at), folders.size());
+        const std::string folder = folders.substr(at, e - at);
+        std::string language;
+        for (const auto &l : k_languages) if (folder == l.folder) language = std::string(" (") + l.name + ")";
+        at = e + 1;
+        if (!take("coverfull", folder, "Its cover" + language) && !take("cover", folder, "Its cover" + language)) continue;
+        if (std::exchange(first, false)) take("cover3D", folder, "Its box" + language), take("disc", folder, "Its disc" + language);
+    }
+    return (int)had.size();
+}
+
+void HttpAnswer::take(const char *p, size_t n) {
+    if (done || bad) return;
+    raw.append(p, n);
+    if (!head) {
+        const size_t end = raw.find("\r\n\r\n");
+        if (end == raw.npos) return void(bad = raw.size() > 64 << 10);
+        std::string h = raw.substr(0, end + 2);
+        if (h.rfind("HTTP/1.", 0)) return void(bad = true);
+        const int says = atoi(h.c_str() + std::min(h.find(' '), h.size()));
+        if (says / 100 == 1) return raw.erase(0, end + 4), take("", 0);  // (more to come)
+        status = says, head = true, at = end + 4;
+        for (char &c : h) c = (char)tolower((unsigned char)c);
+        const auto field = [&](const char *name) {
+            const size_t a = h.find(std::string("\r\n") + name + ":");
+            if (a == h.npos) return std::string();
+            const size_t b = h.find_first_not_of(' ', a + strlen(name) + 3);
+            return h.substr(b, h.find("\r\n", b) - b);
+        };
+        chunks = field("transfer-encoding") == "chunked", keep = field("connection") != "close";
+        const std::string length = field("content-length");
+        sized = !chunks && (!length.empty() || status == 204 || status == 304), size = strtoul(length.c_str(), nullptr, 10);
+        if (size > 32u << 20) return void(bad = true);
+    }
+    if (sized && raw.size() - at >= size) return body.assign(raw, at, size), finish();
+    while (chunks) {
+        const size_t line = raw.find("\r\n", at);
+        if (line == raw.npos) return;
+        const size_t part = strtoul(raw.c_str() + at, nullptr, 16);
+        if (part > 32u << 20 || body.size() > 32u << 20) return void(bad = true);
+        if (raw.size() < line + 2 + part + 2) return;
+        if (!part) return finish();
+        body.append(raw, line + 2, part), at = line + 2 + part + 2;
+    }
+    if (raw.size() > 34u << 20) bad = true;
+}
+void HttpAnswer::closed() {
+    if (done || bad) return;
+    keep = false;
+    if (head && !sized && !chunks) body.assign(raw, at, raw.npos), finish();
+    else bad = true;
+}
+void HttpAnswer::finish() {
+    done = true, raw = std::string();
+}
+
+}  // namespace icon

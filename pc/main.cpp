@@ -34,6 +34,9 @@
 #include "../src/front/screens.h"
 #include "../src/front/settings.h"
 #include "../src/front/stage.h"
+#include "../src/icon/cover.h"
+#include "../src/icon/package.h"
+#include "../src/input/jpeg_enc.h"
 #include "../src/gx/feeder.h"
 #include "../src/gx/gx.h"
 #include "../src/gx/render.h"
@@ -230,6 +233,45 @@ struct Scripted : FrontHost {
     }
     void tell() const { printf("%u pictures, %.1f ms each, %.1f at worst; %.1f s of sound\n", script.frame, all / std::max(1u, script.frame), worst, heard.size() / 96000.0); }
 };
+// Icons in a HOME menu that isn't there: the folder's keys.txt has the two keys, made up, and what would be installed goes to PREFIX.nsp. Its net
+// folder is the internet: net/HOST/PATH, a tenth of a second each
+struct NetFolder final : icon::Net {
+    std::string folder;
+    int get(const std::string &host, const std::string &path, std::string &body, std::string &why) override {
+        for (u32 k = 0; k < 10 && !stopped; k++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (stopped) return why = "stopped", 0;
+        FILE *f = fopen((folder + "/" + host + path).c_str(), "rb");
+        printf("[net] %s%s: %d\n", host.c_str(), path.c_str(), f ? 200 : 404);
+        if (!f) return 404;
+        body.resize(4 << 20), body.resize(fread(body.data(), 1, body.size(), f)), fclose(f);
+        return 200;
+    }
+};
+static void pretend_home(FrontHost &h, const std::string &out) {
+    static std::set<u64> there;
+    const std::string home = h.home;
+    if (access((home + "/keys.txt").c_str(), R_OK)) return;
+    h.icon_there = [](u64 id) { return there.count(id) > 0; }, h.take_icon = [](u64 id, std::string &) { return there.erase(id) > 0; };
+    h.put_icon = [=](const icon::Shortcut &s, const std::vector<u32> &picture, std::string &why) {
+        icon::Icon i{s.id, s.name, s.author, {}, "sdmc:/switch/cachalote/cachalote.nro", "\"sdmc:/switch/cachalote/cachalote.nro\" \"" + s.game + "\""};
+        icon::Keys keys;
+        icon::Package p;
+        jpeg_enc::encode((const u8 *)picture.data(), 256, 256, false, 92, i.picture);
+        if (!keys.load(home + "/keys.txt")) return why = "no keys", false;
+        if (!icon::make(i, keys, p, why)) return false;
+        if (FILE *f = fopen((out + ".nsp").c_str(), "wb")) fwrite(p.nsp.data(), 1, p.nsp.size(), f), fclose(f);
+        if (FILE *f = fopen((out + ".jpg").c_str(), "wb")) fwrite(i.picture.data(), 1, i.picture.size(), f), fclose(f);
+        printf("[icon] %016llx %s, %s: %s\n", (unsigned long long)s.id, s.name.c_str(), s.author.c_str(), i.args.c_str());
+        return there.insert(s.id).second;
+    };
+    h.type = [](std::string &name, const char *) { name += ", mine"; };
+    h.net = [=]() -> std::unique_ptr<icon::Net> {
+        if (access((home + "/net").c_str(), R_OK)) return nullptr;
+        auto n = std::make_unique<NetFolder>();
+        n->folder = home + "/net";
+        return n;
+    };
+}
 // All that comes before a game, as the console has it
 static int show_front(const std::string &home, const std::string &font, const std::string &keys, const std::set<u32> &shots, const std::string &out, const std::string &wav, u32 scale) {
     W = 1280, H = 720;
@@ -240,7 +282,7 @@ static int show_front(const std::string &home, const std::string &font, const st
     g_rgb = rgb.data();
     const Stage stage{s, W, H};
     Scripted h(home, font, keys, shots, out, g_rgb);
-    h.r = s.gx->render;
+    h.r = s.gx->render, pretend_home(h, out);
     filters::open({home + "/filters"}), around::open(home + "/pictures");
     Front front(stage, h);
     const std::string path = front.choose();

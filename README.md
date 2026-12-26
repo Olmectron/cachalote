@@ -115,6 +115,7 @@ needs none.
     sdmc:/cachalote/saves/       memory cards and the Wii's storage, one folder for each game
     sdmc:/cachalote/gba/         cartridges for the Game Boy Advances built in, .gba (the card's own roms/gba is looked in too)
     sdmc:/cachalote/common.key   only for encrypted Wii images
+    sdmc:/cachalote/icons/       pictures of yours for the games' icons in the HOME menu
     sdmc:/cachalote/theme.txt    the menus' colours (the first time, Toronja Loader's, if it's there)
     sdmc:/cachalote/cache/       each game's picture and name, read once. It can be deleted
     sdmc:/cachalote/log.txt      what happened the last time, the speed every five seconds, and where a fault was
@@ -135,12 +136,12 @@ In a game, + and − together stop it and open its settings over the picture; he
 Each game has its own, in `sdmc:/cachalote/settings`. The sections and their words are Toronja Loader's where both have the same thing. All of it can
 be changed while the game plays, but for a Wii game's shape: it looks at its television only when it starts.
 
-- **General**: *show FPS*, *show resolution*, *show clocks and load*, which go in a corner of the picture; "use these for every game" makes this game's settings those of every
+- **General**: *show FPS*, *show resolution*, *show clocks and load*, which go in a corner of the picture; *icon in the HOME menu* (below); "use these for every game" makes this game's settings those of every
   game that has none; "restore default options" puts them back
 - **Graphics**:
   - *resolution (handheld)* and *resolution (docked)*, one for each, from 1x to 4x of the console's 640x480. With *Auto*, it says which one that is
   - *dynamic resolution*: when the graphics chip can't keep up, scenes are drawn smaller, by quarters of the console's size, down to 75% or 50% of what's chosen
-  - *picture filter*: eleven come with the program (a television's tube, scanlines, a portable's screen, a sharper picture...); more can be put in
+  - *picture filter*: twelve come with the program (a television's tube, scanlines, a portable's screen, a sharper picture...); more can be put in
     `sdmc:/cachalote/filters`, and Toronja Loader's own folder is looked in too. Those that take long have a warning, and in a game it says how long
     the chosen one takes on this console
   - *frames in between*: a game that draws thirty pictures a second gets one more between each two, with everything halfway. It looks smoother, and each picture
@@ -164,6 +165,22 @@ be changed while the game plays, but for a Wii game's shape: it looks at its tel
 - **Multiplayer**: Toronja Link, and how the Game Boy Advances of other consoles come
 - **Advanced options**: *leave pictures out when late*: when the console can't keep up, a picture is left out now and then, so that the game doesn't slow down. Effects that
   build on the picture before may flicker. *Wait for new effects* and *exact colors*: see Speed
+
+### A game's icon in the HOME menu
+
+On a Switch 1 a game can be started from the HOME menu, without the homebrew menu and with all of the console's memory. X on the game in the list, *General*, *icon in the
+HOME menu*: it shows the pictures there are, one is chosen, X changes its name and Y fills the icon with it, and A installs it. The same place takes it out.
+
+The pictures come from the game itself (a disc's own, a Wii channel at several moments and its parts, the save's, those of its title when its files are of a kind that's known),
+the last one seen when the game was left, its name written on a card, and yours: PNG, JPEG or BMP files in `sdmc:/cachalote/icons`. One of yours named as the game's file goes first.
+With the console on the internet, its covers come from [GameTDB](https://www.gametdb.com) while you look; nothing is asked for before that, and all that's sent is the game's six letters.
+
+- It takes two keys of your own console, from `sdmc:/switch/prod.keys` (Lockpick_RCM makes that file). They're read when an icon is made, and go nowhere else
+- The icon starts this program with that file. If `cachalote.nro` is moved, it doesn't work any more; if the game is, it's looked for by its name in the games' folders
+- When the game is left, the console goes back to the HOME menu
+- The console installs nothing else: the game, its saves and its settings are the ones on the card
+- To play by local wireless, start the game in the same way on both consoles, from its icon or from the homebrew menu: they only find each other's rooms so
+- Not on the Switch 2
 
 ### Game Boy Advances built in
 
@@ -210,4 +227,5 @@ What they do unless you change it, with a full controller:
 ## Licence
 
 EUPL 1.2, and all of the code outside `third_party` is this project's own. In there, with their own licences: stb_image (public domain or MIT), deko3d (zlib) and uam, its shader
-compiler (zlib and Mesa's, MIT), both by devkitPro, with the changes their `README-toronja.md` tell. Not connected with Nintendo.
+compiler (zlib and Mesa's, MIT), both by devkitPro, with the changes their `README-toronja.md` tell. The small program inside a HOME menu's icon (`src/icon/main.nso`) is nx-hbloader (ISC,
+`src/icon/hbloader.txt`). Not connected with Nintendo.

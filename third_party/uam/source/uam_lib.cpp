@@ -1,6 +1,11 @@
 // Added for 3ds-nx (not part of uam): the compiler as a library, for a program that compiles its shaders on the console while it runs
 // (port/switch/dkgl.cpp's compile thread), in place of uam's command line (main.cpp, left out).
 #include "compiler_iface.h"
+#include <mutex>
+
+static std::recursive_mutex &shared() { static std::recursive_mutex m; return m; }  // (Mesa's types and built-in functions are all threads')
+extern "C" void uam_lock(void) { shared().lock(); }
+extern "C" void uam_unlock(void) { shared().unlock(); }
 
 extern bool g_uam_keep_frontend;  // compiler_iface.cpp
 static void keep_frontend() { static const bool once = g_uam_keep_frontend = true; (void)once; }  // (several threads may compile at once)
@@ -13,10 +18,11 @@ extern "C" int uam_compile_file(int vertex, const char *glsl, const char *dksh_p
     return 1;
 }
 
-// the same, the .dksh's bytes into memory (uam_free lets them go)
+// the same, the .dksh's bytes into memory (uam_free lets them go). vertex | 2: a multiplication by zero is zero whatever the other number is
 extern "C" int uam_compile_mem(int vertex, const char *glsl, void **data, unsigned *size) {
     keep_frontend();
-    DekoCompiler compiler{vertex ? pipeline_stage_vertex : pipeline_stage_fragment};
+    DekoCompiler compiler{vertex & 1 ? pipeline_stage_vertex : pipeline_stage_fragment};
+    if (vertex & 2) compiler.MulZeroWins();
     if (!compiler.CompileGlsl(glsl)) return 0;
     std::string out;
     compiler.OutputDkshMem(out);

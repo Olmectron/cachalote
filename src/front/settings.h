@@ -6,13 +6,14 @@
 #include "input.h"
 
 struct Menu {
-    enum Asked { STAY, CLOSE, LEAVE, START, ARRANGE, FOR_ALL };  // what whoever shows it must do
+    enum Asked { STAY, CLOSE, LEAVE, START, ARRANGE, FOR_ALL, HOME };  // what whoever shows it must do
     Menu(Options &o, bool wii, bool playing, bool docked);
     Asked keys(const Input &in);   // sixty times a second
     const ui::Screen &screen();    // as it is now
     bool changed = true;           // since it was last drawn
     bool effects = false;          // new effects can be made while the picture goes on
     bool alike = false;            // others are playing the same
+    int home = 0;                  // its icon in the HOME menu: 0 there can't be one, 1 it isn't there, 2 it is
     float cost = 0;                // ms the graphics chip takes to show a picture as it's chosen here, 0: not known
 
 private:

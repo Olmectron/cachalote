@@ -208,6 +208,9 @@ OpenGL's driver took 11 to 14 ms of the painter's core for each field. `paint_dk
 - The new ones of a packet are compiled together, before it's painted, by three threads (`Makers`): the painter's, and two on the cores of who waits for
   it meanwhile. 279 parts of three games took 6.8 s with one thread, and 39 s with three: they spent it giving `malloc`'s only lock to each other. With small
   memory of their own (`switch/small.cpp`) it's 4.4 s with one and 1.7 s with three, and what comes out is the PC's to the last bit (`tests/uamtest.cpp`).
+- Mesa's locks did nothing in uam, which only ever had one thread: the first parts made by several at once, with an empty cache, could come out wrong (each
+  of 40 cold starts had some on a PC, with 307 races told by ThreadSanitizer). Now they're real ones, what the compiler makes once is made before the others begin, and
+  the two that help go before those who only wait: one that held a lock could be left without its core. None in 40, and the same sum of all the parts
 - A draw never gives deko3d a base for its indexes: it would stay for the draws after it. The vertices are bound where they start instead.
 - Eleven recorded scenes were drawn by both on the console. Ten are the same to the last bit. The eleventh has a draw whose matrices were not in
   memory yet when the recording began, all its vertices on one line: rounding decides what's seen, and the PC's is a third picture.
@@ -332,8 +335,16 @@ All in `src/front`, the same on the PC and the console: a `FrontHost` gives it t
 - `around.h` reads the picture that goes around the game's and finds its hole. The renderer then puts what's shown there (`Renderer::around`), whatever place
   it's asked for, and draws the rest only where it's seen (`beside`): with a solid picture that costs what the black bars did
 
+- `home.cpp` is the chooser of a game's icon in the Switch's HOME menu, on what's in `src/icon`: `shot.h` (a picture, and the icon made of it: whole over itself out of
+  focus, or cut), `game.h` (those the game has), `cover.h` (those of the net) and `package.h` (the title that's installed: a small program with two arguments in it, a name and a
+  picture, encrypted and signed; the same bytes as Toronja Loader's maker gives for the same icon). A thread opens the disc and another asks the net; what a channel shows is drawn on
+  the menus' thread, at twelve moments, and those with little in them or alike are left out. `switch/home.cpp` installs it, `switch/net.cpp` asks by the console's own https.
+  The pictures of a title's files are found by the few headers many games share, wherever in a file they are, and only from files called title or logo.
+  On a PC, `cachalote --front` has a HOME menu that only pretends when its folder has a `keys.txt`, and `net/HOST/PATH` there plays the internet
+
 One renderer draws the menus and another, at the size chosen, the program. The memory is the same, cleared in between. When a program chosen in the list
-ends, the homebrew loader is asked to start this one again: its memory and the made code go with the process.
+ends, the homebrew loader is asked to start this one again: its memory and the made code go with the process. The words after the file's name say how it was
+started: `again FILE` goes back to the list when the game ends, `itself FILE` (a game that restarts itself, started from an icon) doesn't.
 
 `cachalote --front FONT --keys ... --shots ... FOLDER` goes through the menus on a PC, with buttons and touches at given pictures; with `--play`, it's the menu
 over a recorded picture. On the console, the arguments `front` and the same list of keys do it, and the log has the longest picture of each second.
@@ -406,6 +417,8 @@ then is what the program had no place for: the chip got all), and 64 KB go and c
   program's folder has them (`game.rvz 350-354:a,...`). Two things to keep for it: no `return` in the middle of a shader's `main`, and nothing static
   aligned to more than a page. What the graphics chip has used isn't given back to the program (`ChipMemory`): it can't be a thread's stack at once
 - `tests/controls.cpp` and `tests/between.cpp` try the controllers and the pictures in between with what's made up there.
+- `tests/icontest.sh` tries what an icon for the HOME menu is made of: the title against a sum that Toronja Loader's maker gives too, servers' answers in pieces, and
+  files with broken pictures, with the compiler's checks on.
 - `tests/zstdtest.cpp` compares the decoder with the system's library.
 - `tools/examples.sh` runs a folder of example programs and leaves a picture of each.
 - The runner (`pc/main.cpp`) takes buttons by field (`--keys`), so a run can be repeated: its clock is fixed and two runs leave the same

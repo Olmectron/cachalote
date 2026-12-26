@@ -6,7 +6,7 @@
 #include "screens.h"
 
 using namespace controls;
-enum { R_FPS, R_RESOLUTION, R_STATS, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_UPRIGHT, R_OWN, R_LINKED, R_ARRANGE,
+enum { R_FPS, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_UPRIGHT, R_OWN, R_LINKED, R_ARRANGE,
        R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
 
@@ -42,6 +42,7 @@ std::vector<Menu::Row> Menu::rows() const {
             add("Show FPS", on(o.show_fps), R_FPS, 0, "The frame rate, in a corner while the game plays. Many games draw 30 pictures a second and that's all of them: when the game itself is slower than it should be, its speed is beside it.");
             add("Show resolution", on(o.show_size), R_RESOLUTION, 0, "The resolution the game is drawn at, under the frame rate.");
             add("Show clocks and load", on(o.show_stats), R_STATS, 0, "The CPU's, the GPU's and the memory's clocks, and how busy each is, under the frame rate.");
+            if (home) add("Icon in the HOME menu", home == 2 ? "press A: take it out" : "press A: install it", R_HOME, 0, home == 2 ? "The game, its saves and its options stay on the card." : "To start the game from there, with a picture of your choice: the game's own, its cover from the internet or one of yours, in the card's cachalote/icons.");
             add("Use these for every game", sure == R_ALL ? "done" : "press A", R_ALL, 0, "Games without options of their own begin with all of these from now on.");
             add("Restore default options", sure == R_USUAL ? "press A again" : said.empty() ? "press A" : "done", R_USUAL, 0, "Puts every option of this game back as it was. Saves are not touched.");
             break;
@@ -210,6 +211,7 @@ Menu::Asked Menu::press(const Row &r, u32 down) {
         case R_NEXT: asking = k_next, ready = false, most = waited = 0; break;
         case R_ACTION: asking = r.which, ready = false, most = waited = 0; break;
         case R_ARRANGE: return ARRANGE;
+        case R_HOME: return HOME;
         case R_ALL: sure = R_ALL; return FOR_ALL;
         case R_USUAL: if (was == R_USUAL) o = {}, said = "Every option is as it was at first."; else sure = R_USUAL; break;
         case R_KIND_USUAL: c.usual(shown()), sure = R_KIND_USUAL; break;
