@@ -8,6 +8,9 @@
 #include <vector>
 
 #include "../disc/disc.h"
+#include "still.h"
+#include "store.h"
+#include "stream.h"
 #include "worker.h"
 #include "../ppc/translate.h"
 
@@ -79,16 +82,22 @@ struct System {
     Feeder *feeder = nullptr;
     Gx &gx_now();          // with all that was sent to it read: it may be another core's until then
     Disc *disc = nullptr;
+    // A game on more than one disc: the next of them, after the one that's in; null: there's none. Asked on the reader's thread, when the program stops
+    // the drive's motor, as it does to ask for another. The cover opens by itself then, and closes over that one
+    std::function<std::unique_ptr<Disc>(const Disc &now)> other_disc;
+    std::unique_ptr<Disc> changed, coming;  // the one that's in, if it isn't the first; and what `other_disc` said
+    void change_disc();
+    bool cover_open() const { return di[1] & 1; }
     Host host;
     bool reference = false;  // instructions one by one (ppc_step), not translated: the PC's way, and the check's
-    bool quit = false;
+    bool quit = false, again = false;  // the program is over; it asked to be started again
     Same *same = nullptr;    // (set before it starts)
     bool settled() const;    // nobody else is writing in memory now, and all consoles would say the same
 
     // ---- time, in processor cycles
     u32 hz() const { return wii ? 729000000 : 486000000; }
     u64 time() const { return cpu.now + (cpu.slice - cpu.cycles); }
-    enum Event { E_VIDEO, E_BEAM, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, EVENTS };
+    enum Event { E_VIDEO, E_BEAM, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, E_COVER, EVENTS };
     static constexpr u64 NEVER = ~0ull;
     u64 at[EVENTS];
     void schedule(Event e, u64 in);  // cycles from now
@@ -126,10 +135,11 @@ struct System {
     u32 frames = 0;
     FILE *trace = nullptr;  // with the reference: every call, indented by the stack's depth
     bool idle = false;  // the last slice was given up by a loop waiting for something
+    Still still;
     bool chip_waits = true;  // false: if the program has something else to do, it's told of the end of drawing when that was read, a bit late
 
     // ---- the units
-    u32 pi_cause = 0x10000, pi_mask = 0, fifo_base = 0, fifo_end = 0, fifo_write = 0;
+    u32 pi_cause = 0x10000, pi_mask = 0, pi_reset = 5, fifo_base = 0, fifo_end = 0, fifo_write = 0;
     std::vector<u8> pipe;             // what the processor wrote to the graphics FIFO in this slice
     void flush_pipe();
     void cp_run();
@@ -188,6 +198,7 @@ struct System {
     struct Card {
         std::vector<u8> data;  // empty: no card
         std::string path;
+        InPlace file;           // the keeper's, once the program goes
         u8 command = 0, status = 0x41;
         u32 pos = 0, addr = 0;
         bool interrupt = false, dirty = false;
@@ -199,8 +210,11 @@ struct System {
 
     u32 di[10]{};
     void disc_command();
+    void cover_event();
+    u32 di_error = 0;     // what the drive says when it's asked
+    u64 cover_job = 0;
     void di_interrupts();
-    u32 stream_on = 0;
+    DiscSound disc_sound{worker};  // (it's asked for after what the program reads)
 
     u32 ai_control = 0, ai_volume = 0, ai_count = 0, ai_when = 0;
     u64 ai_since = 0;
@@ -228,6 +242,7 @@ struct System {
     u64 disc_job = 0;
     std::atomic<bool> card_not_written[2]{};  // the last time: once more
     std::atomic<bool> disc_failed = false;
+    bool disc_when_read = false;  // the drive answers when the reading's done, whenever that is, and the program goes on meanwhile; otherwise in its time, the same always
     float remotes_loud = 0.6f;  // the remotes' speakers, beside the television's; 0: silent
     Ipc *ipc = nullptr;   // the Wii's second processor and its system, at a high level (hw/ios.cpp)
 };

@@ -7,14 +7,18 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
+#include "../hw/worker.h"
 #include "../input/link.h"
 #include "paint.h"
 
@@ -29,13 +33,14 @@ u64 fnv(const void *p, size_t n, u64 h = 14695981039346656037ull) {
 }
 constexpr u32 up(u32 v, u32 to) { return (v + to - 1) / to * to; }
 
-const char *k_head = "#version 450\n#define BLOCK layout(std140, binding = 0)\n#define WAY(n) layout(location = n)\n#define MAPS layout(binding = 0)\n";
+const char *k_head = "#version 450\n#define BLOCK layout(std140, binding = 0)\n#define WAY(n) layout(location = n)\n#define MAPS layout(binding = 0)\n#define EXACT\n";
 const char *k_full_v = "layout(location = 0) out vec2 uv;\nvoid main() { uv = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); }\n";
 
-// Programs' parts made by three threads at once: the painter's own, and two more on the cores of who waits for it meanwhile, behind them. Each part is
-// made twice, for a rare bad one, given to the chip, would stop the console: both must be the same
+// Programs' parts made on two more threads. While the picture goes on, they take what time the painter's core and the reader's have left; when it
+// waits for them, the painter makes them too, and they go before who waits for it meanwhile. Each part is made twice, for a rare bad one, given to
+// the chip, would stop the console: both must be the same
 struct Makers {
-    struct Part { bool vertex; u64 id; std::string text; std::vector<u8> code[2]; bool good() const { return !code[0].empty() && code[0] == code[1]; } };
+    struct Part { bool vertex; u64 id; std::string text; std::vector<u8> code[2]; u32 left = 2; bool good() const { return !code[0].empty() && code[0] == code[1]; } };
     static bool compile(bool vertex, const std::string &text, std::vector<u8> &out) {
         void *d = nullptr;
         unsigned n = 0;
@@ -43,15 +48,21 @@ struct Makers {
         if (!uam_compile_mem(vertex, text.c_str(), &d, &n)) return false;
         return out.assign((u8 *)d, (u8 *)d + n), uam_free(d), true;
     }
-    void make(std::vector<Part> &p) {  // all of them, done when it's back
+    void post(bool vertex, u64 id, std::string text) {
         start();
-        const u32 here = svcGetCurrentProcessorNumber();
-        for (u32 k = 0; k < started; k++) { const u32 on = (here + 1 + k) % 3; svcSetThreadCoreMask(helpers[k].handle, on, 1 << on); }
-        { std::unique_lock l(mutex); parts = &p, next = 0, left = 2 * p.size(), wake.notify_all(); }
-        work();
         std::unique_lock l(mutex);
-        ended.wait(l, [&] { return !left; }), parts = nullptr;
+        going.push_back(std::make_unique<Part>(Part{vertex, id, std::move(text), {}}));
+        for (u32 k = 0; k < 2; k++) todo.push_back({going.back().get(), k});
+        wake.notify_all();
     }
+    void hurry() {  // until all those asked for are made
+        { std::unique_lock l(mutex); if (going.empty()) return; }
+        put(true), work();
+        { std::unique_lock l(mutex); ended.wait(l, [&] { return going.empty(); }); }
+        put(false);
+    }
+    std::vector<std::unique_ptr<Part>> take() { std::unique_lock l(mutex); return std::exchange(made, {}); }
+    bool busy() { std::unique_lock l(mutex); return !going.empty(); }
     ~Makers() {
         { std::unique_lock l(mutex); over = true, wake.notify_all(); }
         for (u32 k = 0; k < started; k++) threadWaitForExit(&helpers[k]), threadClose(&helpers[k]);
@@ -62,28 +73,36 @@ private:
     u32 started = 0;
     std::mutex mutex;
     std::condition_variable wake, ended;
-    std::vector<Part> *parts = nullptr;
-    u32 next = 0, left = 0;
+    std::vector<std::unique_ptr<Part>> going, made;
+    std::deque<std::pair<Part *, u32>> todo;
     bool over = false, tried = false;
+    void put(bool first) {  // where they run, and before whom (0x3B: nobody)
+        const u32 here = svcGetCurrentProcessorNumber();
+        for (u32 k = 0; k < started; k++) { const u32 on = (here + first + k) % 3; svcSetThreadCoreMask(helpers[k].handle, on, 1 << on), svcSetThreadPriority(helpers[k].handle, first ? 0x2D : 0x3B); }
+    }
     void start() {
         if (tried) return;
         tried = true;
         for (Thread &t : helpers) {
-            if (R_FAILED(threadCreate(&t, [](void *me) { ((Makers *)me)->help(); }, this, nullptr, 0x100000, 0x2D, -2))) return;
+            if (R_FAILED(threadCreate(&t, [](void *me) { ((Makers *)me)->help(); }, this, nullptr, 0x100000, 0x3B, -2))) break;
             threadStart(&t), started++;
         }
+        put(false);
     }
     void work() {
-        for (std::unique_lock l(mutex); parts && next < 2 * parts->size();) {
-            const u32 at = next++;
-            Part &p = (*parts)[at / 2];
-            l.unlock(), compile(p.vertex, p.text, p.code[at & 1]), l.lock();
-            if (!--left) ended.notify_all();
+        for (std::unique_lock l(mutex); !todo.empty() && !over;) {
+            const auto [p, k] = todo.front();
+            todo.pop_front();
+            l.unlock(), compile(p->vertex, p->text, p->code[k]), l.lock();
+            if (--p->left) continue;
+            const auto at = std::find_if(going.begin(), going.end(), [p = p](const auto &x) { return x.get() == p; });
+            made.push_back(std::move(*at)), going.erase(at);
+            if (going.empty()) ended.notify_all();
         }
     }
     void help() {
         for (;;) {
-            { std::unique_lock l(mutex); wake.wait(l, [&] { return over || (parts && next < 2 * parts->size()); }); if (over) return; }
+            { std::unique_lock l(mutex); wake.wait(l, [&] { return over || !todo.empty(); }); if (over) return; }
             work();
         }
     }
@@ -187,6 +206,7 @@ struct DkPainter final : Painter {
         std::vector<Piece> pieces;
         std::vector<Garbage> garbage;
         std::vector<Times *> times;
+        u64 *counted = nullptr;  // tests: g_counted
     } slots[SLOTS];
     u32 slot = 0, piece_at = 0, drawn = 0;
     DkCmdBuf cmd = nullptr;
@@ -237,6 +257,12 @@ struct DkPainter final : Painter {
         const Data d = room(32, 32);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, d.gpu);
         slots[slot].times.back()->to[0] = (u64)d.cpu;
+        if (g_try & 0x100) {
+            static const DkCounter k_which[4] = {DkCounter_FragmentShaderInvocations, DkCounter_SamplesPassed, DkCounter_VertexShaderInvocations, DkCounter_InputVertices};
+            const Data c = room(64, 32);
+            for (u32 k = 0; k < 4; k++) dkCmdBufReportCounter(cmd, k_which[k], c.gpu + 16 * k);
+            slots[slot].counted = (u64 *)c.cpu;
+        }
         if (fence) dkCmdBufSignalFence(cmd, fence, false);
         dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmd)), dkQueueFlush(queue);
         if (!fence) begin_part();
@@ -247,6 +273,8 @@ struct DkPainter final : Painter {
         if (s.busy) {
             dkFenceWait(&s.fence, -1);
             u64 sum = 0;
+            if (s.counted) for (u32 k = 0; k < 4; k++) g_counted[k] = std::exchange(s.counted[2 * k], 0);
+            s.counted = nullptr;
             for (const Times *t : s.times) {
                 const u64 from = std::max(t->from[1], last_end), to = ((const u64 *)t->to[0])[1];
                 if (to > from && dkTimestampToNs(to - from) < 1000000000) {  // (one in many thousands wasn't written yet)
@@ -376,26 +404,57 @@ struct DkPainter final : Painter {
     u64 compiling = 0;
     FILE *keys = nullptr, *pack = nullptr;
     Makers makers;
-    void keep(u64 id, const std::vector<u8> &d) {  // on the card
+    u64 not_waited = 0;
+    bool first = true;
+    // What's new for the card goes there some seconds later, all at once and on another thread: while it writes, nobody reads the disc's image
+    std::vector<u8> new_keys, new_parts;
+    u64 new_since = 0, writing = 0;
+    Worker writer;
+    static void add(std::vector<u8> &to, const void *p, size_t n) { to.insert(to.end(), (const u8 *)p, (const u8 *)p + n); }
+    void keep(u64 id, const std::vector<u8> &d) {
         if (!pack) return;
         const u32 n = d.size();
         const u64 sum = fnv(d.data(), n);
-        fwrite(&id, 8, 1, pack), fwrite(&sum, 8, 1, pack), fwrite(&n, 4, 1, pack), fwrite(d.data(), 1, n, pack), fflush(pack);
+        if (!new_since) new_since = ticks_now();
+        add(new_parts, &id, 8), add(new_parts, &sum, 8), add(new_parts, &n, 4), add(new_parts, d.data(), n);
+    }
+    void write_new(bool all) {
+        if (!new_since || (!all && ticks_now() - new_since < 5 * armGetSystemTickFreq())) return;
+        new_since = 0;
+        writer.post([this, k = std::exchange(new_keys, {}), d = std::exchange(new_parts, {})] {
+            if (pack && !d.empty()) fwrite(d.data(), 1, d.size(), pack), fflush(pack);  // (first: a key whose parts aren't there is only made again)
+            if (keys && !k.empty()) fwrite(k.data(), 1, k.size(), keys), fflush(keys);
+        });
     }
     static u64 id_of(bool vertex, const std::string &text) { return fnv(text.data(), text.size(), vertex ? 1 : 2); }
-    // The parts of those that are new, before they're asked for one by one
-    void prepare(const std::vector<ShaderKey> &list) {
-        std::vector<Makers::Part> parts;
+    // The parts of those that are new. Made before they're asked for one by one, or, if the picture isn't to wait, some pictures later
+    std::unordered_map<u64, u32> asked;  // parts in the works
+    bool has(bool vertex, u64 id) const { return shaders[vertex].contains(id) || known.contains(id); }
+    void take_made() {
+        for (const auto &p : makers.take()) {
+            asked.erase(p->id);
+            if (p->good()) keep(p->id, p->code[0]), known[p->id] = std::move(p->code[0]);
+            else failed.insert(p->id);  // (the slow way: `compile`)
+        }
+    }
+    void prepare(const std::vector<ShaderKey> &list, bool now) {
+        take_made();
+        u32 n = 0;
         for (const ShaderKey &k : list) if (!made.contains(k)) for (const bool vertex : {true, false}) {
             std::string text = k_head + (vertex ? vertex_shader(k) : fragment_shader(k));
             const u64 id = id_of(vertex, text);
-            if (shaders[vertex].contains(id) || known.contains(id) || std::any_of(parts.begin(), parts.end(), [&](const auto &p) { return p.id == id; })) continue;
-            parts.push_back({vertex, id, std::move(text), {}});
+            if (has(vertex, id) || failed.contains(id)) continue;
+            n++;
+            if (asked.try_emplace(id, 0).second) makers.post(vertex, id, std::move(text)), compiled++;
         }
-        if (parts.empty()) return;
+        if (!n || !now) return;
         const u64 t0 = ticks_now();
-        makers.make(parts), compiled += parts.size(), compiling += ticks_now() - t0;
-        for (Makers::Part &p : parts) if (p.good()) keep(p.id, p.code[0]), known[p.id] = std::move(p.code[0]);  // (the others the slow way: `compile`)
+        makers.hurry(), take_made(), compiling += ticks_now() - t0;
+    }
+    std::unordered_set<u64> failed;
+    bool ready_made(const ShaderKey &k) const {
+        for (const bool vertex : {true, false}) if (const u64 id = id_of(vertex, k_head + (vertex ? vertex_shader(k) : fragment_shader(k))); !has(vertex, id) && !failed.contains(id)) return false;
+        return true;
     }
     static bool compile(bool vertex, const std::string &text, std::vector<u8> &out) {
         std::vector<u8> d;  // (until two in a row are the same)
@@ -440,10 +499,35 @@ struct DkPainter final : Painter {
         if (fresh) it->second = {shader(true, vertex_shader(k)), shader(false, fragment_shader(k))}, programs++;
         return &it->second;
     }
-    const Program *program_for(const ShaderKey &k) {
-        if (keys && !made.contains(k)) fwrite(&k.n, 4, 1, keys), fwrite(k.v, 4, k.n, keys), fflush(keys);
+    const Program *program_for(const ShaderKey &k) {  // null: it isn't made yet
+        if (const auto it = made.find(k); it != made.end()) return &it->second;
+        if (!ready_made(k)) return nullptr;
+        if (keys) add(new_keys, &k.n, 4), add(new_keys, k.v, 4 * k.n), new_since = new_since ? new_since : ticks_now();
         return make_program(k);
     }
+    ShaderKey want[2];  // the last draw's
+    // Whether what's drawn with a program that isn't made yet can be left out: it would be there again a moment later. Not if a copy of it stays, one to a
+    // place where there was none lately (a name or a face that's drawn once), or if the next picture is drawn over this one. A packet ends at a copy
+    // at the latest; when that one isn't in sight yet, what fills the picture is taken for the scene
+    std::deque<u32> copied;  // the last ones' places
+    bool cleared = false;    // the last picture was, once shown
+    bool can_wait(const Packet &p) {
+        const Copied *c = p.copies.empty() ? p.next : &p.copies[0];
+        bool can = cleared;
+        if (c) can = c->shown ? c->clear && c->clear_color : std::find(copied.begin(), copied.end(), c->to) != copied.end();
+        else for (const Draw &d : p.draws) {
+            const auto from = [&](u32 n) { return d.scissor[n] >> 12 & 0x7FF; };
+            if (d.uniforms >= 0) { const float *v = p.uniforms[d.uniforms].view; fills = std::fabs(v[0]) > 0.75f && std::fabs(v[1]) > 0.6f; }
+            can = can && fills && from(1) - from(0) > 480;
+        }
+        for (const Copied &x : p.copies) {
+            if (x.shown) { cleared = x.clear && x.clear_color; continue; }
+            copied.push_back(x.to);
+            if (copied.size() > 64) copied.pop_front();
+        }
+        return can;
+    }
+    bool fills = false;
     void remember(const std::string &path) {
         const std::string file = path.substr(0, path.rfind('/')) + "/shaders.bin";
         const u64 ours = fnv(uam_id(), strlen(uam_id()));
@@ -468,7 +552,7 @@ struct DkPainter final : Painter {
         const u64 t0 = ticks_now();
         const size_t had = known.size();
         std::vector<ShaderKey> list = read_keys(path, keys);
-        prepare(list);
+        prepare(list, true);
         for (const ShaderKey &k : list) make_program(k);
         LOG("[dk] %zu programs from other times, %zu parts on the card, %u made now, in %llu ticks\n", list.size(), had, compiled, (unsigned long long)(ticks_now() - t0));
     }
@@ -562,7 +646,7 @@ struct DkPainter final : Painter {
         tell_once(S_DEPTH, z & 1 ? z & 0x1F : 0, [&] { depth_state(z & 1, z >> 1 & 7, z >> 4 & 1); });
         const bool kept = (d.pixel & 7) == 1, alpha = kept && blend >> 4 & 1, color = blend >> 3 & 1;
         tell_once(S_BLEND, (blend & 0xFFE3) | kept << 16, [&] { blending(blend, kept); });
-        for (u32 k = 0; k < 2; k++) if (d.key[k] >= 0) program[k] = program_for(p.keys[d.key[k]]);
+        for (u32 k = 0; k < 2; k++) if (d.key[k] >= 0) program[k] = program_for(want[k] = p.keys[d.key[k]]);
         if (d.uniforms >= 0) {
             const DkGpuAddr u = put(&p.uniforms[d.uniforms], sizeof(Uniforms), DK_UNIFORM_BUF_ALIGNMENT);
             for (const DkStage s : {DkStage_Vertex, DkStage_Fragment}) dkCmdBufBindUniformBuffer(cmd, s, 0, u, up(sizeof(Uniforms), DK_UNIFORM_BUF_ALIGNMENT));
@@ -577,7 +661,11 @@ struct DkPainter final : Painter {
         // A constant alpha is written instead of the program's own, which the blending still uses: that takes a second pass for the alpha
         const bool own = alpha && !d.constant;
         tell_once(S_MASK, color | own << 1, [&] { masks((color ? DkColorMask_RGB : 0) | (own ? DkColorMask_A : 0)); });
+        if (g_try & 4) return;
+        if (g_try & 2) scissor_box(0, 0, 1, 1), told[S_SCISSOR] = ~0ull;
+        if (g_try & 8) masks(0), told[S_MASK] = ~0ull;
         if (use(program[0])) go();
+        else missing++;
         if (d.constant) {
             masks(DkColorMask_A), color_state(false);
             if (z & 1) depth_state(true, z >> 4 & 1 ? 2 : z >> 1 & 7, false);
@@ -599,11 +687,29 @@ struct DkPainter final : Painter {
     }
     void copy_pass(const Image &to, const Image &from, u32 samp, const PassUniforms &u) {
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
-        pass(to, copy_program, 0, to.w, to.h);
+        pass(to, copier(u.mode[0]), 0, to.w, to.h);
         bind_texture(PASS_UNIT, from, samp);
         dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, put(&u, sizeof u, DK_UNIFORM_BUF_ALIGNMENT), DK_UNIFORM_BUF_ALIGNMENT);
         dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    }
+    // One that does any copy asks thirteen things of every point, and four copies a field took as long as all that was drawn: each mode has its own, and
+    // the first is only for while that is made
+    static std::string copy_text(const std::string &mode) {
+        return "layout(binding = 8) uniform sampler2D map;\nlayout(std140, binding = 1) uniform P { vec4 rect; ivec4 modes; };\n#define mode " + mode +
+               "\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n" + k_copy_text;
+    }
+    std::unordered_map<s32, Program> copiers;
+    const Program &copier(s32 mode) {
+        if (const auto it = copiers.find(mode); it != copiers.end()) return it->second;
+        const std::string text = copy_text(std::to_string(mode));
+        const u64 id = id_of(false, k_head + text);
+        if (!patient && !has(false, id) && !failed.contains(id)) {
+            if (asked.try_emplace(id, 0).second) makers.post(false, id, k_head + text), compiled++;
+            return copy_program;
+        }
+        const Shader *f = shader(false, text);
+        return copiers[mode] = {copy_program.v, f->ok ? f : copy_program.f};
     }
     static constexpr u32 PASS_UNIT = 8;  // (the console's have the first eight)
     void copy(const Copied &c) {
@@ -701,8 +807,9 @@ struct DkPainter final : Painter {
         // (the crop is in the picture's own lines, the lowest first as all here: the screen turns it afterwards)
         if (sw != crop_w || sh != crop_h) crop_w = sw, crop_h = sh, dkSwapchainSetCrop(chain, 0, 0, sw, sh);
         const bool changed = s.copy && filter_made && filtered(s, copies[s.addr].w, copies[s.addr].h, copies[s.addr].quarters);
-        const bool larger = s.copy && 5 * copies[s.addr].w >= 6 * s.w;
-        pass(to, changed ? filter_program : larger ? mean_program : s.copy ? show_program : yuv_program, s.x, s.w, s.h, s.y);
+        const bool larger = s.copy && 5 * copies[s.addr].w * s.part[2] >= 6 * s.w;
+        const ::Place all = s.all();
+        pass(to, changed ? filter_program : larger ? mean_program : s.copy ? show_program : yuv_program, all.x, all.w, all.h, all.y);
         const float dark[4] = {0, 0, 0, 1};
         // Dark only where the picture won't be: writing the whole screen twice is time of the chip's memory
         const auto bare = [&](u32 x, u32 y, u32 w, u32 h) { if (w && h) scissor_box(x, y, w, h), dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, dark); };
@@ -710,15 +817,16 @@ struct DkPainter final : Painter {
         const u32 left = picture ? s.x : sw, right = picture ? std::min<u32>(sw, s.x + s.w) : sw;
         if (!around.w || !around.solid || s.bare || !picture) bare(0, 0, left, sh), bare(right, 0, sw - right, sh);
         if (picture && (u32)s.h < sh) bare(left, 0, right - left, sh);
-        scissor_box(0, 0, sw, sh);
         if (picture) {
+            if (s.copy && s.cut()) scissor_box(s.x, s.y, std::min(s.w, sw - std::min(sw, s.x)), std::min(s.h, sh - std::min(sh, s.y)));
+            else scissor_box(0, 0, sw, sh);
             bind_texture(PASS_UNIT, s.copy ? copies[s.addr] : yuv, sampler(s.copy ? LINEAR : NEAREST, NO_LIMIT, false));
             if (s.copy && last_shown != s.addr) shown_before = last_shown, last_shown = s.addr;
             if (changed) {
                 const Image &now = copies[s.addr];
                 const auto b = copies.find(shown_before);
                 const float w = now.w * 4.0f / now.quarters, h = now.h * 4.0f / now.quarters;
-                const PassUniforms u = {{w, h, s.w / w, s.h / h}, {(s32)number++}};
+                const PassUniforms u = {{w, h, all.w / w, all.h / h}, {(s32)number++}};
                 bind_texture(PASS_UNIT + 1, b == copies.end() ? now : b->second, sampler(LINEAR, NO_LIMIT, false));
                 dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, put(&u, sizeof u, DK_UNIFORM_BUF_ALIGNMENT), DK_UNIFORM_BUF_ALIGNMENT);
             }
@@ -753,7 +861,9 @@ struct DkPainter final : Painter {
 
     void paint(const Packet &p) override {
         if (!ok) return;
-        prepare(p.keys);
+        const bool wait = !can_wait(p) || patient;
+        prepare(p.keys, wait || first), first = false, write_new(false);
+        for (u32 k = 0; k < 2; k++) if (!program[k] && want[k].n) program[k] = program_for(want[k]);
         if (!p.uploads.empty()) {
             ready.clear();
             for (const Upload &u : p.uploads) ready.push_back(upload(p, u));
@@ -809,7 +919,7 @@ struct DkPainter final : Painter {
     // ---- start and end
     static void error(void *, const char *where, DkResult r, const char *what) { LOG("[dk] %s: %d, %s\n", where, (int)r, what); }
     DkPainter(u32 s, void *screen, std::function<void()> b, std::function<void()> a) : window(screen), before(b), after(a) {
-        size.start(4 * s);
+        size.start(4 * s), writer.background = true, writer.waited = &not_waited;
         DkDeviceMaker m;
         dkDeviceMakerDefaults(&m);
         m.cbDebug = error, m.cbAlloc = ChipMemory::take, m.cbFree = ChipMemory::give, m.flags = DkDeviceFlags_DepthMinusOneToOne | DkDeviceFlags_OriginLowerLeft;  // (as OpenGL has them)
@@ -849,7 +959,7 @@ struct DkPainter final : Painter {
     bool start_programs() {
         const Shader *v = shader(true, k_full_v);
         // The frame buffer's formats when it's copied: as paint.cpp has it
-        copy_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(std140, binding = 1) uniform P { vec4 rect; ivec4 modes; };\n#define mode modes.x\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_copy_text)};
+        copy_program = {v, shader(false, copy_text("modes.x"))};
         show_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_show_text)};
         mean_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_mean_text)};
         yuv_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_yuv_text)};
@@ -858,6 +968,7 @@ struct DkPainter final : Painter {
         return v->ok && tile_program.f->ok && copy_program.f->ok && show_program.f->ok && mean_program.f->ok && yuv_program.f->ok && over_program.f->ok;
     }
     ~DkPainter() override {
+        take_made(), write_new(true), writer.finish();
         if (keys) fclose(keys);
         if (pack) fclose(pack);
         if (queue) dkQueueWaitIdle(queue), dkQueueDestroy(queue);

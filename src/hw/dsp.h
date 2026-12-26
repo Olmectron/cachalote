@@ -11,7 +11,7 @@ struct System::Dsp {
     struct Mail { u32 v; bool interrupt; };
     std::deque<Mail> out;  // for the processor; one that interrupts does so when it becomes the first
     u32 last = 0;
-    enum { ROM, OTHER, AX, OWN, KEY } runs = ROM;
+    enum { ROM, OTHER, AX, OWN, EARLY, KEY } runs = ROM;  // EARLY: the first ones of OWN's family
     u32 rom_what = 0;      // the start program's command that waits for its value
     u32 iram = 0, iram_size = 0;
     u32 expects = 0;       // mails still to come
@@ -45,6 +45,7 @@ struct System::Dsp {
     u64 list_job = 0;
     void mixed(System &s, bool tell = true);
     void own_list(System &s);
+    void early(System &s, u32 mail);
     void own_part(System &s);
     void event(System &s);
     void joy_key(System &s, u32 at);

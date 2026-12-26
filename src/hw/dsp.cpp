@@ -39,9 +39,16 @@ void System::Dsp::start(System &s, bool back) {
         const u16 w = be16(s.ram(iram) + k);
         if (w == 0xBABE) runs = AX;
         if (w == 0xF355) runs = OWN;
+        if (w == 0x8888 && k + 6 <= iram_size && be16(s.ram(iram) + k + 4) == 0x1111) { runs = EARLY; break; }  // (one of them has the key too)
         if (w == 0xABBA) runs = KEY;
     }
-    LOG("[dsp] a program of %x bytes: %s\n", iram_size, runs == AX ? "AX" : runs == OWN ? "the maker's own" : runs == KEY ? "a Game Boy Advance's key" : "another");
+    LOG("[dsp] a program of %x bytes: %s\n", iram_size, runs == AX ? "AX" : runs == OWN ? "the maker's own" : runs == EARLY ? "the maker's own, an early one" : runs == KEY ? "a Game Boy Advance's key" : "another");
+    if (tell() && s.is_ram(iram, iram_size)) {  // (to be looked at)
+        char name[32];
+        snprintf(name, sizeof name, "dsp-%x.bin", iram_size);
+        if (FILE *f = fopen(name, "wb")) fwrite(s.ram(iram), 1, iram_size, f), fclose(f);
+    }
+    if (runs == EARLY) return send(s, 0x88881111, false);
     send(s, back ? 0xDCD10001 : 0xDCD10000, true);
     if (runs == OWN && !back) send(s, 0xF3551111, false);
 }
@@ -66,6 +73,7 @@ void System::Dsp::mail(System &s, u16 low) {
         else if (what == 0xD001) start(s);
         return;
     }
+    if (runs == EARLY) return early(s, m);
     // The program that runs gives its place to another, without the start program: ten words come, where to keep its data (three), the
     // other's code (address, length, where to), where it begins, and its data (three) if it had begun before
     if (!expects && m == 0xCDD10001) {
@@ -106,6 +114,29 @@ void System::Dsp::mail(System &s, u16 low) {
         if (expects) expects = 0, joy_key(s, m & PHYS), send(s, 0xDCD10003, true);
         else if (m >> 16 == 0xABBA) expects = 1;
     } else if (m >> 16 != 0xCDD1) send(s, 0xDCD10004, true);
+}
+
+// The early ones take each command as it comes, a mail and then its own, and say 8000 and where the command is in their
+// code. While they play, each part waits for a mail, whatever it says, and ends with an interrupt and no mail.
+void System::Dsp::early(System &s, u32 m) {
+    if (parts_left) return own_part(s);
+    const auto code = [&](u32 at) { return s.is_ram(iram + 2 * at, 2) ? be16(s.ram(iram + 2 * at)) : 0; };
+    if (!expects) {
+        list.assign(1, m);
+        const u32 c = m >> 24 & 0x7F, at = code(0x63 + 2 * c);
+        if (c == 2) expects = 2;
+        else for (u32 k = 0; k < 12; k++) {
+            if (code(at + k) == 0x02BF && code(at + k + 1) == 0x0051) expects++;  // (it calls what waits for one more)
+            if (code(at + k) == 0x029F) break;
+        }
+    } else expects--, list.push_back(m);
+    if (expects) return;
+    const u32 c = list[0] >> 24 & 0x7F;
+    if (c == 3) return;
+    if (c == 1 && list.size() == 5) voices_at = list[1], effects_at = list[4];
+    if (c == 2) parts_left = list[0] >> 16 & 255, out_volume = list[0] & 0xFFFF, out_left = list[1], out_right = list[2];
+    if (c == 12 && list.size() == 2) joy_key(s, list[1] & PHYS);
+    send(s, 0x80000000 | (c == 2 ? parts_left : 0x62 + 2 * c), false);
 }
 
 // A program sent to an Advance with no cartridge goes in cipher, and the sound processor makes the two words that begin it from the one the

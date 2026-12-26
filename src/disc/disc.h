@@ -12,7 +12,8 @@ struct Disc {
     // what the program sees: the disc itself on the GameCube, the game partition's decrypted data on the Wii
     bool wii = false;
     char id[7]{};
-    std::string title;
+    int number = 0;  // of a game on more than one: its place among them, from 0
+    std::string title, path;  // its name, and the image's
 
     struct File { std::string path; u64 at; u32 size; };
     std::vector<File> files();  // its file table

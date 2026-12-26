@@ -60,6 +60,7 @@ struct Renderer {
     virtual void sized(u32 least, u32 fixed = 0) { (void)least, (void)fixed; }
     virtual void largest(u32 scale) { (void)scale; }  // the frame buffer's pixels for each of the console's, from the next picture that starts from nothing
     virtual void slanted(u32) {}
+    virtual void patient(bool) {}    // pictures wait for programs that are new (paint.h); from any thread
     virtual u32 size(u32 *changes = nullptr) { (void)changes; return 0; }  // what it is now
     bool widen = false;              // a scene is drawn wider, for a screen of 16:9 (wide.h): `present` is given that place then
     bool skipping = false;           // what's being drawn is left out: its vertices needn't be read
@@ -68,7 +69,7 @@ struct Renderer {
     std::atomic<u32> made_between = 0, refused_between = 0;
     std::atomic<u64> thinking_between = 0;  // ticks
     u32 textures = 0;                // made so far
-    std::atomic<u32> programs = 0;
+    std::atomic<u32> programs = 0, missing = 0;  // missing: draws left out as their programs weren't made yet
     std::atomic<u64> painting = 0;   // ticks
     std::atomic<u64> chip = 0;       // ns the graphics chip worked, where it says
     std::atomic<u32> chip_showing = 0;  // and of the last one, to put it on the screen: its filter, above all
@@ -95,8 +96,15 @@ struct ShaderKeyHash {
     }
 };
 ShaderKey shader_key(const Gx &g, bool alpha_pass);
+// Colors aren't rounded to whole numbers at each of the combiners' stages, only where it could be seen: half the work, and a point in 255 away at times
+inline bool g_quick_colors = false;
 std::string vertex_shader(const ShaderKey &k);
 std::string fragment_shader(const ShaderKey &k);
+
+// Tests, on the scenes that were recorded: what's left out, to see what the chip's time goes to. 2: all but the vertices, 4: all that's drawn, 8: what's written,
+// 16: what a point's color is made of, 32: exact colors; and 256: what it counts: fragments, those that passed, vertices read and by the program
+inline u32 g_try = 0;
+inline u64 g_counted[4];
 
 // The programs' uniforms: one block, as std140 lays it out
 struct Uniforms {
@@ -107,6 +115,7 @@ struct Uniforms {
     float tex_scale[8][4];  // 1 / size of each texture map, and its size
     float coord_size[8][4]; // each coordinate's scale, in texels
     float color[4][4], konst[4][4];  // (whole numbers)
+    float color8[4][4], konst8[4][4];  // their lowest eight bits
     s32 ind[6][4];       // the indirect matrices' rows; w: the exponent
     float alpha_ref[4];  // the two references, the constant alpha, what's added to a depth texture
     s32 index[3][4];     // the matrices of vertices that don't name theirs: the place's, then each coordinate's

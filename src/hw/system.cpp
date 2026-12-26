@@ -89,10 +89,12 @@ void System::run_until(u64 t) {
                     case E_BEAM: beam_event(false); break;
                     case E_DEC: dec_pending = true, update_interrupts(); break;
                     case E_AUDIO: audio_event(); break;
+                    case E_COVER: cover_event(); break;
                     case E_DISC:
                         if (ipc && !ipc->reading.empty()) { ipc->disc_event(*this); break; }
+                        if (disc_when_read && !worker.ended(disc_job)) { schedule(E_DISC, hz() / 5000); break; }
                         worker.wait(disc_job);
-                        if (disc_failed.exchange(false)) { di[8] = 0x03023A00, di[0] |= 4, di[7] &= ~1u, di_interrupts(); break; }
+                        if (disc_failed.exchange(false)) { di_error = di[8] = 0x03023A00, di[0] |= 4, di[7] &= ~1u, di_interrupts(); break; }
                         if (di[7] & 2) di[5] += di[6], di[6] = 0;  // (programs count what's left of the length)
                         di[7] &= ~1u, di[0] |= 0x10, di_interrupts();
                         break;
@@ -114,6 +116,7 @@ void System::run_until(u64 t) {
             next = std::min(next, at[e]);
         }
         cpu.slice = cpu.cycles = (s32)std::max<s64>(1, (s64)(next - now));
+        if (!cpu.irq && still.waits(*this)) cpu.cycles = -1;
         while (cpu.cycles >= 0 && !quit) {
             if (cpu.irq & cpu.msr) {
                 if (pi_cause & pi_mask & 0x7FFF) exception(0x500);
@@ -158,6 +161,7 @@ void System::run_frame() {
 
 // ---- exceptions and interrupts
 void System::exception(u32 v) {
+    still.happened();
     cpu.srr0 = v == 0xC00 ? cpu.pc + 4 : cpu.pc;
     cpu.srr1 = cpu.msr & 0x87C0FFFF;
     cpu.msr &= ~(MSR_EE | MSR_PR | MSR_FP | MSR_IR | MSR_DR | MSR_RI | 0x0D00);
@@ -206,9 +210,12 @@ void sys_locked_dma(Cpu &c) {
 void System::code_changed(u32 a) {
     if (reference || code.pages[(a & PHYS) >> 12] == code.none) return;
     a &= PHYS & ~31u;
-    for (Code::Unit &u : code.units) {
+    std::vector<u32> &here = code.in_page[a >> 12];
+    std::erase_if(here, [&](u32 k) { return code.units[k].words.empty(); });
+    for (const u32 k : here) {
+        Code::Unit &u = code.units[k];
         const u32 lo = u.lo & PHYS, n = u.hi - u.lo;
-        if (a + 32 <= lo || a >= lo + n || u.words.empty()) continue;
+        if (a + 32 <= lo || a >= lo + n) continue;
         const u32 from = std::max(a, lo), to = std::min(a + 32, lo + n);
         if (!memcmp((u8 *)u.words.data() + (from - lo), mem + from, to - from)) continue;
         // All that was translated with it goes: blocks go on from one line into the next, and jump to each other without asking
@@ -221,7 +228,8 @@ void System::code_changed(u32 a) {
 static u32 part(u32 v, u32 a, u32 n) { return n == 4 ? v : n == 2 ? (a & 2 ? v & 0xFFFF : v >> 16) : v >> (24 - 8 * (a & 3)) & 255; }  // of a 32-bit register
 
 u32 System::read(u32 a, u32 n) {
-    const u32 p = a & PHYS;
+    u32 p = a & PHYS;
+    if (p >= PAGED) p = ppc_mapped(cpu, a) & PHYS;
     if (!(p >> HW_BIT & 1) || p >= 0x10000000) {
         if (!is_memory(p) || !is_memory(p + n - 1)) return 0;
         const u8 *m = mem + p;
@@ -255,6 +263,7 @@ u32 System::read(u32 a, u32 n) {
                 case 0x0C: return fifo_base;
                 case 0x10: return fifo_end;
                 case 0x14: flush_pipe(); return fifo_write;
+                case 0x24: return pi_reset;
                 case 0x2C: return 0x246500B1;
             }
             return 0;
@@ -328,7 +337,8 @@ u32 System::read(u32 a, u32 n) {
 }
 
 void System::write(u32 a, u64 v64, u32 n) {
-    const u32 p = a & PHYS;
+    u32 p = a & PHYS;
+    if (p >= PAGED) p = ppc_mapped(cpu, a) & PHYS;
     if (p < 0x08000000 || p >= 0x10000000) {
         if (!is_memory(p) || !is_memory(p + n - 1)) return;
         u8 *m = mem + p;
@@ -392,7 +402,10 @@ void System::write(u32 a, u64 v64, u32 n) {
                 case 0x0C: flush_pipe(); fifo_base = v & PHYS & ~31u; return;
                 case 0x10: flush_pipe(); fifo_end = v & PHYS & ~31u; return;
                 case 0x14: flush_pipe(); fifo_write = v & PHYS & ~31u; return;
-                case 0x24: LOG("[hw] the program asked for a reset (%x)\n", v); quit = true; end_slice(); return;
+                case 0x24:  // bit 0 off: the console starts again; bit 2: the drive
+                    if (v & 1) { if (!(v & 4)) di_error = 0; pi_reset = v; return; }
+                    LOG("[hw] the program asked for a reset (%x)\n", v), quit = again = true, end_slice();
+                    return;
             }
             return;
         case 0x40: mem_regs[r / 2 & 0x3F] = v; return;
@@ -434,7 +447,7 @@ void System::write(u32 a, u64 v64, u32 n) {
                 di[0] = (di[0] & 0x54 & ~v) | (v & 0x2A);
                 return di_interrupts();
             }
-            if (k == 1) { di[1] = (di[1] & 4 & ~v) | (v & 2); return di_interrupts(); }
+            if (k == 1) { di[1] = (di[1] & 4 & ~v) | (v & 2) | (di[1] & 1); return di_interrupts(); }
             if (k > 9) return;
             di[k] = v;
             if (k == 7 && v & 1) disc_command();
@@ -763,28 +776,13 @@ void System::card_open(u32 n) {
     if (host.saves.empty()) return;
     c.path = host.saves + (n ? "/card-b.raw" : "/card-a.raw");
     c.data.assign(2 << 20, 0xFF), card_format(c.data, sram + 0x14 + 12 * n, disc && disc->id[3] == 'J', ((u64)be32(ram(0x30D8)) << 32) + be32(ram(0x30DC)));  // 251 blocks
-    if (FILE *f = fopen(c.path.c_str(), "rb")) {
-        fseek(f, 0, SEEK_END);
-        const long size = ftell(f);
-        rewind(f);
-        if (size >= 1 << 19 && size <= 1 << 24 && !(size & (size - 1))) c.data.resize(size);
-        if (fread(c.data.data(), 1, c.data.size(), f) != c.data.size()) LOG("[card] %s is cut short\n", c.path.c_str());
-        fclose(f);
-    }
+    c.file.path = c.path, c.file.open(c.data);
 }
 void System::card_save(u32 n) {
     Card &c = cards[n];
     if (!c.dirty || c.path.empty()) return;
     c.dirty = false;
-    keeper.post([this, n, path = c.path, data = c.data] {
-    const std::string part = path + ".new";
-    FILE *f = fopen(part.c_str(), "wb");
-    if (!f) return LOG("[card] %s can't be written\n", part.c_str()), void(card_not_written[n] = true);
-    const bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
-    if (fclose(f) || !ok) return LOG("[card] %s wasn't written whole\n", part.c_str()), void(card_not_written[n] = true);
-    remove(path.c_str());
-    if (rename(part.c_str(), path.c_str())) card_not_written[n] = true;
-    });
+    keeper.post([this, n, &file = c.file, data = c.data] { if (!file.write(data)) card_not_written[n] = true; });
 }
 u32 System::exi_rom(u32 v, u32 bytes, bool out) {  // channel 0's chip: a command word, then its data
     u32 r = 0;
@@ -839,8 +837,8 @@ void System::disc_command() {
         case 0xA8: {
             const u64 from = (u64)di[3] << 2;
             const u32 n = std::min(di[6], di[4] ? di[4] : di[6]);
-            if (!disc || !is_ram(di[5], n)) {
-                di[8] = 0x03023A00, di[0] |= 4, di[7] &= ~1u;
+            if (!disc || !is_ram(di[5], n) || cover_open()) {
+                di_error = di[8] = cover_open() ? 0x01023A00 : 0x03023A00, di[0] |= 4, di[7] &= ~1u;
                 return di_interrupts();
             }
             disc_job = worker.post([this, from, to = ram(di[5]), n] { if (!disc->read(from, to, n)) disc_failed = true; });
@@ -848,13 +846,38 @@ void System::disc_command() {
             took = hz() / 2000 + (u64)n * hz() / (12 << 20);
             break;
         }
-        case 0xAB: case 0xE3: case 0xE4: break;
-        case 0xE0: di[8] = disc ? 0 : 0x01023A00; break;
-        case 0xE1: stream_on = !(di[2] >> 16 & 1) && di[4]; break;
-        case 0xE2: di[8] = 0; break;
+        case 0xE3: change_disc(); break;
+        case 0xAB: case 0xE4: break;
+        case 0xE0: di[8] = !disc || cover_open() ? 0x01023A00 : std::exchange(di_error, 0); break;
+        case 0xE1:
+            disc_sound.waits = !disc_when_read;
+            if (di[2] >> 16 & 1) disc_sound.stop();
+            else disc_sound.play(disc, (u64)di[3] << 2, di[4]);
+            break;
+        case 0xE2: di[8] = disc_sound.status(di[2] >> 16 & 255); break;
         default: LOG("[disc] command %08x\n", di[2]);
     }
     schedule(E_DISC, took);
+}
+
+// Its cover, when the program waits for another disc: open after a second, shut after one more, as if somebody had changed it
+void System::change_disc() {
+    if (!other_disc || !disc || wii || at[E_COVER] != NEVER) return;
+    cover_job = worker.post([this] { coming = other_disc(*disc); });
+    schedule(E_COVER, hz());
+}
+void System::cover_event() {
+    if (disc_when_read && !worker.ended(cover_job)) return schedule(E_COVER, hz() / 100);
+    worker.wait(cover_job);
+    if (!coming) return;
+    if (!cover_open()) di[1] |= 5, schedule(E_COVER, hz());
+    else {
+        worker.finish();
+        disc_sound.forget();
+        LOG("[disc] %s, disc %d is in the drive now\n", coming->id, coming->number + 1);
+        changed = std::move(coming), disc = changed.get(), di_error = 0, di[1] = (di[1] & ~1u) | 4;
+    }
+    di_interrupts();
 }
 
 // ---- sound: the streaming interface's sample counter, the DMA that plays, the audio memory
@@ -878,6 +901,7 @@ void System::audio_event() {  // one buffer done, or the first: the next one sta
         const u8 *m = ram(dma_at);
         for (u32 k = 0; k < blocks * 16; k += 2) out[k] = be16(m + 2 * k + 2), out[k + 1] = be16(m + 2 * k);  // (the right side is first)
         if (ipc && remotes_loud > 0) ipc->speakers(out.data(), blocks * 8, rate, remotes_loud);
+        if (disc_sound.on && ai_control & 1) disc_sound.add(disc, out.data(), blocks * 8, rate, ai_control & 2 ? 48000 : 32000, ai_volume);
         host.sound(out.data(), blocks * 8, rate);
     }
     schedule(E_AUDIO, (u64)std::max(blocks, 1u) * 8 * hz() / rate);
@@ -890,8 +914,10 @@ void System::aram_dma() {
     const bool out = ar_count >> 31;
     if (aram && is_ram(ar_mem, n) && n <= 16 << 20) {
         u8 *m = ram(ar_mem);
-        const u32 a = ar_addr & 0xFFFFFF, k = std::min(n, (16u << 20) - a);  // (past its end there's nothing)
+        const u32 a = ar_addr & 0x3FFFFFF, k = a < 16u << 20 ? std::min(n, (16u << 20) - a) : 0;  // (past its end there's nothing)
         out ? memcpy(m, aram + a, k) : memcpy(aram + a, m, k);
+        // Early programs find out its size with this setting, by which its first 4 MB come again after them
+        if (!out && (ar_size & 15) == 4 && a < 4u << 20) memcpy(aram + a + (4 << 20), m, std::min(k, (12u << 20) - a));
         if (out) memset(m + k, 0, n - k);
     }
     ar_mem += n, ar_addr += n, ar_count &= 0x80000000;

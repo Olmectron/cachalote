@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "store.h"
 #include "system.h"
 
 struct System::Ipc {
@@ -22,7 +23,7 @@ struct System::Ipc {
     std::map<u32, Open> devices;  // and files, by number
 
     // ---- nand.cpp
-    struct Node { bool dir = false; u8 rights[4]{3, 3, 3, 0}; u16 group = 0; u32 owner = 0; std::vector<u8> data; };
+    struct Node { bool dir = false; u8 rights[4]{3, 3, 3, 0}; u16 group = 0; u32 owner = 0; Blocks data; };
     std::map<std::string, Node> nodes;  // by their whole paths
     std::string file;                   // where it's kept
     bool dirty = false;
@@ -37,6 +38,11 @@ struct System::Ipc {
     void make_dirs(const std::string &path);
     void open_nand(System &s);
     void save_nand(Worker &worker);
+    std::map<std::string, Node> written;  // what the file has, and up to where it's good: the worker's, once the program goes
+    u64 good = 0;
+    static bool read_nand(const std::string &path, std::map<std::string, Node> &to, u64 &good);
+    static std::vector<u8> changes(const std::map<std::string, Node> &from, const std::map<std::string, Node> &to);
+    static bool write_whole(const std::string &path, const std::map<std::string, Node> &nodes, u64 &good);
     s32 fs_open(u32 &fd, const std::string &path, u32 mode);
     s32 fs(System &s, u32 what, u32 in, u32 in_size, u32 out, u32 room);
     s32 fs_vectors(System &s, u32 what, u32 ins, u32 outs, const Vectors &vec);

@@ -2,6 +2,7 @@
 // (paint_dk.cpp the Switch 1's graphics chip, by deko3d), on a thread of its own on the console. What goes from one to the other is a packet: all that's needed is in it, and nothing goes back but
 // the pixels a program asks for.
 #pragma once
+#include <cmath>
 #include <functional>
 #include <vector>
 
@@ -24,7 +25,17 @@ struct Copied {
     bool half, depth, clear, clear_color, clear_alpha, clear_depth, shown;
     float color[4], z;
 };
-struct Shown { u32 addr, raw, stride, width, height, w, h, x, y; bool copy, bare = false; u32 screen_w = 0, screen_h = 0; };  // y: from below; bare: narrower than its place, dark beside
+struct Shown {
+    u32 addr, raw, stride, width, height, w, h, x, y;
+    bool copy, bare = false;
+    u32 screen_w = 0, screen_h = 0;
+    float part[4] = {0, 0, 1, 1};  // what's seen of the copy: x, y from above, w, h. A program may leave out its borders
+    bool cut() const { return part[2] < 1 || part[3] < 1; }
+    Place all() const {            // where all of it would be
+        const float aw = w / part[2], ah = h / part[3];
+        return {(int)std::lround(x - part[0] * aw), (int)std::lround(y - (1 - part[1] - part[3]) * ah), (int)std::lround(aw), (int)std::lround(ah)};
+    }
+};  // y: from below; bare: narrower than its place, dark beside
 struct Surround { u32 raw, w, h; int inside[4]; bool solid; };  // w and h the screen's, 0: none any more; inside: in its pixels, from below  // height 0: nothing
 struct Peek { u32 x, y; bool depth; u32 *to; };
 struct Look { u32 addr; std::vector<u8> *to; u32 *w, *h; };
@@ -50,6 +61,7 @@ struct Packet {
     std::vector<ShaderKey> keys;
     std::vector<Uniforms> uniforms;
     std::string path;
+    const Copied *next = nullptr;  // the first copy after it, if it has none and that one is waiting to be painted too
     Pile<u8> vb, raw;
     Pile<u16> ib;
     void clear() {
@@ -62,11 +74,12 @@ constexpr u32 Sharing_H = 480;
 struct Painter {
     virtual ~Painter() = default;
     virtual void paint(const Packet &p) = 0;
-    std::atomic<u32> programs = 0;
+    std::atomic<u32> programs = 0, missing = 0;
     std::atomic<u64> gpu_ns = 0;  // that the chip worked, where it says
     std::atomic<u32> showing_ns = 0;  // the last picture shown, from its place in memory to the screen
     Sizer size;  // of the scene
     std::atomic<u32> slanted = 1;  // samples of a texture seen at a slant, at most: 1, as the program asks
+    std::atomic<bool> patient = false;  // pictures wait for programs that are new; otherwise what's drawn with them is left out until they're made
     struct Sharing *sharing = nullptr;  // who else wants the pictures shown (input/link.h)
 };
 Painter *new_painter(u32 scale, const std::function<void()> &shown);  // shown: called after each picture

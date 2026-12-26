@@ -42,6 +42,7 @@ constexpr u32 spr_off(u32 n) {
         case SPR_SRR1: return OFF(srr1);
         case SPR_SPRG0: case SPR_SPRG0 + 1: case SPR_SPRG0 + 2: case SPR_SPRG0 + 3: case SPR_HID0: case SPR_HID2: case SPR_DMAU: return OFF(spr) + 4 * n;
     }
+    if ((n & ~15u) == 528 || (n & ~15u) == 560) return OFF(spr) + 4 * n;  // (the memory's blocks: a program reads one a million times to pass the time)
     return n >= SPR_GQR0 && n < SPR_GQR0 + 8 ? OFF(gqr) + 4 * (n - SPR_GQR0) : ~0u;
 }
 
@@ -146,6 +147,7 @@ Effects effects(I i) {
         }
         case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47:
         case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55: case 56: case 57: case 60: case 61: break;
+        case 1: e.cr_write = 1 << (i.d() >> 2); break;  // (word())
         case 5: rare(); break;  // (not the processor's: System::widen_program)
         case 59:
             switch (i.x() & 31) {
@@ -199,6 +201,7 @@ void fp_effects(I i, u32 &rd, u32 &wr) {
         if (x == 535 || x == 567) wr = d;
         else if (x == 599 || x == 631 || x == 663 || x == 695 || x == 727 || x == 759 || x == 983) rd = d;
     } else if (op == 59) rd = abc, wr = d;
+    else if (op == 1) rd = 1u << i.b();
     else if (op == 63) {
         if (x == 0 || x == 32) rd = abc;
         else if (x == 12) rd = 1u << i.b(), wr = d;
@@ -266,7 +269,13 @@ struct Tr {
     std::vector<u32> entries_;
     bool pieces = false;  // what can be reached from one place, not a whole program
 
-    u32 word(u32 pc) const { return be32(mem + (pc & PHYS)); }
+    // (one that asks for the class of the last result is an instruction of ours when it's known whose: 1, the field it's for, 3 or 4, the register)
+    u32 word(u32 pc) const {
+        const u32 w = be32(mem + (pc & PHYS));
+        if ((w & 0xFC0007FE) != 0xFC000080 || (w >> 18 & 7) - 3 > 1) return w;
+        const u32 f = classed_by(mem, pc);
+        return f == ~0u ? w : 1u << 26 | (w & 0x03800000) | (w >> 18 & 7) << 16 | f << 11;
+    }
     u32 idx(u32 pc) const { return (pc - lo) >> 2; }
     bool inside(u32 pc) const { return pc - lo < hi - lo && !(flags[idx(pc)] & SKIP); }
 
@@ -771,6 +780,7 @@ struct Tr {
     void inst31(I i);
     void inst_fp(I i);
     void compare_fp(I i);
+    void class_fp(I i);
     void inst_ps(I i);
     void load_int(u32 g, Ea x, u32 size, bool sign, bool swap, bool upd);
     void store_int(u32 g, Ea x, u32 size, bool swap, bool upd);
@@ -918,7 +928,13 @@ void Tr::inst_fp(I i) {
             case 14: case 15: {
                 canon1(i.d());
                 const bool f = sg(i.b());
-                const u32 b = frd(i.b(), 30), dd = f ? 0 : D;
+                u32 b = frd(i.b(), 30), dd = f ? 0 : D;
+                if (i.x() == 14) {  // (nearly always the nearest; but some set another way for just this one)
+                    e(rr(FMOV | dd, V0, b)), e(ls(true, 2, T1, CTX, OFF(fpscr))), e(logic_imm(ANDS, T1, T1, 3)), e(BCOND | 7 << 5 | EQ);
+                    e(rr(FRINTM | dd, V0, b)), e(rr(FRINTP | dd, V1, b)), e(add_imm(SUBS, ZR, T1, 2)), e(fcsel(V0, V0, V1, HI) & ~(f ? D : 0));
+                    e(rr(FRINTZ | dd, V1, b)), e(fcsel(V0, V1, V0, LO) & ~(f ? D : 0));
+                    b = V0;
+                }
                 e(FCMP | dd | b << 16 | b << 5);
                 e(rr((i.x() == 14 ? FCVTNS : FCVTZS) | dd, T0, b));
                 e(movz(T1, 0x8000, 1)), e(csel(T0, T1, T0, VS));
@@ -975,6 +991,22 @@ void Tr::compare_fp(I i) {  // of the first halves
     Lazy l{Lazy::FLOAT, frd(a, 29), frd(b, 30), false};
     l.sgl = sg(a);
     set_lazy(i.d() >> 2, l);
+}
+
+void Tr::class_fp(I i) {  // the class of a result (word()), to a field of CR
+    const u32 f = i.d() >> 2, b = frd(i.b(), 30), dd = sg(i.b()) ? 0 : D;
+    lazy[f].kind = Lazy::NONE;
+    if (!(live_cr[idx(pc)] >> f & 1)) return;
+    e(rr(dd ? FMOV_XD : FMOV_WS, T2, b));
+    if (i.a() == 3) {  // what isn't a number, and -0: the only one that's its own negative with the sign on
+        e((dd ? X : 0) | dp(SUBS, ZR, ZR, T2)), e(cset(T0, VS));
+        e(FCMP | dd | b << 16 | b << 5), e(cset(T1, VS)), e(dp(ORR, T0, T0, T1));
+    } else {
+        e(dd ? bfm(0xD3400000, T2, T2, 52, 62) : ubfx(T2, T2, 23, 8)), e(add_imm(SUBS, ZR, T2, dd ? 2047 : 255)), e(cset(T2, EQ));
+        e(rr(FCMPZ | dd, 0, b));
+        e(movz(T0, 1)), e(movz(T1, 2)), e(csel(T0, T1, T0, EQ)), e(movz(T1, 4)), e(csel(T0, T1, T0, GT)), e(movz(T1, 8)), e(csel(T0, T1, T0, MI)), e(dp(ORR, T0, T0, T2));
+    }
+    e(ls(false, 0, T0, CTX, OFF(cr) + f));
 }
 
 void Tr::inst_ps(I i) {
@@ -1247,6 +1279,7 @@ void Tr::inst(u32 w) {
         return d;
     };
     switch (i.op()) {
+        case 1: return class_fp(i);
         case 3: return;
         case 4: return inst_ps(i);
         case 7: {
@@ -1402,7 +1435,7 @@ void Tr::inst(u32 w) {
                     if (host_gpr(g) < 0) e(ls(false, 2, h, CTX, OFF(gpr) + 4 * g));
                 } else e(rr(REV, T1, rd(g, T1))), reach(g, ls(false, 2, T1, b, off));
             }
-            if (!cold.empty() && cold.back().kind == C_RARE) cold.back().back = here();
+            if (dea.a != 1 && !cold.empty() && cold.back().kind == C_RARE) cold.back().back = here();
             if (load) for (u32 g = i.d(); g < 32; g++) {
                 for (auto &s : bases) if (s.g == g) s.g = ~0u;
                 known &= ~(1u << g);
@@ -1732,7 +1765,7 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         k.ring = (u64 *)(((uintptr_t)room + 8191) & ~(uintptr_t)8191) + 1024, k.ring[-2] = ~0ull;
     }
     for (u32 p = 0; p < 1u << 18; p++) k.pages[p] = k.none;  // (what was there before stays: only tests start twice)
-    k.units.clear(), k.sites.clear();
+    k.units.clear(), k.in_page.clear(), k.sites.clear();
     memset(k.ring, 0xFF, 4096);
     Tr t{k, nullptr, 0, 0, 0, (u32 *)rw, (u32 *)rw, (u32 *)(rw + cap)};
     auto place = [&] { return t.here() * 4; };
@@ -1874,6 +1907,7 @@ static bool finish(Code &k, Tr &t) {
         page[p >> 2 & 1023] = at0 + 4 * t.host[n];
     }
     k.size = (u32)((u8 *)t.at - k.rw);
+    for (u32 p = (t.lo & PHYS) >> 12; p <= ((t.hi - 1) & PHYS) >> 12; p++) k.in_page[p].push_back(k.units.size());
     k.units.push_back({t.lo, t.hi, at0, k.size - at0, {}});
     k.units.back().words.resize((t.hi - t.lo) / 4);
     memcpy(k.units.back().words.data(), t.mem + (t.lo & PHYS), t.hi - t.lo);

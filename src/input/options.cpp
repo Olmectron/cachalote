@@ -7,7 +7,7 @@
 
 using namespace controls;
 static const struct { const char *key; u32 most; u32 Options::*field; } k_numbers[] = {{"size.handheld", 4, &Options::handheld}, {"size.docked", 4, &Options::docked}, {"show.fps", 1, &Options::show_fps}, {"show.resolution", 1, &Options::show_size}, {"show.stats", 1, &Options::show_stats},
-    {"link", 2, &Options::link}, {"between", 1, &Options::between}, {"skip", 1, &Options::skip}, {"shape", 3, &Options::shape}, {"smaller", 2, &Options::smaller}, {"slanted", 2, &Options::slanted}, {"gba.wireless", 1, &Options::wireless}, {"gba.mirrored", 1, &Options::mirrored}, {"gba.unheard", 1, &Options::unheard}, {"remote.silent", 1, &Options::remotes_silent}};
+    {"link", 2, &Options::link}, {"between", 1, &Options::between}, {"skip", 1, &Options::skip}, {"wait.effects", 1, &Options::patient}, {"exact.colors", 1, &Options::exact}, {"shape", 3, &Options::shape}, {"smaller", 2, &Options::smaller}, {"slanted", 2, &Options::slanted}, {"gba.wireless", 1, &Options::wireless}, {"gba.mirrored", 1, &Options::mirrored}, {"gba.unheard", 1, &Options::unheard}, {"remote.silent", 1, &Options::remotes_silent}};
 static u32 number(const std::string &s) { return strtoul(s.c_str(), nullptr, 10); }
 
 JoyPlan Options::plan(bool wii) const {

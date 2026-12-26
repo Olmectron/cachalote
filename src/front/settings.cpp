@@ -7,7 +7,7 @@
 
 using namespace controls;
 enum { R_FPS, R_RESOLUTION, R_STATS, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_UPRIGHT, R_OWN, R_LINKED, R_ARRANGE,
-       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP };
+       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
 
 Menu::Menu(Options &o, bool wii, bool playing, bool docked) : o(o), wii(wii), playing(playing), docked(docked), shape(o.shape) {
@@ -115,6 +115,8 @@ std::vector<Menu::Row> Menu::rows() const {
         }
         case P_ADVANCED:
             add("Leave pictures out when late", on(o.skip), R_SKIP, 0, "When the console can't keep up, some pictures aren't drawn, and the game keeps its speed.");
+            if (effects) add("Wait for new effects", on(o.patient), R_PATIENT, 0, "An effect takes a moment to be made the first time it's seen. Off: the game goes on, and it's missing for that moment. On: the game stops until it's there. They're kept for other times.");
+            add("Exact colors", on(o.exact), R_EXACT, 0, "Off: colors are rounded only where it could be seen, which is much less work for the graphics chip. On: at each step, as the console's own does. It counts from the next start.");
     }
     return r;
 }
@@ -165,6 +167,8 @@ void Menu::change(const Row &r, int by) {
         case R_AROUND: o.around = around::next(o.around, by); break;
         case R_BETWEEN: o.between ^= 1; break;
         case R_SKIP: o.skip ^= 1; break;
+        case R_PATIENT: o.patient ^= 1; break;
+        case R_EXACT: o.exact ^= 1; break;
         case R_SMALLER: turn(o.smaller, by, 3); break;
         case R_SLANTED: turn(o.slanted, by, 3); break;
         case R_LAYOUT: if (const u32 n = advances()) turn(o.layout[n - 1], by, screens::count(n)); break;

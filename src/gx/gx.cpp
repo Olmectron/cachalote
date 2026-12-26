@@ -32,17 +32,26 @@ void Gx::record(const char *path) {
     fwrite(carry.data(), 1, carry.size(), recording);
 }
 bool Gx::play(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    bool ok = fread((u8 *)this + STATE_FROM, 1, STATE_SIZE, f) == STATE_SIZE && fread(sys.mem, 1, 0x01800000, f) == 0x01800000;
-    if (ok && sys.wii) ok = fread(sys.mem + 0x10000000, 1, 0x04000000, f) == 0x04000000;
+    std::vector<u8> all;
+    if (FILE *f = fopen(path, "rb")) {
+        fseek(f, 0, SEEK_END), all.resize(ftell(f)), rewind(f);
+        if (fread(all.data(), 1, all.size(), f) != all.size()) all.clear();
+        fclose(f);
+    }
+    return play(all);
+}
+bool Gx::play(const std::vector<u8> &all) {
+    const u8 *p = all.data(), *const end = p + all.size();
+    if (all.size() < STATE_SIZE + 0x01800000 + (sys.wii ? 0x04000000 : 0)) return false;
+    const auto take = [&](void *to, u32 n) { memcpy(to, p, n), p += n; };
+    take((u8 *)this + STATE_FROM, STATE_SIZE), take(sys.mem, 0x01800000);
+    if (sys.wii) take(sys.mem + 0x10000000, 0x04000000);
     dirty_xf = dirty_bp = dirty_reg = true, texture_time++;
     for (const Plan *&p : plans) p = nullptr;
     bases_known = false;
-    std::vector<u8> b(1 << 16);
-    for (size_t n; ok && (n = fread(b.data(), 1, b.size(), f));) feed(b.data(), n);
-    fclose(f), flush();
-    return ok;
+    for (; p < end; p += std::min<size_t>(end - p, 1 << 16)) feed(p, std::min<size_t>(end - p, 1 << 16));
+    flush();
+    return true;
 }
 
 void Gx::feed(const u8 *p, u32 n) {
@@ -145,7 +154,7 @@ void Gx::load_xf(u32 r, u32 n, const u8 *p) {
             if (r >= 0x600 && (r & 15) == 3) {
                 u32 &c = light_color[(r - 0x600) >> 4 & 7];
                 if (c != v) flush(), c = v, dirty_xf = true;
-            } else if (std::bit_cast<u32>(xf[r]) != v) flush(), xf[r] = f, dirty_xf = true;
+            } else if (std::bit_cast<u32>(xf[r]) != v) flush(), xf[r] = f, dirty_xf = true, dirty_reg |= r >= 0x5F4 && r < 0x600;  // (shader_key looks at that one)
         } else if (r >= 0x1000 && r < 0x1060) {
             u32 &x = xf_reg[r - 0x1000];
             if (x != v) flush(), x = v, dirty_reg = true;

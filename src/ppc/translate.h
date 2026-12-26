@@ -2,6 +2,7 @@
 // a text section needs no search for its functions: every word of it is translated. docs/design.md has the how and why.
 #pragma once
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "cpu.h"
@@ -18,6 +19,7 @@ struct Code {
     u32 enter = 0;          // where run() goes in
     struct Unit { u32 lo, hi; u32 host, host_size; std::vector<u32> words; };  // words: the PowerPC code it was made from
     std::vector<Unit> units;
+    std::unordered_map<u32, std::vector<u32>> in_page;  // which of them have words in each page of the memory: programs say what changed a line at a time
     u32 guest_words = 0, rare_words = 0;  // instructions translated, those of them left to ppc_rare
     // Whether the host's memory from Cpu::mem on is as programs see theirs, 4 GB with the memory at each of its addresses and nothing where
     // the hardware is. (The platform says so before code_init, and gives faults in the code to code_fault.) Then an access is one instruction.

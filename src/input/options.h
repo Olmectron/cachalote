@@ -11,6 +11,8 @@ struct Options {
     u32 show_fps = 0, show_size = 0, show_stats = 0;  // front/readings.h
     u32 link = 0;                  // Toronja Link: 0 no, 1 by the network, 2 from console to console
     u32 between = 0;               // pictures in between for programs that draw thirty a second
+    u32 exact = 0;                 // colors rounded at each of the chip's stages, as it does (g_quick_colors: where they aren't)
+    u32 patient = 0;               // the picture waits for effects that are new
     u32 skip = 0;                  // when it's late, pictures left out
     u32 smaller = 0;               // the scene, when the graphics chip can't keep up: down to 75% of its size, or to 50%
     u32 slanted = 0;               // textures seen at a slant: as the game has them, sharper, sharpest

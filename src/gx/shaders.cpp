@@ -1,6 +1,7 @@
 // The transform unit and the texture combiners as GLSL, one program for each setting of their registers. The combiners count in whole
 // numbers as the chip does, 8-bit inputs and 11-bit results, but kept in floats, which hold them all exactly: graphics chips multiply
-// those at once and integers in several steps. What's known of a value's range saves cutting and clamping it.
+// those at once and integers in several steps. What's known of a value's range saves cutting and clamping it. And nothing is rounded with
+// floor(), which takes the Switch's chip as long as four additions: added to 1.5 * 2^23, a number has no room for what's after its point.
 #include <algorithm>
 #include <cstdarg>
 
@@ -17,8 +18,17 @@ struct Text {
     }
 };
 
+__attribute__((format(printf, 1, 2))) std::string form(const char *f, ...) {
+    char b[2048];
+    va_list a;
+    va_start(a, f), vsnprintf(b, sizeof b, f, a), va_end(a);
+    return b;
+}
+
 // where things are in the key
 enum { K_MASK, K_GEN, K_CHANS, K_CTRL, K_TEXGENS = K_CTRL + 4, K_DUAL, K_TEX, K_POST = K_TEX + 8, K_OUT = K_POST + 8, K_ALPHA, K_FOG, K_ZTEX, K_IND, K_SCALE, K_STAGES = K_SCALE + 2 };
+constexpr u32 QUICK = 0x100;  // in K_OUT: g_quick_colors, where it can be
+constexpr u32 UNSEEN = 0x200;  // too: a point without alpha changes nothing where it's written
 constexpr u32 PER_STAGE = 3;  // color, alpha, and the rest: map, coordinate, channel, constants, swaps, indirect
 
 const char *k_block = R"(
@@ -26,7 +36,7 @@ BLOCK uniform U {
     vec4 mtx[64]; vec4 nrm[32]; vec4 post[64]; vec4 lights[40];
     vec4 amb[2]; vec4 mat[2]; vec4 proj[4]; vec4 view;
     vec4 tex_scale[8]; vec4 coord_size[8];
-    vec4 color[4]; vec4 konst[4]; ivec4 ind[6]; vec4 alpha_ref; ivec4 index[3]; vec4 fog; vec4 fog_color;
+    vec4 color[4]; vec4 konst[4]; vec4 color8[4]; vec4 konst8[4]; ivec4 ind[6]; vec4 alpha_ref; ivec4 index[3]; vec4 fog; vec4 fog_color;
 };
 )";
 }  // namespace
@@ -39,7 +49,7 @@ const char *const k_copy_text = R"(void main() {
     if ((mode & 32) != 0) {
         int z = int(c.r * 16777215.0);
         float h = float(z >> 16) / 255.0, m = float(z >> 8 & 255) / 255.0, l = float(z & 255) / 255.0;
-        c = f == 0 || f == 1 ? vec4(h) : f == 3 ? vec4(m, m, m, h) : f == 6 ? vec4(h, m, l, 1.0) : f == 9 ? vec4(m) : f == 10 ? vec4(l) : vec4(l, l, l, m);
+        c = f == 0 || f == 1 ? vec4(h) : f == 3 ? vec4(m, m, m, h) : f == 6 ? vec4(h, m, l, 1.0) : f == 9 ? vec4(m) : f == 10 ? vec4(l) : f == 11 ? vec4(h, h, h, m) : vec4(l, l, l, m);
     } else {
         if ((mode & 64) != 0) c.a = 1.0;
         if ((mode & 16) != 0) {
@@ -88,12 +98,29 @@ void keep_picture(const std::string &path, const u8 *rgba, u32 w, u32 h) {
     if (!f) return;
     fwrite(&w, 4, 1, f), fwrite(&h, 4, 1, f), fwrite(rgba, 4 * w, h, f), fclose(f);
 }
+// The transform after a coordinate's own is nearly always the one that changes nothing, at the end of its memory, where the console's library puts it
+constexpr u32 SAME_AFTER = 0x200, NOTHING_AT = 61;
+static bool can_be_quick(const ShaderKey &k) {  // what compares colors, or takes them for places or depths, wants them exact
+    if (k.v[K_GEN] >> 16 & 7 || k.v[K_ZTEX] >> 2 & 3) return false;
+    for (u32 n = 0; n <= (k.v[K_GEN] >> 10 & 15); n++) for (u32 part = 0; part < 2; part++) if ((k.v[K_STAGES + 4 * n + part] >> 16 & 3) == 3) return false;
+    return true;
+}
+static ShaderKey renewed(ShaderKey k) {  // (keys of before this was in them, or of the other way)
+    k.v[K_OUT] = (k.v[K_OUT] & ~QUICK) | (g_quick_colors && can_be_quick(k) ? QUICK : 0);
+    if (k.n > K_POST + 8 && k.v[K_DUAL]) for (u32 t = 0; t < 8; t++) if (t < k.v[K_TEXGENS] && (k.v[K_POST + t] & 0x13F) == NOTHING_AT) k.v[K_POST + t] |= SAME_AFTER;
+    return k;
+}
+// Whether a coordinate is divided for each pixel
+static bool projected(const ShaderKey &k, u32 t) {
+    const u32 x = k.v[K_TEX + t], type = x >> 4 & 7;
+    return type == 1 || (type == 0 && (x >> 1 & 1 || (k.v[K_DUAL] && !(k.v[K_POST + t] & SAME_AFTER))));
+}
 std::vector<ShaderKey> read_keys(const std::string &path, FILE *&to) {
     std::vector<ShaderKey> known;
     u32 head = 0;
     if (FILE *f = fopen(path.c_str(), "rb")) {
         ShaderKey k;
-        if (fread(&head, 4, 1, f) == 1 && head == SHADER_KEYS) while (fread(&k.n, 4, 1, f) == 1 && k.n && k.n <= std::size(k.v) && fread(k.v, 4, k.n, f) == k.n) known.push_back(k);
+        if (fread(&head, 4, 1, f) == 1 && head == SHADER_KEYS) while (fread(&k.n, 4, 1, f) == 1 && k.n && k.n <= std::size(k.v) && fread(k.v, 4, k.n, f) == k.n) { k = renewed(k); if (std::find(known.begin(), known.end(), k) == known.end()) known.push_back(k); }
         fclose(f);
     }
     to = fopen(path.c_str(), "wb");  // (written again: the end of a file cut short goes)
@@ -111,8 +138,15 @@ ShaderKey shader_key(const Gx &g, bool alpha_pass) {
     for (u32 c = 0; c < 4; c++) k.add((c & 1) < chans ? g.xf_reg[0x0E + c] & 0x7FFF : 0);
     k.add(gens), k.add(g.xf_reg[0x12] & 1);
     for (u32 t = 0; t < 8; t++) k.add(t < gens ? g.xf_reg[0x40 + t] : 0);
-    for (u32 t = 0; t < 8; t++) k.add(t < gens && k.v[K_DUAL] ? g.xf_reg[0x50 + t] & 0x13F : 0);
-    k.add((g.bp[0x43] & 7) | (g.bp[0x42] >> 8 & 1) << 3 | (u32)alpha_pass << 4 | (g.bp[0x43] >> 6 & 1) << 5);
+    const auto nothing = [&] { for (u32 j = 0; j < 12; j++) if (g.xf[0x500 + 4 * NOTHING_AT + j] != (j % 5 ? 0 : 1)) return false; return true; };
+    for (u32 t = 0; t < 8; t++) {
+        const u32 after = t < gens && k.v[K_DUAL] ? g.xf_reg[0x50 + t] & 0x13F : 0;
+        k.add(after == NOTHING_AT && nothing() ? after | SAME_AFTER : after);
+    }
+    // Blended by its alpha, or not at all: at zero what's there stays. Such points are left out: a layer of writing over the picture is mostly that
+    const u32 blend = g.bp[0x41], from = blend >> 8 & 7, to = blend >> 5 & 7;
+    const bool unseen = !alpha_pass && (blend & 1) && !(blend >> 11 & 1) && (from == 4 || from == 0) && (to == 5 || to == 1) && !(blend >> 4 & 1 && (g.bp[0x43] & 7) == 1) && (g.bp[0x40] & 0x11) != 0x11;
+    k.add((g.bp[0x43] & 7) | (g.bp[0x42] >> 8 & 1) << 3 | (u32)alpha_pass << 4 | (g.bp[0x43] >> 6 & 1) << 5 | (unseen ? UNSEEN : 0));
     k.add(g.bp[0xF3] >> 16 & 0xFF);
     k.add(g.bp[0xF1] >> 20 & 15);  // the fog's kind, and orthographic
     k.add(g.bp[0xF5] & 15);
@@ -126,6 +160,7 @@ ShaderKey shader_key(const Gx &g, bool alpha_pass) {
         const u32 ind = inds ? g.bp[0x10 + n] & 0x1FFFFF : 0;
         k.add(ref | sel << 10), k.add(ind | swap(tex) << 24);
     }
+    if (g_quick_colors && can_be_quick(k)) k.v[K_OUT] |= QUICK;
     return k;
 }
 
@@ -141,8 +176,11 @@ std::string vertex_shader(const ShaderKey &k) {
     if (mask & V_COL1) o("layout(location = 8) in vec4 col1;\n");
     for (u32 t = 0; t < 8; t++) if (mask & V_TEX0 << t) o("layout(location = %u) in vec2 tex%u;\n", 9 + t, t);
     for (u32 c = 0; c < 2; c++) o("WAY(%u) out vec4 c%u;\n", c, c);
-    for (u32 t = 0; t < gens; t++) o("WAY(%u) out vec3 t%u;\n", 2 + t, t);
+    for (u32 t = 0; t < gens; t++) o("WAY(%u) out vec%u t%u;\n", 2 + t, projected(k, t) ? 3 : 2, t);
+    if (gens) o("vec3 made[%u];\n", gens);
     o("vec3 row3(uint i, vec4 v) { return vec3(dot(mtx[i & 63u], v), dot(mtx[(i + 1u) & 63u], v), dot(mtx[(i + 2u) & 63u], v)); }\n");
+    // (a light left at nothing over nothing gives nothing)
+    if ((k.v[K_CTRL] | k.v[K_CTRL + 1] | k.v[K_CTRL + 2] | k.v[K_CTRL + 3]) >> 9 & 1) o("float part(float n, float d) { return d != 0.0 ? n / d : n > 0.0 ? 1.0 : 0.0; }\n");
     o("void main() {\n");
     if (mask & V_MTX) o("  uint mi = m0.x;\n");
     else o("  uint mi = uint(index[0].x);\n");
@@ -179,11 +217,11 @@ std::string vertex_shader(const ShaderKey &k) {
                     else if (x >> 10 & 1) {  // a spot
                         o("        float q = dot(d, d), len = sqrt(q); d = len > 0.0 ? d / len : vec3(0.0);\n");
                         o("        float cs = max(0.0, dot(d, lights[%u].xyz));\n", b + 4);
-                        o("        at = max(0.0, dot(lights[%u].xyz, vec3(1.0, cs, cs * cs))) / dot(lights[%u].xyz, vec3(1.0, len, q));\n", b + 1, b + 2);
+                        o("        at = part(max(0.0, dot(lights[%u].xyz, vec3(1.0, cs, cs * cs))), dot(lights[%u].xyz, vec3(1.0, len, q)));\n", b + 1, b + 2);
                     } else {  // a highlight
                         o("        d = length(lights[%u].xyz) > 0.0 ? normalize(lights[%u].xyz) : vec3(0.0);\n", b + 3, b + 3);
                         o("        float cs = dot(n, d) >= 0.0 ? max(0.0, dot(n, lights[%u].xyz)) : 0.0;\n", b + 4);
-                        o("        at = max(0.0, dot(lights[%u].xyz, vec3(1.0, cs, cs * cs))) / max(dot(lights[%u].xyz, vec3(1.0, cs, cs * cs)), 1e-10);\n", b + 1, b + 2);
+                        o("        at = part(max(0.0, dot(lights[%u].xyz, vec3(1.0, cs, cs * cs))), dot(lights[%u].xyz, vec3(1.0, cs, cs * cs)));\n", b + 1, b + 2);
                     }
                     const char *dif = diffuse == 0 ? "1.0" : diffuse == 1 ? "dot(d, n)" : "max(0.0, dot(d, n))";
                     o("        sum += lights[%u].%s * (at * %s); }\n", b, sw, dif);
@@ -207,7 +245,7 @@ std::string vertex_shader(const ShaderKey &k) {
             else if (src >= 5 && src < 13 && mask & V_TEX0 << (src - 5)) in = "vec4(tex" + std::to_string(src - 5) + ", 1.0, 1.0)";
             o("    vec4 i = %s;\n", in.c_str());
             if (!(x >> 2 & 1)) o("    i.z = 1.0;\n");
-            if (type == 1) o("    vec3 r = t%u;\n", std::min(x >> 12 & 7, t ? t - 1 : 0));  // (bumps by a light's direction: without the bump)
+            if (type == 1) o("    vec3 r = made[%u];\n", std::min(x >> 12 & 7, t ? t - 1 : 0));  // (bumps by a light's direction: without the bump)
             else {
                 static const char *vtx[8] = {"m0.y", "m0.z", "m0.w", "m1.x", "m1.y", "m1.z", "m1.w", "m2.x"};
                 if (mask & V_MTX) o("    uint j = %s;\n", vtx[t]);
@@ -215,12 +253,12 @@ std::string vertex_shader(const ShaderKey &k) {
                 o("    vec3 r = vec3(dot(mtx[j], i), dot(mtx[(j + 1u) & 63u], i), %s);\n", x >> 1 & 1 ? "dot(mtx[(j + 2u) & 63u], i)" : "1.0");
             }
         }
-        if (k.v[K_DUAL] && type == 0) {
+        if (k.v[K_DUAL] && type == 0 && !(k.v[K_POST + t] & SAME_AFTER)) {
             const u32 q = k.v[K_POST + t], j = q & 63;
             if (q >> 8 & 1) o("    r = length(r) > 0.0 ? normalize(r) : r;\n");
             o("    r = vec3(dot(post[%u], vec4(r, 1.0)), dot(post[%u], vec4(r, 1.0)), dot(post[%u], vec4(r, 1.0)));\n", j, (j + 1) & 63, (j + 2) & 63);
         }
-        o("    t%u = r;\n  }\n", t);
+        o("    made[%u] = r, t%u = %s;\n  }\n", t, t, form(projected(k, t) ? "vec3(r.xy * coord_size[%u].xy, r.z)" : "r.xy * coord_size[%u].xy", t).c_str());  // (in texels)
     }
     o("}\n");
     return o.s;
@@ -230,26 +268,37 @@ std::string fragment_shader(const ShaderKey &k) {
     Text o;
     const u32 gen = k.v[K_GEN], gens = k.v[K_TEXGENS], stages = (gen >> 10 & 15) + 1, inds = std::min(gen >> 16 & 7, 4u);
     const u32 out = k.v[K_OUT], zt = k.v[K_ZTEX] >> 2 & 3;
+    const bool quick = out & QUICK;
     const u32 f0 = k.v[K_ALPHA] & 7, f1 = k.v[K_ALPHA] >> 3 & 7, op = k.v[K_ALPHA] >> 6 & 3;
     const bool may_discard = !(f0 == 7 && f1 == 7 && op < 2);
     // (the depth is compared and written before the alpha is known when a register says so)
     if (may_discard && out >> 5 & 1 && zt != 1 && zt != 2) o("#extension GL_ARB_shader_image_load_store : require\nlayout(early_fragment_tests) in;\n");
     o("%s", k_block);
     o("WAY(0) in vec4 c0;\nWAY(1) in vec4 c1;\n");
-    for (u32 t = 0; t < gens; t++) o("WAY(%u) in vec3 t%u;\n", 2 + t, t);
+    for (u32 t = 0; t < gens; t++) o("WAY(%u) in vec%u t%u;\n", 2 + t, projected(k, t) ? 3 : 2, t);
     o("MAPS uniform sampler2D map[8];\nWAY(0) out vec4 frag;\n");
-    o("vec3 low(vec3 v) { return v - 256.0 * floor(v / 256.0); }\nfloat low(float v) { return v - 256.0 * floor(v / 256.0); }\n");
+    // whole(): the nearest whole number. (The one it's added to is in the program, the one that's taken away in the block: compilers don't see that nothing is left)
+    // below(): the one below, of a number with eight bits after its point, at most. (What's taken away first is in the block too: a constant would be put together with the other one, and lost)
+    // EXACT: what keeps a compiler from putting sums in another order, where it does (the painters say)
+    for (const char *type : {"float", "vec3", "vec4"}) o("%s whole(%s v) { EXACT %s r = v + 12582912.0; return r - fog.w; }\n", type, type, type);
+    for (const char *type : {"float", "vec3"}) o("%s low(%s v) { EXACT %s r = v / 256.0 - fog_color.w; return v - 256.0 * whole(r); }\n", type, type, type);
+    for (const char *type : {"float", "vec3", "vec4"}) o("%s below(%s v) { EXACT %s r = v - fog_color.w; return whole(r); }\n", type, type, type);
+    if (quick) for (const char *type : {"float", "vec3"}) o("%s lowest(%s v) { return low(whole(v)); }\n", type, type);
     auto tex = [](u32 m, const std::string &uv) {
         const std::string n = std::to_string(m);
-        return "floor(texture(map[" + n + "], (" + uv + ") * tex_scale[" + n + "].xy) * 255.0 + 0.5)";
+        return "whole(texture(map[" + n + "], (" + uv + ") * tex_scale[" + n + "].xy) * 255.001)";  // (a bit more than 255: from the middle, up)
     };
     o("void main() {\n");
     if (inds) o("  int bump = 0;\n");
     else o("  const int bump = 0;\n");
-    o("  vec4 ras0 = floor(clamp(c0, 0.0, 1.0) * 255.0 + 0.5), ras1 = floor(clamp(c1, 0.0, 1.0) * 255.0 + 0.5);\n");
+    if (quick) o("  vec4 tn = vec4(1.0), rn = vec4(0.0), ran0 = clamp(c0, 0.0, 1.0), ran1 = clamp(c1, 0.0, 1.0), ras0 = ran0 * 255.0, ras1 = ran1 * 255.0;\n");
+    else o("  vec4 ras0 = whole(clamp(c0, 0.0, 1.0) * 255.001), ras1 = whole(clamp(c1, 0.0, 1.0) * 255.001);\n");
     o("  vec4 prev = color[0], r0 = color[1], r1 = color[2], r2 = color[3], tx = vec4(255.0), rs = vec4(0.0);\n");
     // coordinates in texels
-    for (u32 t = 0; t < gens; t++) o("  vec2 uv%u = t%u.xy / (t%u.z == 0.0 ? 1.0 : t%u.z) * coord_size[%u].xy;\n", t, t, t, t, t);
+    for (u32 t = 0; t < gens; t++) {
+        if (projected(k, t)) o("  vec2 uv%u = t%u.xy / (t%u.z == 0.0 ? 1.0 : t%u.z);\n", t, t, t, t);
+        else o("  vec2 uv%u = t%u;\n", t, t);
+    }
     if (!gens) o("  vec2 uv0 = vec2(0.0);\n");
     const u32 last = gens ? gens - 1 : 0;
     for (u32 n = 0; n < inds; n++) {
@@ -263,19 +312,26 @@ std::string fragment_shader(const ShaderKey &k) {
     struct Val {
         std::string s;
         int lo, hi;
+        std::string cut = {};  // its lowest eight bits, if they're somewhere already
+        std::string unit = {}; // it from 0 to 1, if that's somewhere already
         bool is(int v) const { return lo == v && hi == v; }
     };
     static const char *regs[4] = {"prev", "r0", "r1", "r2"};
     int range[4][2][2];  // of the registers' colors and alphas
+    bool still[4][2];     // what they had when the program began
     for (auto &r : range) for (auto &p : r) p[0] = -1024, p[1] = 1023;
+    for (auto &r : still) r[0] = r[1] = true;
     auto number = [](int v, bool alpha) { const std::string n = std::to_string(v) + ".0"; return Val{alpha ? "(" + n + ")" : "vec3(" + n + ")", v, v}; };
     auto konst = [&](u32 s, bool alpha) {
         static const char *part[4] = {"r", "g", "b", "a"};
         if (s < 8) return number((8 - s) * 255 / 8 + ((8 - s) * 255 % 8 >= 4), alpha);
         if (s < 12) return number(0, alpha);
-        if (s < 16) return Val{"konst[" + std::to_string(s - 12) + (alpha ? "].a" : "].rgb"), -1024, 1023};
-        const std::string v = "konst[" + std::to_string((s - 16) & 3) + "]." + part[(s - 16) >> 2 & 3];
-        return Val{alpha ? v : "vec3(" + v + ")", -1024, 1023};
+        if (s < 16) {
+            const std::string v = "[" + std::to_string(s - 12) + (alpha ? "].a" : "].rgb");
+            return Val{"konst" + v, -1024, 1023, "konst8" + v};
+        }
+        const std::string v = "[" + std::to_string((s - 16) & 3) + "]." + part[(s - 16) >> 2 & 3];
+        return alpha ? Val{"konst" + v, -1024, 1023, "konst8" + v} : Val{"vec3(konst" + v + ")", -1024, 1023, "vec3(konst8" + v + ")"};
     };
     auto swapped = [](const char *v, u32 s) {
         static const char p[] = "rgba";
@@ -313,27 +369,30 @@ std::string fragment_shader(const ShaderKey &k) {
             o(";\n    before = at;\n");
             if (on) o("    tx = %s.%s;\n", tex(map, "at").c_str(), swapped("", x[3] >> 24).c_str() + 1);
             o("  }\n");
-        } else if (on) o("  tx = %s.%s;\n", tex(map, uv).c_str(), swapped("", x[3] >> 24).c_str() + 1);
+        } else if (on && quick) o("  tn = texture(map[%u], %s * tex_scale[%u].xy).%s, tx = tn * 255.0;\n", map, uv.c_str(), map, swapped("", x[3] >> 24).c_str() + 1);
+        else if (on) o("  tx = %s.%s;\n", tex(map, uv).c_str(), swapped("", x[3] >> 24).c_str() + 1);
         if (!on) o("  tx = vec4(255.0);\n");
         const bool flat = chan != 0 && chan != 1 && chan != 5 && chan != 6;
         if (!flat) o("  rs = %s;\n", chan == 0 ? swapped("ras0", alp >> 24).c_str() : chan == 1 ? swapped("ras1", alp >> 24).c_str() : chan == 5 ? "vec4(bump)" : "vec4(bump | bump >> 5)");
+        if (quick && chan < 2) o("  rn = %s;\n", swapped(chan ? "ran1" : "ran0", alp >> 24).c_str());
         // where a color or an alpha comes from
         auto from = [&](u32 s, bool alpha) -> Val {
             if (alpha) s = s < 4 ? 2 * s + 1 : s == 4 ? 9 : s == 5 ? 11 : s == 6 ? 14 : 15;
             if (s < 8) {
                 const int *r = range[s >> 1][s & 1];
                 const std::string v = regs[s >> 1];
-                return {s & 1 ? (alpha ? v + ".a" : "vec3(" + v + ".a)") : v + ".rgb", r[0], r[1]};
+                const std::string first = !still[s >> 1][s & 1] ? "" : "color8[" + std::to_string(s >> 1) + (s & 1 ? "].a" : "].rgb");
+                return {s & 1 ? (alpha ? v + ".a" : "vec3(" + v + ".a)") : v + ".rgb", r[0], r[1], s & 1 && !alpha && !first.empty() ? "vec3(" + first + ")" : first};
             }
-            if (s < 10) return !on ? number(255, alpha) : Val{s == 8 ? "tx.rgb" : alpha ? "tx.a" : "vec3(tx.a)", 0, 255};
-            if (s < 12) return flat ? number(0, alpha) : Val{s == 10 ? "rs.rgb" : alpha ? "rs.a" : "vec3(rs.a)", 0, 255};
+            if (s < 10) return !on ? number(255, alpha) : Val{s == 8 ? "tx.rgb" : alpha ? "tx.a" : "vec3(tx.a)", 0, 255, {}, s == 8 ? "tn.rgb" : alpha ? "tn.a" : "vec3(tn.a)"};
+            if (s < 12) return flat ? number(0, alpha) : Val{s == 10 ? "rs.rgb" : alpha ? "rs.a" : "vec3(rs.a)", 0, 255, {}, s == 10 ? "rn.rgb" : alpha ? "rn.a" : "vec3(rn.a)"};
             return s == 14 ? konst(alpha ? sel >> 5 & 31 : sel & 31, alpha) : number(s == 12 ? 255 : s == 13 ? 128 : 0, alpha);
         };
         o("  {\n");
         Val in[2][3];
         for (u32 part = 0; part < 2; part++) for (u32 j = 0; j < 3; j++) {
             Val v = part ? from(alp >> (13 - 3 * j) & 7, true) : from(col >> (12 - 4 * j) & 15, false);
-            if (v.lo < 0 || v.hi > 255) v = {"low(" + v.s + ")", 0, 255};
+            if (v.lo < 0 || v.hi > 255) v = {!v.cut.empty() ? v.cut : quick ? "low(whole(" + v.s + "))" : "low(" + v.s + ")", 0, 255};
             const std::string name = std::string(part ? "a" : "c") + "abc"[j];
             if (v.lo != v.hi) o("    %s %s = %s;\n", part ? "float" : "vec3", name.c_str(), v.s.c_str()), v.s = name;
             in[part][j] = v;
@@ -361,14 +420,19 @@ std::string fragment_shader(const ShaderKey &k) {
                 Val way;
                 if (c.is(0) || a.s == b.s || (a.is(0) && b.is(0))) way = a;
                 else if (c.is(255)) way = b;
+                else if (quick) {
+                    const std::string by = c.lo == c.hi ? form("%.8f", (c.lo + (c.lo >> 7)) / 256.0) : chan < 2 || on ? c.unit.empty() ? c.s + " * 0.0039215688" : c.unit : c.s + " * 0.0039215688";
+                    way = {a.is(0) ? "(" + b.s + " * (" + by + "))" : "(" + a.s + " + (" + b.s + " - " + a.s + ") * (" + by + "))", 0, 255};
+                    if (times > 1) way = {"(" + way.s + " * " + std::to_string(times) + ".0)", 0, 255 * times};
+                }
                 else {
                     const std::string by = c.lo == c.hi ? number(c.lo + (c.lo >> 7), part).s : "(" + c.s + " + step(128.0, " + c.s + "))";
                     const std::string sum = a.is(0) ? b.s + " * " + by : b.is(0) ? a.s + " * (256.0 - " + by + ")" : a.s + " * 256.0 + (" + b.s + " - " + a.s + ") * " + by;
-                    char f[64];
-                    snprintf(f, sizeof f, ") * %.8f + %.8f)", times / 256.0, scale == 3 ? 0 : (sub ? 127 : 128) / 256.0);
-                    way = {"floor((" + sum + f, 0, 255 * times};
+                    // (+ 128, or 127 before it's taken away, and shifted right: the nearest number, and from the middle up, or down. Halves come later: only shifted)
+                    if (scale == 3) way = {"below((" + sum + ") / 256.0)", 0, 255};
+                    else way = {form("whole((%s) * %.12f)", sum.c_str(), times / 256.0 * (sub ? 1 - 1.0 / (1 << 18) : 1 + 1.0 / (1 << 18))), 0, 255 * times};
                 }
-                const bool plain = way.s.compare(0, 6, "floor(") != 0;
+                const bool plain = !(quick && way.s[0] == '(' && !c.is(0) && !c.is(255) && !(a.s == b.s || (a.is(0) && b.is(0)))) && way.s.compare(0, 6, "whole(") && way.s.compare(0, 6, "below(");
                 if (plain && times > 1 && !way.is(0)) way = {way.s + " * " + std::to_string(times) + ".0", way.lo * times, way.hi * times};
                 lo = (d.lo + bias) * times + (sub ? -way.hi : way.lo), hi = (d.hi + bias) * times + (sub ? -way.lo : way.hi);
                 if (!d.is(0)) r = d.s;
@@ -376,7 +440,7 @@ std::string fragment_shader(const ShaderKey &k) {
                 if (!r.empty() && times > 1) r += " * " + std::to_string(times) + ".0";
                 if (!way.is(0)) r = r.empty() ? (sub ? "-" + way.s : way.s) : r + (sub ? " - " : " + ") + way.s;
                 if (r.empty()) r = number(0, part).s;
-                if (scale == 3) r = "floor((" + r + ") * 0.5)", lo = lo >> 1, hi = hi >> 1;
+                if (scale == 3) r = quick ? "(" + r + ") * 0.5" : "below((" + r + ") * 0.5)", lo = lo >> 1, hi = hi >> 1;
             }
             const int least = e >> 19 & 1 ? 0 : -1024, most = e >> 19 & 1 ? 255 : 1023;
             if (lo < least || hi > most) r = "clamp(" + r + ", " + std::to_string(least) + ".0, " + std::to_string(most) + ".0)", lo = std::clamp(lo, least, most), hi = std::clamp(hi, least, most);
@@ -385,11 +449,13 @@ std::string fragment_shader(const ShaderKey &k) {
         }
         const u32 tc = col >> 22 & 3, ta = alp >> 22 & 3;
         memcpy(range[tc][0], now[0], sizeof now[0]), memcpy(range[ta][1], now[1], sizeof now[1]);
+        still[tc][0] = still[ta][1] = false;
         o("    %s.rgb = rc; %s.a = ra;\n  }\n", regs[tc], regs[ta]);
     }
     const u32 lc = k.v[K_STAGES + 4 * (stages - 1)] >> 22 & 3, la = k.v[K_STAGES + 4 * (stages - 1) + 1] >> 22 & 3;
-    auto cut = [&](u32 r, u32 part) { return range[r][part][0] < 0 || range[r][part][1] > 255 ? "low" : ""; };
+    auto cut = [&](u32 r, u32 part) { return range[r][part][0] < 0 || range[r][part][1] > 255 ? quick ? "lowest" : "low" : quick && part && may_discard ? "whole" : ""; };
     o("  vec4 r = vec4(%s(%s.rgb), %s(%s.a));\n", cut(lc, 0), regs[lc], cut(la, 1), regs[la]);
+    if (g_try & 16) o("  r = vec4(%s);\n", gens ? tex(k.v[K_STAGES + 2] & 7, "uv0").c_str() : "255.0");
     // the alpha test
     auto test = [](u32 f, const char *ref) {
         static const char *ops[8] = {"", "<", "==", "<=", ">", "!=", ">=", ""};
@@ -397,6 +463,7 @@ std::string fragment_shader(const ShaderKey &k) {
     };
     static const char *joins[4] = {"&&", "||", "!=", "=="};
     if (may_discard) o("  if (!((%s) %s (%s))) discard;\n", test(f0, "alpha_ref.x").c_str(), joins[op], test(f1, "alpha_ref.y").c_str());
+    if (out & UNSEEN) o("  if (r.a < %s) discard;\n", (out & 7) == 1 ? "4.0" : "0.5");
     // depth from the last stage's texture, 8, 16 or 24 bits of it: in place of the pixel's own, or added to it
     if (zt == 1 || zt == 2) {
         static const char *part[4] = {"iz.a", "iz.a << 8 | iz.r", "iz.r << 16 | iz.g << 8 | iz.b", "0"};
@@ -411,11 +478,11 @@ std::string fragment_shader(const ShaderKey &k) {
         else if (kind == 5) o("  fg = 1.0 - exp2(-8.0 * fg * fg);\n");
         else if (kind == 6) o("  fg = exp2(-8.0 * (1.0 - fg));\n");
         else if (kind == 7) o("  fg = exp2(-8.0 * (1.0 - fg) * (1.0 - fg));\n");
-        o("  r.rgb = floor(mix(r.rgb, fog_color.rgb, fg) + 0.5);\n");
+        o((out & 7) == 1 ? "  r.rgb = whole(mix(r.rgb, fog_color.rgb, fg));\n" : "  r.rgb = mix(r.rgb, fog_color.rgb, fg);\n");  // (what it's written to rounds it)
     }
     if (out >> 4 & 1) o("  r.a = alpha_ref.z;\n");
-    if ((out & 7) == 1) o("  r = floor(r / 4.0) * 4.0 + floor(r / 64.0);\n");  // (RGBA6)
-    o("  frag = r / 255.0;\n}\n");
+    if ((out & 7) == 1) o("  vec4 six = below(r / 4.0);\n  frag = (six * 4.0 + below(six / 16.0)) / 255.0;\n}\n");  // (RGBA6: and its highest two again below)
+    else o("  frag = r / 255.0;\n}\n");
     return o.s;
 }
 
@@ -445,7 +512,7 @@ void fill_uniforms(const Gx &g, Uniforms &u, bool matrices, bool registers) {
         u.tex_scale[t][0] = 1.0f / w, u.tex_scale[t][1] = 1.0f / h, u.tex_scale[t][2] = w, u.tex_scale[t][3] = h;
         u.coord_size[t][0] = (g.bp[0x30 + 2 * t] & 0xFFFF) + 1, u.coord_size[t][1] = (g.bp[0x31 + 2 * t] & 0xFFFF) + 1;
     }
-    for (u32 c = 0; c < 4; c++) for (u32 k = 0; k < 4; k++) u.color[c][k] = g.tev_color[c][k], u.konst[c][k] = g.tev_const[c][k];
+    for (u32 c = 0; c < 4; c++) for (u32 k = 0; k < 4; k++) u.color[c][k] = g.tev_color[c][k], u.konst[c][k] = g.tev_const[c][k], u.color8[c][k] = g.tev_color[c][k] & 255, u.konst8[c][k] = g.tev_const[c][k] & 255;
     auto s11 = [](u32 v) { return (s32)(v << 21) >> 21; };
     for (u32 m = 0; m < 3; m++) {
         const u32 a = g.bp[6 + 3 * m], b = g.bp[7 + 3 * m], c = g.bp[8 + 3 * m], e = (a >> 22 & 3) | (b >> 22 & 3) << 2 | (c >> 22 & 3) << 4;
@@ -458,6 +525,6 @@ void fill_uniforms(const Gx &g, Uniforms &u, bool matrices, bool registers) {
     // Fog: a / (b - z) - c, or a * z - c. The chip has z in 24 bits and shifts it right before it takes it from b.
     auto f20 = [](u32 v) { return std::bit_cast<float>((v >> 19 & 1) << 31 | (v >> 11 & 255) << 23 | (v & 0x7FF) << 12); };
     const float shift = (float)(1u << std::min(g.bp[0xF0] & 31, 24u));
-    u.fog[0] = f20(g.bp[0xEE]) * (g.bp[0xF1] >> 20 & 1 ? 1 : shift), u.fog[1] = g.bp[0xEF] * shift / 16777216.0f, u.fog[2] = f20(g.bp[0xF1]), u.fog[3] = 0;
-    for (u32 k = 0; k < 4; k++) u.fog_color[k] = k < 3 ? g.bp[0xF2] >> (16 - 8 * k) & 255 : 0;
+    u.fog[0] = f20(g.bp[0xEE]) * (g.bp[0xF1] >> 20 & 1 ? 1 : shift), u.fog[1] = g.bp[0xEF] * shift / 16777216.0f, u.fog[2] = f20(g.bp[0xF1]), u.fog[3] = 12582912;  // (whole())
+    for (u32 k = 0; k < 4; k++) u.fog_color[k] = k < 3 ? g.bp[0xF2] >> (16 - 8 * k) & 255 : 0.498f;  // (below())
 }

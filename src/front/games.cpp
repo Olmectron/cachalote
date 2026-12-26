@@ -43,6 +43,8 @@ void Games::look() {
     stop();
     std::vector<Game> before;
     before.swap(all);
+    for (Game &g : rest) before.push_back(std::move(g));
+    rest.clear();
     const auto in = [&](const auto &in, const std::string &folder, u32 deep) -> void {
         DIR *d = opendir((folder + "/").c_str());
         if (!d) return;
@@ -66,6 +68,29 @@ void Games::look() {
     in(in, home + "/games", 1);
     for (const std::string &f : folders()) in(in, f, 1);
     std::sort(all.begin(), all.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
+    fold();
+}
+// A game on two discs is one in the list. (What says so is the discs' own headers: the same code, and which of them each is)
+void Games::fold() {
+    for (size_t k = 0; k < all.size(); k++) {
+        const Game &g = all[k];
+        if (g.state != Game::KNOWN || !g.disc || g.id.empty()) continue;
+        Game *first = nullptr;
+        for (Game &o : all) if (o.state == Game::KNOWN && o.id == g.id && o.disc < g.disc && (!first || o.disc < first->disc)) first = &o;
+        if (first) first->discs++, rest.push_back(g), all.erase(all.begin() + k), k--;
+    }
+}
+std::unique_ptr<Disc> Games::next_disc(const Disc &now) {
+    std::unique_ptr<Disc> best;
+    if (all.empty()) look();
+    const auto after = [&](int n) { return (n - now.number + 255) % 255; };  // (after the last one, the first)
+    for (const auto *in : {&all, &rest}) for (const Game &g : *in) {
+        if (g.program || (g.state == Game::KNOWN && g.id != now.id)) continue;
+        std::string why;
+        auto d = open_disc(g.path, home + "/common.key", why);
+        if (d && !strcmp(d->id, now.id) && d->number != now.number && (!best || after(d->number) < after(best->number))) best = std::move(d);
+    }
+    return best;
 }
 
 // ---- what was read other times: a file for each, named after the game's own and its size
@@ -76,7 +101,7 @@ std::string Games::kept(const Game &g) const {
     snprintf(name, sizeof name, "/cache/%016llx.game", (unsigned long long)h);
     return home + name;
 }
-static constexpr u32 k_kind = 0x31474754;  // goes up when the file, or how pictures are made, changes
+static constexpr u32 k_kind = 0x32474754;  // goes up when the file, or how pictures are made, changes
 bool Games::load(Game &known) const {
     FILE *f = fopen(kept(known).c_str(), "rb");
     if (!f) return false;
@@ -85,7 +110,7 @@ bool Games::load(Game &known) const {
     bool good = fread(head, 4, 6, f) == 6 && head[0] == k_kind;
     std::string *const texts[4] = {&g.id, &g.name, &g.maker, &g.about};
     for (u32 k = 0; k < 4 && good; k++) good = head[2 + k] < 4096 && (texts[k]->resize(head[2 + k]), fread(texts[k]->data(), 1, head[2 + k], f) == head[2 + k]);
-    g.wii = head[1] & 1;
+    g.wii = head[1] & 1, g.disc = head[1] >> 8 & 255;
     if (good && head[1] & 2) g.picture.resize(list::PIC_W * list::PIC_H), good = fread(g.picture.data(), 4, g.picture.size(), f) == g.picture.size();
     fclose(f);
     if (good) g.state = Game::KNOWN, known = std::move(g);
@@ -95,7 +120,7 @@ void Games::save(const Game &g) const {
     mkdir((home + "/cache").c_str(), 0777);
     FILE *f = fopen(kept(g).c_str(), "wb");
     if (!f) return;
-    const u32 head[6] = {k_kind, (u32)g.wii | (u32)!g.picture.empty() << 1, (u32)g.id.size(), (u32)g.name.size(), (u32)g.maker.size(), (u32)g.about.size()};
+    const u32 head[6] = {k_kind, (u32)g.wii | (u32)!g.picture.empty() << 1 | (u32)g.disc << 8, (u32)g.id.size(), (u32)g.name.size(), (u32)g.maker.size(), (u32)g.about.size()};
     fwrite(head, 4, 6, f);
     for (const std::string *t : {&g.id, &g.name, &g.maker, &g.about}) fwrite(t->data(), 1, t->size(), f);
     fwrite(g.picture.data(), 4, g.picture.size(), f), fclose(f);
@@ -143,7 +168,7 @@ void Games::read(const u16 *font) {
             if (g.program) g.state = Game::KNOWN;
             else if (const auto d = open_disc(g.path, home + "/common.key", g.why)) {
                 Banner b;
-                g.state = Game::KNOWN, g.wii = d->wii, g.id = d->id;
+                g.state = Game::KNOWN, g.wii = d->wii, g.id = d->id, g.disc = d->number;
                 if (read_banner(*d, b)) {
                     if (!b.name.empty()) g.name = b.name;
                     g.maker = b.maker, g.about = b.about;
@@ -200,6 +225,7 @@ bool Games::take(const Stage &stage) {
         for (Game &g : all) if (g.path == f.g.path) { g = std::move(f.g); break; }
     }
     if (!some) return false;
+    fold();
     if (done) {  // the names are all here: in their order
         std::lock_guard l(mutex);
         if (found.empty()) std::stable_sort(all.begin(), all.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });

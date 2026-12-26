@@ -95,6 +95,7 @@ struct Gx {
     FILE *recording = nullptr;
     void record(const char *path);
     bool play(const char *path);  // all of it; the memory too
+    bool play(const std::vector<u8> &all);
 
     // the primitives waiting to be drawn, all with the same state
     Pile<u8> vb;

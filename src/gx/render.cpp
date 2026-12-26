@@ -82,7 +82,7 @@ struct FrontRenderer final : Renderer {
         if (!apart) {
             const u64 t0 = ticks_now();
             packet = paint_one(std::move(packet));
-            painting += ticks_now() - t0, programs = painter->programs.load(), chip = painter->gpu_ns.load(), chip_showing = painter->showing_ns.load();
+            painting += ticks_now() - t0, programs = painter->programs.load(), missing = painter->missing.load(), chip = painter->gpu_ns.load(), chip_showing = painter->showing_ns.load();
             return;
         }
         std::unique_lock l(mutex);
@@ -107,11 +107,13 @@ struct FrontRenderer final : Renderer {
             moved.wait(l, [&] { return over || !waiting.empty(); });
             if (waiting.empty()) return;
             auto p = std::move(waiting.front());
-            waiting.pop_front(), l.unlock();
+            waiting.pop_front(), p->next = nullptr;
+            for (const auto &w : waiting) if (!w->copies.empty()) { p->next = &w->copies[0]; break; }  // (it stays there while this one is painted)
+            l.unlock();
             const u64 t0 = ticks_now();
             const u32 shown = p->shown.size();
             p = paint_one(std::move(p));
-            painting += ticks_now() - t0, programs = painter->programs.load(), chip = painter->gpu_ns.load(), chip_showing = painter->showing_ns.load();
+            painting += ticks_now() - t0, programs = painter->programs.load(), missing = painter->missing.load(), chip = painter->gpu_ns.load(), chip_showing = painter->showing_ns.load();
             l.lock();
             empty.push_back(std::move(p)), inside--, pictures -= shown, moved.notify_all();
         }
@@ -303,6 +305,7 @@ struct FrontRenderer final : Renderer {
     void share(Sharing *s) override { painter->sharing = s; }
     void sized(u32 least, u32 fixed) override { painter->size.least = least, painter->size.fixed = fixed; }
     void slanted(u32 n) override { painter->slanted = n; }
+    void patient(bool on) override { painter->patient = on; }
     u32 size(u32 *changes) override { if (changes) *changes = painter->size.changes; return painter->size.seen; }
     void largest(u32 scale) override { painter->size.top = 4 * scale; }
     void put_note(const u8 *rgba, u32 w, u32 h, bool whole, u32 corner) {
@@ -356,7 +359,18 @@ struct FrontRenderer final : Renderer {
         changed_copies();
         if (unseen) return send_drawn(*s.gx);
         addr = s.bus(addr);
-        const auto it = copies.find(addr);
+        const u32 seen = addr;
+        auto it = copies.find(addr);
+        float part[4] = {0, 0, 1, 1};
+        // It may be shown from inside a copy: without its borders
+        if (it == copies.end()) for (auto c = copies.begin(); c != copies.end(); ++c) {
+            const Copy &a = c->second;
+            const u32 in = addr - c->first, x = in % std::max(1u, a.stride) / 2, y = in / std::max(1u, a.stride);
+            if (!a.shown || addr < c->first || a.stride != stride || y >= a.rows || x >= a.width || !width || !height) continue;
+            it = c, addr = c->first;
+            part[0] = (float)x / a.width, part[1] = (float)y / a.rows, part[2] = (float)std::min(width, a.width - x) / a.width, part[3] = (float)std::min(height, a.rows - y) / a.rows;
+            break;
+        }
         const bool again = addr == last_shown;
         drawn += std::exchange(new_one, false);
         last_shown = addr;
@@ -366,8 +380,8 @@ struct FrontRenderer final : Renderer {
         Shown o{addr, 0, stride, width, 0, w, h, x, 0, false};
         o.screen_w = w + 2 * x, o.screen_h = h;
         if (const u32 *at = with[2] ? with : placed; at[2]) o.x = at[0], o.y = at[1], o.w = at[2], o.h = at[3];
-        if (height && it != copies.end() && it->second.shown && it->second.hash == sample_hash(s, addr, it->second.stride, it->second.rows)) o.copy = true, it->second.used = frame;
-        else if (stride && height && s.is_ram(addr, stride * height)) o.height = height, o.raw = packet->raw.size(), memcpy(packet->raw.add(stride * height), s.ram(addr), stride * height);
+        if (height && it != copies.end() && it->second.shown && it->second.hash == sample_hash(s, addr, it->second.stride, it->second.rows)) o.copy = true, it->second.used = frame, std::copy(part, part + 4, o.part);
+        else if (stride && height && s.is_ram(seen, stride * height)) o.height = height, o.raw = packet->raw.size(), memcpy(packet->raw.add(stride * height), s.ram(seen), stride * height);
         add(Op::SHOW, packet->shown.size()), packet->shown.push_back(o);
         // what wasn't used for long
         if (++frame % 64 == 0) {

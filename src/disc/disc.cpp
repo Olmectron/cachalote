@@ -239,7 +239,7 @@ std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &comm
     if (!wii && !gc) return why = "This isn't a GameCube or Wii disc image.", nullptr;
     if (wii && !(d = open_wii(std::move(d), packed, common_key, why))) return nullptr;
     d->wii = wii;
-    memcpy(d->id, h, 6);
+    memcpy(d->id, h, 6), d->number = h[6], d->path = path;
     d->title.assign((const char *)h + 0x20, strnlen((const char *)h + 0x20, 0x40));
     return d;
 }

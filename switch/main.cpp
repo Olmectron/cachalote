@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "../src/disc/disc.h"
+#include "../src/front/games.h"
 #include "../src/front/around.h"
 #include "../src/front/filters.h"
 #include "../src/front/front.h"
@@ -475,11 +476,11 @@ static void tell(const std::string &why) {
     if (R_SUCCEEDED(errorApplicationCreate(&c, why.c_str(), nullptr))) errorApplicationShow(&c);
 }
 // ---- the screen, 1920x1080. The first Switch's own has 720 lines: in its player's hands only those are drawn, for the graphics chip has less time there
-static bool g_docked = true;
+static bool g_docked = true, g_held = false;  // g_held: tests, in the dock as in its player's hands
 static u32 g_lines = 1080;
 static int on_screen(int v) { return v * (int)g_lines / 1080; }
 static bool look_where() {  // true: it was put in its dock, or taken from it
-    const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
+    const bool docked = appletGetOperationMode() == AppletOperationMode_Console && !g_held;
 #ifndef __SWITCH2__
     g_lines = docked || g_display ? 1080 : 720;
 #endif
@@ -511,6 +512,9 @@ static FrontHost front_host() {
     h.sound = [](const s16 *p, u32 n, u32 rate) { sound::put(p, n, rate); };
     h.sounding = [] { return sound::head - sound::tail; };
     h.docked = [] { return look_where(), g_docked; };
+#ifndef __SWITCH2__
+    h.effects = true;
+#endif
     h.arrange = pads::arrange, h.link = k_together, h.now = [] { return (s64)time(nullptr) + ahead(); };
     return h;
 }
@@ -631,7 +635,8 @@ static Renderer *start_renderer(u32 scale) {
 }
 
 // ---- the list, and the window before a game
-struct Chosen { std::string path, title; std::vector<u32> wait; std::unique_ptr<Together> together; };  // wait: what's on the screen until it starts
+struct Chosen { std::string path, title, inside; std::vector<u32> wait; std::unique_ptr<Together> together; };  // wait: what's on the screen until it starts; inside: the disc in the drive, if it's another of the same game
+static std::string g_again;                                          // the disc that's to be started again
 static Script g_script;                                              // (tests: what's pressed in the list, as the PC's --front has it)
 static Chosen choose() {
     Chosen c;
@@ -670,34 +675,48 @@ static std::string play_scenes() {
         while (dirent *e = readdir(d)) if (ends(e->d_name, ".gx")) names.push_back(e->d_name);
         closedir(d);
     }
-    for (const std::string &n : names) {
+    std::vector<u32> tries = {0};
+    if (FILE *f = fopen((from + "tries.txt").c_str(), "r")) { tries.clear(); for (u32 t; fscanf(f, "%x", &t) == 1;) tries.push_back(t); fclose(f); }
+    std::vector<u8> all;
+    for (const std::string &n : names) for (const u32 t : tries) {
+        if (t == tries[0]) {
+            all.clear();
+            if (FILE *f = fopen((from + n).c_str(), "rb")) {
+                fseek(f, 0, SEEK_END), all.resize(ftell(f)), rewind(f);
+                if (fread(all.data(), 1, all.size(), f) != all.size()) all.clear();
+                fclose(f);
+            }
+        }
+        g_try = t, g_quick_colors = !(t & 32);
         memory::clear();
         System &s = *new System(n[0] == 'w');
         Renderer *r = s.gx->render = start_renderer(g_scale ? g_scale : 2);
         if (!r) return "Nothing draws here.";
-        r->remember(from + "programs.bin");
+        r->remember(from + "programs.bin"), r->patient(true);
         Picture p;
         FILE *f = fopen((from + n + ".show").c_str(), "rb");
         bool good = f && fread(&p, sizeof p, 1, f) == 1;
         if (f) fclose(f);
         // (the first plays make its programs; the last four are measured)
-        u64 chip = 0, t0 = 0;
-        for (u32 k = 0; good && k < 10; k++) {
-            if (k == 6) chip = r->chip, t0 = r->painting;
-            if ((good = s.gx->play((from + n).c_str()))) s.gx->flush(), r->present(s, p.addr, p.stride, p.width, p.on ? p.height : 0, 1440, 1080, 240), r->finish();
+        u64 chip = 0, t0 = 0, counted[4]{};
+        const u32 times = tries.size() > 1 ? 7 : 10, first = times - 4;
+        for (u32 k = 0; good && k < times; k++) {
+            if (k == first) chip = r->chip, t0 = r->painting, std::copy(g_counted, g_counted + 4, counted);
+            if ((good = s.gx->play(all))) s.gx->flush(), r->present(s, p.addr, p.stride, p.width, p.on ? p.height : 0, 1440, 1080, 240), r->finish();
         }
-        if (good) r->keep(from + n + (g_display ? ".gl" : ".dk")), r->finish();
-        if (good && !g_display) LOG("[scene] %s: the chip %.2f ms, painting %.2f\n", n.c_str(), (r->chip - chip) / 4e6, armTicksToNs(r->painting - t0) / 4e6);
-        LOG("[scene] %s: %s, %u programs, %u textures\n", n.c_str(), good ? "drawn" : "not read", r->programs.load(), r->textures);
+        if (good && tries.size() == 1) r->keep(from + n + (g_display ? ".gl" : ".dk")), r->finish();
+        if (good && !g_display) LOG("[scene] %s, %x: the chip %.2f ms, painting %.2f; %.2f million fragments, %.2f passed, %.0f thousand vertices, %.0f triangles\n", n.c_str(), t, (r->chip - chip) / 4e6, armTicksToNs(r->painting - t0) / 4e6,
+            (g_counted[0] - counted[0]) / 4e6, (g_counted[1] - counted[1]) / 4e6, (g_counted[2] - counted[2]) / 4e3, (g_counted[3] - counted[3]) / 4e3);
+        if (!good || tries.size() == 1) LOG("[scene] %s: %s, %u programs, %u textures\n", n.c_str(), good ? "drawn" : "not read", r->programs.load(), r->textures);
         delete &s, delete r;
     }
-    return "The scenes were drawn.";
+    return names.empty() ? "There are no scenes." : "";  // (nothing to press at the end)
 }
 
 static void use_filter(Renderer &r) { const Filter *f = filters::find(g_options.filter); r.filter(f ? f->text : ""); }
 static void use_sizes(Renderer &r) {
     g_drawn = g_scale ? g_scale : g_options.scale(g_docked);
-    r.largest(g_drawn), r.sized(g_options.least(g_drawn)), r.slanted(g_options.samples());
+    r.largest(g_drawn), r.sized(g_options.least(g_drawn)), r.slanted(g_options.samples()), r.patient(g_options.patient);
 }
 static u32 g_x = 240, g_w = 1440;  // the picture's place on a screen of 1920x1080, all of its height
 static void show(System &s, const Picture &p) { s.gx->render->present(s, p.addr, p.stride, p.width, p.on ? p.height : 0, on_screen(g_w), g_lines, on_screen(g_x)); }
@@ -782,7 +801,7 @@ static std::string play(Chosen &chosen) {
     const bool program = ends(name, ".dol") || ends(name, ".elf");
     std::unique_ptr<Disc> disc;
     std::string why;
-    if (!program && !(disc = open_disc(path, k_home + "/common.key", why))) return why;
+    if (!program && !(disc = open_disc(chosen.inside.empty() ? path : chosen.inside, k_home + "/common.key", why))) return why;
     System &s = *new System(disc && disc->wii);
     g_system = &s;
     s.disc = disc.get(), s.worker.background = s.keeper.background = s.mixer.background = true, s.mixer.starts = beside_painter, s.mixer.waited = &g_spent.mixing;
@@ -797,6 +816,7 @@ static std::string play(Chosen &chosen) {
     look_where();  // (whether there's OpenGL is known now)
     if (!chosen.wait.empty()) s.gx->render->note((const u8 *)chosen.wait.data(), 1280, 720, true), s.gx->render->present(s, 0, 1280, 640, 0, on_screen(1440), g_lines, on_screen(240)), s.gx->render->finish();
     s.gx->render->between = g_options.between, use_sizes(*s.gx->render);
+    if (disc && !s.wii) s.other_disc = [games = std::make_shared<Games>()](const Disc &now) { return games->home = k_home, games->next_disc(now); };
     Host h;
     h.saves = k_home + "/saves/" + (disc ? std::string(disc->id) : path.substr(path.rfind('/') + 1));
     mkdir(h.saves.c_str(), 0777);
@@ -817,7 +837,8 @@ static std::string play(Chosen &chosen) {
     u64 last_wait = 0;  // for the reader, at the field's end
     Spent before;
     u32 drew = 0;
-    u32 note_until = 0, layout_until = 0;
+    u32 note_until = 0, layout_until = 0, disc_until = 0;
+    int in_drive = disc ? disc->number : 0;
     Picture last{};
     // The others are waited for: this console isn't stuck, and its player can go
     if (others) others->waiting = [&, told = std::string(), gone = 0u, from = 0u](const std::string &w) mutable {
@@ -838,6 +859,11 @@ static std::string play(Chosen &chosen) {
         if (note_until && s.frames >= note_until) note_until = 0, s.gx->render->note(nullptr, 0, 0);
         if (const u32 n = std::popcount(g_plan.mask(JoyPlan::HERE)); std::exchange(g_layout_changed, false) && n)
             use_screens(*s.gx->render), write_name(*s.gx->render, screens::name(n, g_options.layout[n - 1])), layout_until = s.frames + 150;
+        if (s.disc && s.disc->number != in_drive) {
+            in_drive = s.disc->number, disc_until = s.frames + 180;
+            write_name(*s.gx->render, "Disc " + std::to_string(in_drive + 1));
+        }
+        if (disc_until && s.frames >= disc_until) disc_until = 0, s.gx->render->name(nullptr, 0, 0);
         if (layout_until && s.frames >= layout_until) {  // (kept once they've stopped at one)
             layout_until = 0, s.gx->render->name(nullptr, 0, 0);
             s.keeper.post([o = g_options, to = settings_file(front_host(), path)] { o.save(to); });
@@ -888,6 +914,7 @@ static std::string play(Chosen &chosen) {
             if (g_link) g_link->fps = (u32)(0.5 + 300e9 / armTicksToNs(ticks - since));
             if (u32 n = 0; g_options.smaller) { const u32 q = r.size(&n); LOG("[size] %u.%02u times the console's, changed %u times so far\n", q / 4, q % 4 * 25, n); }
             if (r.between || g_options.skip) LOG("[pictures] %u left out so far; %u in between, %u not; %.2f ms of thinking each\n", r.skipped, r.made_between.load(), r.refused_between.load(), armTicksToNs(r.thinking_between) / 1e6 / std::max(1u, r.made_between + r.refused_between));
+            if (r.missing) LOG("[effects] %u draws without theirs so far\n", r.missing.load());
             if (s.joy) LOG("[gba] waited for %.2f ms each\n", each(p.joy));
             if (others) LOG("[together] %s\n", others->log().c_str());
             if (!p.draws && drew) LOG("[stuck]\n"), s.tell_state();  // (nothing was drawn in five seconds)
@@ -934,6 +961,8 @@ static std::string play(Chosen &chosen) {
     if (!others) use_ports(s);  // (an Advance answers when it does: the others wouldn't see the same)
     use_link(s), use_loudness(s);
     if (!g_here) start_painter(s.gx->render), s.feeder->reader.background = true, s.gx->share.helper(!g_alone), s.chip_waits = g_alone;
+    s.disc_when_read = !others && !g_alone;
+    g_quick_colors = !g_options.exact;
     s.gx->render->remember(programs);  // (that goes on while the code is translated)
     const u64 t0 = armGetSystemTick();
     use_filter(*s.gx->render);
@@ -948,7 +977,7 @@ static std::string play(Chosen &chosen) {
     scribe::stop();
     cores::stop(), appletSetMediaPlaybackState(false), sound::stop(), sound::advances = nullptr, prof::stop(s.code);
     s.gx_now(), stop_painter(s.gx->render), s.gx->render->share(nullptr), pads::linked = nullptr, g_link.reset();
-    g_system = nullptr;
+    g_system = nullptr, g_again = s.again && s.disc && !chosen.together ? s.disc->path : "";
     Renderer *r = s.gx->render;
     delete &s, memory::code = nullptr;  // (the memory cards are written)
     chosen.together.reset();
@@ -977,6 +1006,8 @@ static char g_test[4096], *g_test_args[3];
 int main(int argc, char **argv) {
     const std::string came = moved::bring("sdmc:/" BEFORE, k_home);
     for (const char *d : {"", "/games", "/saves", "/settings", "/cache", "/pictures", "/gba"}) mkdir((k_home + d).c_str(), 0777);
+    // (the last three stay, for who tells of something that went wrong)
+    remove((k_home + "/log-2.txt").c_str()), rename((k_home + "/log-1.txt").c_str(), (k_home + "/log-2.txt").c_str()), rename((k_home + "/log.txt").c_str(), (k_home + "/log-1.txt").c_str());
     scribe::file = fopen((k_home + "/log.txt").c_str(), "w");
     std::set_terminate(unexpected);
     LOG("Cachalote %s\n", VERSION);
@@ -994,10 +1025,10 @@ int main(int argc, char **argv) {
     std::string why;
     const char *const no = start_memory(argc < 3 || !strstr(argv[2], ":masks"), argc < 3 || !strstr(argv[2], ":small"));  // (tests: the other ways)
     Chosen c;
-    bool left = false;
+    bool left = argc > 2 && !strcmp(argv[2], "again");  // (it asked for that, and had been chosen in the list)
     if (no) why = no;
     else {
-        appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
+        appletSetCpuBoostMode(ApmCpuBoostMode_Normal), g_held = argc > 2 && strstr(argv[2], ":held");
         std::string name = argc > 1 ? argv[1] : "";
         if (name == "front") g_script.read(argc > 2 ? argv[2] : ""), argc = 1, name = "";
         theme::load(k_home + "/theme.txt", "sdmc:/3ds-nx/theme.txt"), filters::open({k_home + "/filters", "sdmc:/3ds-nx/filters"}), around::open(k_home + "/pictures");
@@ -1005,7 +1036,8 @@ int main(int argc, char **argv) {
         else c.path = name[0] == '/' || name.find(':') != name.npos ? name : k_home + "/games/" + name, c.title = short_name(c.path);
         if (!c.path.empty()) {
             g_options = options_of(front_host(), c.path);
-            if (argc > 2) read_presses(argv[2]);
+            if (left && argc > 3) c.inside = argv[3];
+            if (argc > 2 && strcmp(argv[2], "again")) read_presses(argv[2]);
             if (g_kind >= 0) g_options.controls.kind[0] = g_kind;
             else if (!g_presses.empty() && g_options.controls.kind[0] != controls::ADVANCE) g_options.controls.kind[0] = controls::GAMECUBE;  // (what they press is its)
             why = name == "scenes" ? play_scenes() : g_others >= 0 && !go_together(c) ? "The others weren't found." : play(c);
@@ -1016,8 +1048,9 @@ int main(int argc, char **argv) {
     if (g_jit_on) jitClose(&g_jit);
     memory::close_code(), memory::close();
     if (!why.empty()) LOG("%s: %s\n", c.path.c_str(), why.c_str()), tell(why);
-    // One program for each start, its memory and its code go with the process: after one that was chosen in the list, the list again
-    if (left && appletMainLoop() && envHasNextLoad() && argc > 0 && argv[0][0]) envSetNextLoad(argv[0], (std::string("\"") + argv[0] + "\"").c_str());
+    // One program for each start, its memory and its code go with the process: after one that was chosen in the list, the list
+    // again, or itself if it asked to be started again, as a console's button does, with the disc that was in
+    if (left && appletMainLoop() && envHasNextLoad() && argc > 0 && argv[0][0]) envSetNextLoad(argv[0], (std::string("\"") + argv[0] + (g_again.empty() ? "\"" : "\" \"" + c.path + "\" again \"" + g_again + "\"")).c_str());
     switch_sockets_close(), nvExit();
     if (scribe::file) fclose(scribe::file);
     return 0;

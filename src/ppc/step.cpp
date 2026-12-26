@@ -12,9 +12,9 @@ u32 mask(u32 mb, u32 me) {
     return mb <= me ? a & b : a | b;
 }
 
-bool is_hw(u32 ea) { return ea >> HW_BIT & 1; }
+bool is_hw(const Cpu &c, u32 ea) { return ea >> HW_BIT & 1 || ((ea & PHYS) >= PAGED && c.spr[25]); }
 template <class T> T load(Cpu &c, u32 ea) {
-    if (is_hw(ea)) {
+    if (is_hw(c, ea)) {
         if constexpr (sizeof(T) == 8) return (u64)c.read(&c, ea, 4) << 32 | c.read(&c, ea + 4, 4);
         else return (T)c.read(&c, ea, sizeof(T));
     }
@@ -25,7 +25,7 @@ template <class T> T load(Cpu &c, u32 ea) {
     if constexpr (sizeof(T) == 8) return be64(p);
 }
 template <class T> void store(Cpu &c, u32 ea, T v) {
-    if (is_hw(ea)) return c.write(&c, ea, v, sizeof(T));
+    if (is_hw(c, ea)) return c.write(&c, ea, v, sizeof(T));
     u8 *p = c.mem + (ea & PHYS);
     if constexpr (sizeof(T) == 1) *p = v;
     if constexpr (sizeof(T) == 2) put16(p, v);
@@ -51,7 +51,6 @@ u32 narrow(double d) { return tiny(d) ? (u32)(raw(d) >> 63) << 31 | (u32)(raw(d)
 void cr_float(Cpu &c, u32 f, double a, double b) {
     a = flat(a), b = flat(b);
     c.cr[f] = a < b ? 8 : a > b ? 4 : a == b ? 2 : 1;
-    c.fpscr = (c.fpscr & ~0xF000u) | c.cr[f] << 12;
 }
 u32 cr_bit(const Cpu &c, u32 b) { return c.cr[b >> 2] >> (3 - (b & 3)) & 1; }
 void cr_bit_set(Cpu &c, u32 b, u32 v) {
@@ -59,9 +58,9 @@ void cr_bit_set(Cpu &c, u32 b, u32 v) {
     c.cr[b >> 2] = v ? c.cr[b >> 2] | m : c.cr[b >> 2] & ~m;
 }
 
-s32 to_int(double d, bool zero) {
+s32 to_int(double d, u32 way) {  // (FPSCR's: the nearest, towards zero, up, down)
     if (d != d) return INT32_MIN;
-    if (!zero) d = std::nearbyint(d);
+    d = way == 0 ? std::nearbyint(d) : way == 1 ? std::trunc(d) : way == 2 ? std::ceil(d) : std::floor(d);
     return d >= 2147483647.0 ? INT32_MAX : d <= -2147483648.0 ? INT32_MIN : (s32)d;
 }
 
@@ -119,6 +118,12 @@ void spr_set(Cpu &c, u32 n, u32 v) {
     }
     if (n >= SPR_GQR0 && n < SPR_GQR0 + 8) c.gqr[n - SPR_GQR0] = v;
     else c.spr[n] = n == SPR_L2CR ? v & ~1u : v;  // (the L2's invalidation is over at once)
+}
+
+u32 class_of(double v) {  // (as FPSCR has it, from its bit 19 up: a number too small isn't left by arithmetic)
+    if (v != v) return 0x11;
+    if (v == 0) return raw(v) >> 63 ? 0x12 : 2;
+    return (v < 0 ? 8 : 4) | (std::isinf(v) ? 1 : 0);
 }
 
 struct Op {
@@ -381,8 +386,8 @@ bool op63(Cpu &c, Op &o) {
     switch (o.i >> 1 & 0x3FF) {
         case 0: case 32: cr_float(c, o.d() >> 2, A, B); return true;
         case 12: set_both(c, o.d(), single(B)); break;
-        case 14: D = dbl(0xFFF8000000000000ull | (u32)to_int(B, (c.fpscr & 3) == 1)); break;
-        case 15: D = dbl(0xFFF8000000000000ull | (u32)to_int(B, true)); break;
+        case 14: D = dbl(0xFFF8000000000000ull | (u32)to_int(B, c.fpscr & 3)); break;
+        case 15: D = dbl(0xFFF8000000000000ull | (u32)to_int(B, 1)); break;
         case 40: D = dbl(raw(as_is) ^ 1ull << 63); break;
         case 72: D = as_is; break;
         case 136: D = dbl(raw(as_is) | 1ull << 63); break;
@@ -403,8 +408,8 @@ bool op63(Cpu &c, Op &o) {
             break;
         }
         case 64: {
-            const u32 sh = 28 - 4 * (o.a() >> 2);
-            c.cr[o.d() >> 2] = c.fpscr >> sh & 15;
+            const u32 sh = 28 - 4 * (o.a() >> 2), f = sh == 12 || sh == 16 ? classed_by(c.mem, c.pc) : ~0u;
+            c.cr[o.d() >> 2] = (f != ~0u ? class_of(flat(c.fpr[f][0])) << 12 : c.fpscr) >> sh & 15;
             return true;
         }
         default: return false;
@@ -561,6 +566,33 @@ void ppc_step(Cpu &c, u32 inst) {
     }
     if (!ok) return sys_illegal(c, inst);
     c.pc += 4;
+}
+
+u32 classed_by(const u8 *mem, u32 pc) {
+    u32 written = 0;
+    for (u32 k = 1; k <= 8; k++) {
+        const u32 w = be32(mem + ((pc - 4 * k) & PHYS)), op = w >> 26, x = w >> 1 & 0x3FF, x5 = x & 31, d = w >> 21 & 31;
+        if ((op == 16 && w & 1) || (op >= 17 && op <= 19)) break;  // (it's gone on after one that depends on something)
+        const bool sum = x5 >= 18 && x5 != 23;
+        if (op == 59 || (op == 63 && (sum || x == 12)) || (op == 4 && (sum || (x5 >= 10 && x5 < 16)))) return written >> d & 1 ? ~0u : d;
+        if ((op == 63 && !(x & ~32)) || (op == 4 && !(x & ~96))) break;  // (a comparison)
+        if ((op >= 48 && op <= 51) || op == 56 || op == 57 || op == 63 || op == 4 || (op == 31 && (x == 535 || x == 567 || x == 599 || x == 631))) written |= 1u << d;
+    }
+    return ~0u;
+}
+u32 ppc_mapped(const Cpu &c, u32 ea) {
+    const u32 where = c.spr[25], s = c.sr[ea >> 28];
+    if (!where || s >> 31) return ea;
+    const u32 id = s & 0xFFFFFF, index = ea >> 12 & 0xFFFF, hash = (id & 0x7FFFF) ^ index;
+    for (u32 second = 0; second < 2; second++) {
+        const u32 h = second ? ~hash : hash, group = (where & 0xFE000000) | ((where >> 16 & 0x1FF) | (h >> 10 & where & 0x1FF)) << 16 | (h & 0x3FF) << 6;
+        if (!is_memory(group & PHYS)) return ea;
+        for (u32 j = 0; j < 8; j++) {
+            const u8 *e = c.mem + (group & PHYS) + 8 * j;
+            if (be32(e) == (1u << 31 | id << 7 | second << 6 | index >> 10)) return (be32(e + 4) & ~4095u) | (ea & 4095);
+        }
+    }
+    return ea;
 }
 
 void ppc_rare(Cpu *c, u32 inst, u32 pc) {

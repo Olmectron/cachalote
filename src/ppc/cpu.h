@@ -40,6 +40,10 @@ struct alignas(16) Cpu {
 
 constexpr u32 TB_CYCLES = 12;          // for each step of the time base, on both consoles
 constexpr u32 PHYS = 0x3FFFFFFF;      // from an effective address to a physical one: the consoles' systems map memory just so
+// What a program maps by pages of its own (few do, and just some data): `ea` as the tables have it now, or as it is without them. Such addresses are
+// past all memory, so accesses to them come to C++.
+u32 ppc_mapped(const Cpu &c, u32 ea);
+constexpr u32 PAGED = 0x20004000;  // where the physical addresses end that have anything behind
 // The physical addresses with memory (24 MB, or 64 more, and the locked cache; what's asked of others gets 0, not a fault)
 inline bool is_memory(u32 p) { return p < 0x02000000 || (p >= 0x10000000 && p < 0x14000000) || (p >= 0x20000000 && p < 0x20004000); }
 constexpr u32 HW_BIT = 27;            // set in a physical address that is hardware (0x0C, 0x0D) or the frame buffer (0x08), never in memory
@@ -65,12 +69,15 @@ inline void cr_unpack(Cpu &c, u32 v) {
 // it's the next one's afterwards.
 void ppc_step(Cpu &c, u32 inst);
 void ppc_rare(Cpu *c, u32 inst, u32 pc);
+// FPSCR's class of the last result (is it below zero, above, zero, not a number) isn't kept: nearly nobody asks. One program's square root does, right
+// after the instruction it's of (mcrfs), so it's found going back from there, and worked out from what it left. The register; ~0: it isn't known
+u32 classed_by(const u8 *mem, u32 pc);
 // Whether an instruction needs MSR_FP: without it, it's an exception. The consoles' systems give the floating point registers to a thread
 // that way, at the first one it does.
 inline bool needs_fp(u32 w) {
     const u32 op = w >> 26, x = w >> 1 & 0x3FF;
     if (op == 31) return x >= 535 && ((x & 0x33F) == 0x217 || (x & 0x33F) == 0x237) ? true : x == 983;
-    return (op >= 48 && op <= 57) || op == 5 || op >= 59 || (op == 4 && x != 1014);
+    return (op >= 48 && op <= 57) || op == 5 || op == 1 || op >= 59 || (op == 4 && x != 1014);
 }
 
 // what an instruction may need of the runtime (hw/system.cpp)

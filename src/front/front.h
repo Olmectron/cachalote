@@ -20,6 +20,7 @@ struct FrontHost {
     std::function<s64()> now;                                // the clock on the wall, in seconds since 1970
     bool link = false;                                       // there can be others (net/together.h)
     std::function<bool()> docked = [] { return true; };      // the console is in its dock
+    bool effects = false;                                    // new effects can be made while the picture goes on (gx/paint.h)
     bool alike = false;                                      // others are playing the same: the picture's shape is the room's
     std::function<float()> filter_cost;                      // ms the graphics chip took to show the last picture; 0: not measured since something changed
 };

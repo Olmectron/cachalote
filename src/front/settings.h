@@ -11,6 +11,7 @@ struct Menu {
     Asked keys(const Input &in);   // sixty times a second
     const ui::Screen &screen();    // as it is now
     bool changed = true;           // since it was last drawn
+    bool effects = false;          // new effects can be made while the picture goes on
     bool alike = false;            // others are playing the same
     float cost = 0;                // ms the graphics chip takes to show a picture as it's chosen here, 0: not known
 

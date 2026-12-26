@@ -35,7 +35,7 @@ GLuint make(GLenum kind, const std::string &text) {
         static u32 n = 0;
         if (FILE *f = fopen((std::string(to) + "/" + std::to_string(n++) + (kind == GL_VERTEX_SHADER ? ".vert" : ".frag")).c_str(), "wb")) fwrite(text.data(), 1, text.size(), f), fclose(f);
     }
-    const char *parts[2] = {"#version 330 core\n#define BLOCK layout(std140)\n#define WAY(n)\n#define MAPS\n", text.c_str()};
+    const char *parts[2] = {"#version 330 core\n#define BLOCK layout(std140)\n#define WAY(n)\n#define MAPS\n#extension GL_ARB_gpu_shader5 : enable\n#ifdef GL_ARB_gpu_shader5\n#define EXACT precise\n#else\n#define EXACT\n#endif\n", text.c_str()};
     glShaderSource(s, 2, parts, nullptr), glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
@@ -289,6 +289,20 @@ struct GlPainter final : Painter {
         const Part p = drawn_at();
         glScissor(p.at(x0), p.at(y0), p.to(x1) - p.at(x0), p.to(y1) - p.at(y0));
     }
+    // For whoever looks for what a picture is made of (POINTS=1): how many of the frame buffer's points each draw and each copy wrote
+    template <class F> void count(const char *what, F go, const Draw *d, const Copied *c = nullptr) {
+        static const bool on = getenv("POINTS");
+        if (!on) return go();
+        static GLuint q = 0;
+        if (!q) glGenQueries(1, &q);
+        glBeginQuery(GL_SAMPLES_PASSED, q), go(), glEndQuery(GL_SAMPLES_PASSED);
+        GLuint n = 0;
+        glGetQueryObjectuiv(q, GL_QUERY_RESULT, &n);
+        const u32 all = drawn_at().at(EFB_W) * drawn_at().at(EFB_H);
+        LOG("[points] %s %.3f", what, (double)n / all);
+        if (d) LOG(" indexes %u, z %02x, blend %04x, alpha test %06x, pixel %x, stages %u, textures %x, constant %d, key %d, scissor %x %x\n", d->ib_count, d->z & 0x1F, d->blend & 0xFFFF, d->alpha, d->pixel & 7, (d->gen >> 10 & 15) + 1, d->used, d->constant, d->key[0], d->scissor[0], d->scissor[1]);
+        else LOG(" %u,%u %ux%u to %08x %ux%u mode %x, cleared %d%s\n", c->x, c->y, c->w, c->h, c->to, c->cols, c->rows, c->mode, c->clear, c->shown ? ", shown" : "");
+    }
     void draw(const Packet &p, const Draw &d) {
         if (!drawing) drawing = true, glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo), glViewport(0, 0, drawn_at().at(EFB_W), drawn_at().at(EFB_H)), glEnable(GL_SCISSOR_TEST);
         scissor(d.scissor[0], d.scissor[1], d.scissor[2]);
@@ -456,7 +470,7 @@ struct GlPainter final : Painter {
         const auto b = copies.find(shown_before);
         glActiveTexture(GL_TEXTURE1), glBindSampler(1, 0), glBindTexture(GL_TEXTURE_2D, b == copies.end() ? t.tex : b->second.tex), glActiveTexture(GL_TEXTURE0);
         const float w = t.w * 4.0f / t.quarters, h = t.h * 4.0f / t.quarters;
-        glUseProgram(filter_program), glUniform4f(glGetUniformLocation(filter_program, "shape"), w, h, s.w / w, s.h / h), glUniform1i(glGetUniformLocation(filter_program, "number"), number++);
+        glUseProgram(filter_program), glUniform4f(glGetUniformLocation(filter_program, "shape"), w, h, s.all().w / w, s.all().h / h), glUniform1i(glGetUniformLocation(filter_program, "number"), number++);
     }
     // ---- what's around the picture
     Surround around{};
@@ -480,6 +494,7 @@ struct GlPainter final : Painter {
     void show(const Packet &p, const Shown &s) {
         forget();
         glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(s.x, s.y, s.w, s.h);
+        const Place all = s.all();
         glDisable(GL_SCISSOR_TEST), glDisable(GL_BLEND), glDisable(GL_DEPTH_TEST), glDisable(GL_CULL_FACE), glDisable(GL_COLOR_LOGIC_OP), glColorMask(true, true, true, true);
         glClearColor(0, 0, 0, 1), glClear(GL_COLOR_BUFFER_BIT);
         glActiveTexture(GL_TEXTURE0), glBindSampler(0, 0), glBindVertexArray(empty_vao);
@@ -488,9 +503,10 @@ struct GlPainter final : Painter {
             glBindTexture(GL_TEXTURE_2D, copies[s.addr].tex), filter(GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             if (last_shown != s.addr) shown_before = last_shown, last_shown = s.addr;
+            if (s.cut()) glViewport(all.x, all.y, all.w, all.h), glScissor(s.x, s.y, s.w, s.h), glEnable(GL_SCISSOR_TEST);
             if (filter_program && filtered(s, copies[s.addr].w, copies[s.addr].h, copies[s.addr].quarters)) use_filter(s);
-            else glUseProgram(5 * copies[s.addr].w >= 6 * s.w ? mean_program : show_program);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
+            else glUseProgram(5 * copies[s.addr].w * s.part[2] >= 6 * s.w ? mean_program : show_program);
+            glDrawArrays(GL_TRIANGLES, 0, 3), glDisable(GL_SCISSOR_TEST);
         } else if (s.height) {
             glBindTexture(GL_TEXTURE_2D, yuv_tex);
             glPixelStorei(GL_UNPACK_ROW_LENGTH, s.stride / 4);
@@ -543,8 +559,8 @@ struct GlPainter final : Painter {
             case Op::UPLOAD: upload(p, p.uploads[o.at]); break;
             case Op::DROP: glDeleteTextures(1, &textures[o.at]), textures[o.at] = 0; break;
             case Op::BIND: bind(p.binds[o.at]); break;
-            case Op::DRAW: draw(p, p.draws[o.at]); break;
-            case Op::COPY: copy(p.copies[o.at]); break;
+            case Op::DRAW: count("draw", [&] { draw(p, p.draws[o.at]); }, &p.draws[o.at]); break;
+            case Op::COPY: count("copy", [&] { copy(p.copies[o.at]); }, nullptr, &p.copies[o.at]); break;
             case Op::DROP_COPY: drop(copies[o.at]), copies.erase(o.at); break;
             case Op::SHOW: show(p, p.shown[o.at]); break;
             case Op::NOTE: note(p, p.notes[o.at]); break;

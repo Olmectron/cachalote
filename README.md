@@ -8,15 +8,20 @@ other chips did (graphics, sound, disc, controllers, storage) is done by this pr
 
 It is a sister of Toronja Loader, which does the same for the 3DS. It shares its idea and the design of its menus, not what runs the games.
 
-**It is young.** It has been run on two Switch 1 and one Switch 2, with a few programs and four discs, for a few minutes at a time.
+**It is young.** It has been run on two Switch 1, with fifteen discs of thirteen games, and an earlier version on a Switch 2 with two of them, most for a few
+minutes at a time. None has been played to its end.
 
 No games, keys or system files come with it, and it can't get any. Use images of the discs you own.
 
 ## What works
 
-Tried with fourteen example programs, two GameCube discs and two Wii discs:
+Tried with fourteen example programs, eleven GameCube games and two Wii ones:
 
-- the discs start and go through their menus; three of them were played: a race, a fight, and a level of a third, whose saved game was there the next time
+- all thirteen start, go through their menus and were played for some minutes on a Switch 1: fights, races, a village, an island, a mansion, a forest
+- games of more than one disc: when one asks for another, it's put in by itself if it's in the list's folders. The discs themselves say which
+  game and number they are, so the files' names don't matter, and the list shows one entry for all
+- sound tracks played straight from the disc
+- a game's own way to start over (B, X and Start held, in most)
 - pictures: the whole of the graphics chip's texture stages, lights, fog, indirect textures, copies to textures, mipmaps
 - sound: AX, the library most games use, on both consoles, and the program of the console maker's own games. Checked by its levels and its
   spectrum; nobody has listened to it yet
@@ -52,11 +57,25 @@ The Switch 1, by deko3d (a field has 16.6 ms, and the program, the pictures and 
 | a Wii disc, a fight in its heaviest stage | 60 | 13.4 to 15.7 ms | about 10 ms | about 8 ms |
 | another Wii disc, a level, at thirty pictures a second | 60 | 11.5 to 13 ms | 1.5 to 4.5 ms | about 10 ms |
 
+With the clocks a Switch 1 has in the hands (processor at 1020 MHz, graphics at 307, memory at 1331), set on a docked one, on 2026-12-26:
+
+| | size | fields a second | the program | the graphics chip |
+|---|---|---|---|---|
+| the Wii's fight in its heaviest stage | 1x | 60 | 13.3 to 15.3 ms | 4 to 5 ms |
+| a GameCube one | 1x | 60 | 9.7 to 10.8 ms | 3 ms |
+| a forest, aiming and a map | 1x | 60 | 9 to 10.5 ms | 6 ms |
+| an island, by the sea | 1x | 60 | 11 to 16 ms | 2 to 3 ms |
+| a race of thirty | 1x | 60; 43 to 57 for some seconds at the start, with all of them in sight | 12 ms; 18 to 22 | 5 ms; 12 |
+| a village; another island; battles | 1x | 60 | 5 to 11 ms | 1 to 3 ms |
+| a mansion, a European disc | 1x | 50, its own | 9.4 ms of 20 | 4 ms |
+| four players' fields | 2x | 60 | 11 to 12 ms | 15 ms |
+
 - what's slowest there is the program's own code. That heaviest stage took 18 ms and went at 50 to 57 until 2026-12-25
+- colors are rounded as the console's chip does only where it could be seen; "Exact colors", in the advanced options, does it at every step, and is much more work
 - with OpenGL instead of deko3d the race went at 51 to 57
 - the opening film of that second disc goes at 40 to 45: its program decodes it by itself, in 22 to 25 ms
-- an effect seen for the first time still stops the picture for a moment. They're kept on the card. A game's first race stopped 23 times,
-  3.9 s in all and 1.1 s the longest, on a new card; the second, hardly
+- an effect seen for the first time takes a moment to be made. It's done apart, while the game goes on without it; "Wait for new effects" stops the picture instead, as
+  before 2026-12-26. They're kept on the card, so the second time there's nothing to make
 - with a filter for the screen (a tube's) the chip needs 2 ms more, the sharper picture's 3.7, a picture around the game's 0.7, and textures at a slant 1. More at the sides
   is half a millisecond of the program's
 - at four times the resolution the race doesn't fit; with "smaller while it's heavy" it goes down to 2.75 and stays at 60
@@ -144,7 +163,7 @@ be changed while the game plays, but for a Wii game's shape: it looks at its tel
   console or the controller, as with a real remote, is there to be chosen. The same two, apart, for the console that has Toronja Link
 - **Multiplayer**: Toronja Link, and how the Game Boy Advances of other consoles come
 - **Advanced options**: *leave pictures out when late*: when the console can't keep up, a picture is left out now and then, so that the game doesn't slow down. Effects that
-  build on the picture before may flicker
+  build on the picture before may flicker. *Wait for new effects* and *exact colors*: see Speed
 
 ### Game Boy Advances built in
 

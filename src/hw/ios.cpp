@@ -50,8 +50,9 @@ void System::Ipc::event(System &s) {
     if (!replies.empty()) s.schedule(E_IPC, s.hz() / 20000);
 }
 // (a drive's time, though a quick one's: the reading goes on meanwhile, and the program with it)
-void System::Ipc::disc_next(System &s) { s.schedule(E_DISC, s.hz() / 5000 + (u64)reading.front().bytes * s.hz() / (24 << 20)); }
+void System::Ipc::disc_next(System &s) { s.schedule(E_DISC, s.hz() / 5000 + (u64)reading.front().bytes * s.hz() / ((s.disc_when_read ? 96 : 24) << 20)); }
 void System::Ipc::disc_event(System &s) {
+    if (s.disc_when_read && !s.worker.ended(reading.front().job)) return s.schedule(E_DISC, s.hz() / 5000);
     const Reading r = reading.front();
     reading.pop_front();
     s.worker.wait(r.job);

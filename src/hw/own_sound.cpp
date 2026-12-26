@@ -52,6 +52,16 @@ void taps_of(float *y, const float *h, const float *c, u32 taps) {
 
 // One sample more of a voice, from its memory; false at the end
 static bool next_sample(System &s, u8 *v, System::Dsp::Voice &o, s32 &out) {
+    if (get16(v, V_KIND) >> 1 == 16) {  // from the main memory: two buffers in turn, the next one's place where others have their loop's
+        const u32 left = be32(v + V_LEFT), at = get16(v, V_AT);
+        const u32 from = be32(v + V_BASE) + 2 * at;
+        if (!left || !s.is_ram(from, 2)) return false;
+        out = (s16)be16(s.ram(from)), put32(v + V_LEFT, left - 1);
+        const bool next = at + 1 >= get16(v, V_END + 2);
+        put16_(v, V_AT, next ? 0 : at + 1);
+        if (next) put32(v + V_BASE, be32(v + V_LOOP));
+        return true;
+    }
     if (o.at >= be32(v + V_END)) {
         if (!get16(v, V_LOOPS)) return false;
         o.at = be32(v + V_LOOP), o.block = ~0u;
@@ -99,12 +109,13 @@ void System::Dsp::own_part(System &s) {
         constexpr u32 MOST = 17 * PART;  // (its pace is under 16)
         float x[PART], in[4 + MOST];
         u32 first[PART], part[PART], phase = o.phase;
-        const u32 step = get16(v, V_PITCH), need = (phase + step * PART) >> 12;
+        const u32 step = get16(v, V_KIND) == 32 ? 4096 : get16(v, V_PITCH), need = (phase + step * PART) >> 12;
         for (u32 k = 0; k < PART; k++) phase += step, first[k] = phase >> 12, part[k] = phase & 0xFFF;
         o.phase = phase & 0xFFF;
         std::copy(o.last, o.last + 4, in);
         bool on = true;
         const u32 kind = get16(v, V_KIND), end = be32(v + V_END);
+        const bool streamed = kind >> 1 == 16;
         for (u32 k = 0; k < need;) {
             if (!on) { std::fill(in + 4 + k, in + 4 + need, 0.0f); break; }
             if ((kind == 9 || kind == 5) && o.at < end && o.block == o.at / 16) {  // (a block's sixteen are made at once)
@@ -120,7 +131,7 @@ void System::Dsp::own_part(System &s) {
         curve(x, in, first, part);
         std::copy(in + need, in + need + 4, o.last);
         if (!on) put16_(v, V_DONE, 1);
-        put32(v + V_AT, o.at), put32(v + V_LEFT, on ? be32(v + V_END) - std::min(o.at, be32(v + V_END)) : 0);
+        if (!streamed) put32(v + V_AT, o.at), put32(v + V_LEFT, on ? be32(v + V_END) - std::min(o.at, be32(v + V_END)) : 0);
         const u32 filters = get16(v, V_FILTERS), taps = std::min(filters & 31, 20u);
         if (taps) {
             float h[20 + PART], c[20];  // (the last twenty before, then these)
@@ -159,6 +170,7 @@ void System::Dsp::own_part(System &s) {
             else if (bus == 0xD60) add(mix[1], from, until);
             else if (bus == 0xE80 || bus == 0xEE0) add(fx[bus == 0xEE0], from, until);
             else if (bus == 0xCA0 || bus == 0xF40) add(fx[bus == 0xCA0 ? 2 : 3], from, until);
+            else if (static const bool t = getenv("DSP"); t) LOG("[dsp] a voice for bus %x\n", bus);
             put16_(v, f + 4, get16(v, f + 2));
         }
     }
@@ -190,6 +202,7 @@ void System::Dsp::own_part(System &s) {
         to += 2 * PART;
     }
     parts_left--;
+    if (runs == EARLY) return s.schedule(E_DSP, s.hz() / 100000);
     send(s, 0xDCD10004, true), send(s, 0xF355FF00 | parts_left, false);
     if (!parts_left) send(s, 0xDCD10005, true);
 }

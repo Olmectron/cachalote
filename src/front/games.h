@@ -18,6 +18,7 @@ struct Game {
     u64 size = 0;               // of all its parts
     enum { UNKNOWN, KNOWN, BAD } state = UNKNOWN;
     bool wii = false, program = false;
+    int disc = 0, discs = 1;    // of a game on more than one: which of them it is, and how many are here. Only the first of them is in the list
     std::string id, name, maker, about, why;
     std::vector<u32> picture;   // list::PIC_W x PIC_H
 };
@@ -33,6 +34,7 @@ struct Games {
     void stop();
     // What was read since the last time goes into `all`. A Wii's picture is drawn here, on the stage. True: something is new
     bool take(const Stage &stage);
+    std::unique_ptr<Disc> next_disc(const Disc &now);  // the next one of the same game, wherever it is and whatever its file's name
     bool reading() const { return !done; }
     std::vector<std::string> folders() const;
     void add_folder(const std::string &path) const;
@@ -42,6 +44,8 @@ private:
     std::thread thread;
     std::mutex mutex;
     std::deque<Found> found;
+    std::vector<Game> rest;     // the discs that aren't in the list
+    void fold();
     std::atomic<bool> stopping = false, done = true;
     std::string kept(const Game &g) const;
     bool load(Game &g) const;

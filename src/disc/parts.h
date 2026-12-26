@@ -22,6 +22,7 @@ struct Image {
     bool add(const std::string &path) {
         FILE *f = fopen(path.c_str(), "rb");
         if (!f) return false;
+        setvbuf(f, nullptr, _IONBF, 0);  // (what's asked for is large: in one go, and straight to its place)
         fseeko(f, 0, SEEK_END);
         parts.push_back({f, size, (u64)ftello(f)}), size += parts.back().size;
         return true;

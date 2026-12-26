@@ -42,8 +42,22 @@ forgotten.
 - **What's rare is out of the way**: accesses to hardware, slices that end and the like are written after the unit, so that what usually runs is
   together in the caches.
 
+- **A result's class** (the five bits that say positive, zero, not a number...) is nearly never read, so no operation writes it. Where a program does read it
+  (`mcrfs` of those fields), the way back is followed to the instruction that made the number and the class is told from its register (`classed_by`). An arc tangent of the
+  maker's library asks for it, and with zero there a car's direction was wrong.
+- **Rounding.** A program may choose another way for a while (down, to turn a number into a whole one): `fctiw` looks at it. The rest of the operations always round to the nearest.
+- **Addresses given by tables.** Nearly every program uses the blocks that map all of memory at 0x80000000, and an address says by itself where it is. One had its cars' data at
+  an address only its page tables knew (`ppc_mapped`): the access faults as those to hardware do, and the tables are walked in C++. The tables' own registers and the blocks' read
+  back as they were written. (On the Switch 2, where accesses don't fault, that one isn't looked after.)
+
 Time goes by one cycle for each instruction. Code runs in slices that end when the next thing is due (a line of the picture, a sound buffer,
 an answer from the disc), and loops that only wait are skipped to that moment.
+
+**Waiting.** The translator knows the simplest loops by their instructions. The rest are found while the program runs (`still.h`): now and then, at a slice's start, its instructions are
+done one by one, and if it comes back to a place with the same registers, with what it wrote as it was, and without having asked anything of the hardware, it'll go round until something
+happens. Its places are remembered, so the next times it's seen at once. Such rounds go from 3 instructions to 850: a list of tasks looked at again and again, a loader that asks whether
+there's anything to load. In a game of the list that was 9 ms of each field, in another's fights 12. The first round may differ from the rest in a flag that nobody reads, so the state it's
+compared with is taken anew after 64 instructions, 128, 256...
 
 ## The hardware
 
@@ -80,6 +94,13 @@ A few things programs insist on, learnt the slow way:
 - Nor are those in several blocks that leave everything as it was (`still_loop`): "now = count(); while (now - old < 1)", with what's called as simple
   as that, and the stack's words written before they're read. A Wii game did it 900,000 times a field: 23 s for its first 800 fields became 8.
 - flat pictures are often drawn exactly at the near end of the view: a rounding error must not cut them
+- the sound memory's size is found by writing past its end and looking whether it's come back somewhere else. The first programs ask it another way, with its size register
+  told another shape, and there the first 4 MB must be seen again after them, or they believe it's 8 MB and stop at a check of their own
+- a copy of the depth in sixteen bits has its high byte where a color would be and the middle one in alpha. Games that keep a light's view of a room that way compare
+  against it: with the bytes the other way around, everything it lights is covered in speckles
+- a light nobody has set up is all zeros, its distance too. Nothing over nothing gives nothing on the chip; on another it isn't a number, and what it lights is black
+- the reset of the drive alone (bit 2 of 0xCC003024 held at 0) isn't the console's: programs do it when they start. The console's own takes the program back to its beginning, with
+  what's plugged and the settings as they are
 
 ### Game Boy Advances on the controller ports
 
@@ -131,6 +152,10 @@ Measured on a Switch 2 in a race of 450 draws and 67000 vertices a field; the fi
   program leaves in `/tmp` isn't kept, as the console empties that folder: one left 36 MB there, all of it was written after each fight, and the log, then written by the
   program's thread, stopped the picture for 11 s. The log has a thread of its own too (`scribe`). The program is told that a reading is done after a
   drive's time, and waits only if it isn't. On the PC both are done at once, so tests are the same each time.
+- **A Wii program's storage is kept as changes** (`store.h`, `nand.cpp`). It was one file, written whole after each save: 17 MB in a fight game that saves after each fight,
+  8 to 10 s of a card on which the disc's readings waited. In memory it's now pieces of 16 KB, so a copy to be written costs nothing; on the card a list of what
+  changed, each entry with its sum, put together at a start when it has grown. The file of before is read, and becomes one of these. A GameCube's memory card is still
+  its plain file: what will change is written beside it first, then in it, by pieces of 8 KB
 - Tried without any gain: OpenGL's threaded mode, and the program on another core than the driver's threads.
 - Horizon lets a program read `cntpct_el0`, not `cntvct_el0`: the latter is a fault.
 - **What the program's core does besides the program.** In a story's scene of 1200 to 1300 draws, with an Advance: 17.6 to 18.8 ms of work before,
@@ -199,6 +224,24 @@ told by the system's own dialog.
 A European program has fifty fields a second and the screen sixty pictures: `present` holds such a program to its own pace, on the clock.
 
 Tests on the console take the same input as the PC's: `nxlink ... --args "FILE FROM-TO:BUTTON,..."`, in fields.
+
+### What the chip's time went to
+
+Measured at a Switch 1's handheld clocks (307 MHz), at twice the console's size, on recorded scenes and always by taking things away: only the vertices, only the
+copies, no colors written, the smallest shader. A fight of a Wii disc took 15.6 ms a field and is now at 10.7; a scene of a disc for four players went from 105 to 65 for
+its eight fields.
+
+- **Copies of the frame buffer** were 38% of that fight. One shader did every kind (each format, half size, the vertical filter, the depth's) and chose as it went, and it's
+  run for each point. Now there's one for each mode, some lines long, made in the background the first time (`copier`)
+- **Rounding.** The console's chip rounds at the end of each of its stages, and so did the shaders: some eight operations a stage. Without it the picture is four to six
+  levels of 255 away at most in the places tried, and never over eight. It stays in shaders that compare colors, take
+  them for depths or move a texture's place by another's (`can_be_quick`). "Exact colors", in a game's settings, has it all as it was
+- **Points of no alpha** that blending would leave as they were are left out by the shader (`UNSEEN`). Leaves, letters and shadows are mostly that
+- Tried without any gain: the chip's **tiled caching** (parts of the picture one after another). Two scenes, four sizes of part: the same or slower
+- **Effects in the background.** A shader that isn't made yet no longer stops the picture: its draws are left out until it is, some fields later. "Wait for new effects" does it
+  as before. Those of the times before are all made before the program starts, as ever
+- **A picture shown from inside a copy**: a program may copy 640x480 and show 608x464 of it, from its sixth line and sixteenth point on. That's found by the address, and
+  only that part is shown (`Shown::part`)
 
 ### Pictures in between, and pictures left out
 
@@ -309,6 +352,16 @@ over a recorded picture. On the console, the arguments `front` and the same list
   sound itself: each voice has a volume for each remote (`ax_sound.cpp`). What comes is mixed with the rest at 0.6 of its level (`Ipc::speakers`)
 - `src/input/link` is Toronja Link's other end: the picture at 640 by 480, as JPEG, some 26 a second; the sound; and what's held there, which joins a player's. The
   painter draws the picture once more at that size and hands it over when the chip is done with it, pictures later, so nothing waits. `tests/linktest.py` is a pretend one
+
+## Discs
+
+- **Another disc.** A game on several has the same code in the header of each, and there's a number beside it: that's what tells them, never the files' names. The list shows
+  one entry for all of them. When the program stops the motor (0xE3), as all do to ask for another, the next one is looked for (`Games::next_disc`), the cover
+  opens after a second and closes after another, and it's in. If there's none nothing happens, and the program goes on asking
+- **The disc's own sound** (`stream.h`): the drive plays a file by itself, 32 bytes for 28 samples of each side, and the sound's chip adds it to the rest at its own volume. Read by
+  parts of 32 KB, half a second before they're needed. A few games have their music there
+- **The first sound programs.** Discs of the console's first months have the maker's library before it had lists in memory: its commands come by mails, a dozen each
+  field, with the top bit or without it; and some of its voices are plain 16-bit samples from main memory (`own_sound.cpp`)
 
 ## Code that changes
 

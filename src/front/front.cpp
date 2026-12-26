@@ -111,7 +111,7 @@ void Front::fill() {
         if (g.state == Game::KNOWN) {
             e.facts.push_back({"Console", g.program ? "a program" : g.wii ? "Wii" : "GameCube"});
             if (!g.maker.empty()) e.facts.push_back({"Maker", g.maker});
-            if (g.id.size() > 3) e.facts.push_back({"Region", region(g.id[3])}), e.facts.push_back({"Disc", g.id});
+            if (g.id.size() > 3) e.facts.push_back({"Region", region(g.id[3])}), e.facts.push_back({g.discs > 1 ? "Discs" : "Disc", g.id + (g.discs > 1 ? ", " + std::to_string(g.discs) + " of them" : g.disc ? ", number " + std::to_string(g.disc + 1) : "")});
         }
         e.facts.push_back({"Size", size_name(g.size)}), e.facts.push_back({"File", g.file});
         view.all.push_back(std::move(e));
@@ -340,7 +340,7 @@ int Front::settings(const FrontHost &host, Options &o, const std::string &path, 
     Input in;
     const bool docked = host.docked();
     Menu m(o, wii, playing, docked);
-    m.alike = host.alike;
+    m.alike = host.alike, m.effects = host.effects;
     std::vector<std::string> folders = {host.home + "/gba", host.home + "/roms/gba", host.home + "/roms", host.root + "/roms/gba", host.root + "/roms", host.root + "/gba", host.root + "/3ds-nx/roms/gba", host.root + "/3ds-nx/roms"};
     if (!wii && k_gba) cartridges::open(folders);
     int left = Menu::STAY;

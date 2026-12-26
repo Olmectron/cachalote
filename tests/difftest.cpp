@@ -91,7 +91,7 @@ static const Form forms[] = {
     {"ps_nmsub", X(4, 30), D | A | B | C}, {"ps_sel", X(4, 23), D | A | B | C}, {"ps_res", X(4, 24), D | B}, {"ps_rsqrte", X(4, 26), D | B}, {"ps_neg", X(4, 40), D | B},
     {"ps_mr", X(4, 72), D | B}, {"ps_abs", X(4, 264), D | B}, {"ps_nabs", X(4, 136), D | B}, {"ps_merge00", X(4, 528), D | A | B}, {"ps_merge01", X(4, 560), D | A | B},
     {"ps_merge10", X(4, 592), D | A | B}, {"ps_merge11", X(4, 624), D | A | B}, {"ps_cmpu0", X(4, 0), CRF | A | B}, {"ps_cmpo0", X(4, 32), CRF | A | B},
-    {"ps_cmpu1", X(4, 64), CRF | A | B}, {"ps_cmpo1", X(4, 96), CRF | A | B}, {"psq_l", 56u << 26, D | A | S16}, {"psq_lu", 57u << 26, D | A | S16},
+    {"ps_cmpu1", X(4, 64), CRF | A | B}, {"ps_cmpo1", X(4, 96), CRF | A | B}, {"mtfsb1.30", X(63, 38) | 30 << 21, 0}, {"mtfsb1.31", X(63, 38) | 31 << 21, 0}, {"mcrfs3", X(63, 64) | 3 << 18, CRF}, {"mcrfs4", X(63, 64) | 4 << 18, CRF}, {"psq_l", 56u << 26, D | A | S16}, {"psq_lu", 57u << 26, D | A | S16},
     {"psq_st", 60u << 26, D | A | S16}, {"psq_stu", 61u << 26, D | A | S16}, {"psq_lx", X(4, 6), D | A | B | 15 << 7}, {"psq_stx", X(4, 7), D | A | B | 15 << 7},
     {"bc", 16u << 26, 0},  // forward, over some of the next instructions
 };
@@ -270,7 +270,7 @@ int main(int argc, char **argv) {
         mem = mems[1];
         memcpy(mem + 0x100000 - 0x2000, area, sizeof area);
         for (u32 j = 0; j <= LEN; j++) put32(mem + (TEXT & PHYS) + 4 * j, text[j]);
-        k.size = fixed, k.units.clear(), k.sites.clear();
+        k.size = fixed, k.units.clear(), k.in_page.clear(), k.sites.clear();
         if (!translate(k, mem, TEXT, TEXT + 4 * (LEN + 1), {TEXT})) return 1;
         y = init, y.mem = its, stopped = false, hw_log = 0, y.wgp = fifo[1];
         if (getenv("DUMP")) { FILE *o = fopen(getenv("DUMP"), "wb"); fwrite(code, 1, k.size, o), fclose(o), printf("enter at %x, the run at %x, %x bytes\n", k.enter, fixed, k.size), fflush(stdout); }

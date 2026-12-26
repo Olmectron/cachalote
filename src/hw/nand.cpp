@@ -1,4 +1,6 @@
 // The Wii's own storage, kept in memory and in one file of the player's folder; and the settings the console would have in it.
+#include <unistd.h>
+
 #include <algorithm>
 
 #include "ios.h"
@@ -61,21 +63,105 @@ static std::vector<u8> region(char c) {
     return f;
 }
 
-void Ipc::open_nand(System &s) {
-    if (!s.host.saves.empty()) file = s.host.saves + "/wii.nand";
-    FILE *f = file.empty() ? nullptr : fopen(file.c_str(), "rb");
-    if (!f && !file.empty()) f = fopen((file + ".new").c_str(), "rb");  // (it was whole, and all but in the other's place)
-    if (f) {  // each: the name's length, the name, kind, owner, rights, size, data
-        u8 h[20];
-        if (fread(h, 1, 8, f) == 8 && !memcmp(h, "TGWNAND1", 8)) while (fread(h, 1, 20, f) == 20) {
+// The file: "TGWNAND2", then what changed each time, one after the other: "MORE", its bytes, their sum, and they. For each name that changed, 0 and the
+// name if it's gone; or 1, the name, kind, rights, group, owner, size, how many of its pieces are here, and each: which, or that with its highest bit for one of
+// zeros, and its bytes. (Names: their length in 2 bytes first.) Before 0.1.1 it was all written each time: "TGWNAND1" and for each the name's length,
+// kind, rights, group, owner, size, the name and the data; what changed goes after that too.
+bool Ipc::read_nand(const std::string &path, std::map<std::string, Node> &to, u64 &good) {
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::vector<u8> d;
+    u8 h[20];
+    good = 0;
+    bool more = fread(h, 1, 8, f) == 8 && !memcmp(h, "TGWNAND", 7);
+    if (more) good = 8;
+    for (bool old = more && h[7] == '1'; more && fread(h, 1, 16, f) == 16;) {
+        if (memcmp(h, "MORE", 4)) {
+            if (!old || fread(h + 16, 1, 4, f) != 4) break;
             Node n;
             std::string name(std::min(be32(h), 255u), 0);
-            n.dir = h[4], memcpy(n.rights, h + 5, 4), n.owner = be32(h + 12), n.group = be16(h + 10), n.data.resize(std::min(be32(h + 16), 64u << 20));
-            if (fread(name.data(), 1, name.size(), f) != name.size() || fread(n.data.data(), 1, n.data.size(), f) != n.data.size()) break;
-            if (kept(name)) nodes[name] = std::move(n);
+            n.dir = h[4], memcpy(n.rights, h + 5, 4), n.owner = be32(h + 12), n.group = be16(h + 10), d.resize(std::min(be32(h + 16), 64u << 20));
+            if (fread(name.data(), 1, name.size(), f) != name.size() || fread(d.data(), 1, d.size(), f) != d.size()) break;
+            n.data = d, good += 20 + name.size() + d.size(), to[name] = std::move(n);
+            continue;
         }
-        fclose(f);
+        u64 sum;
+        memcpy(&sum, h + 8, 8), d.resize(std::min(be32(h + 4), 128u << 20));
+        if (fread(d.data(), 1, d.size(), f) != d.size() || sum_of(d.data(), d.size()) != sum) break;  // (cut short: as if it had never been)
+        good += 16 + d.size();
+        const u8 *p = d.data(), *const end = p + d.size();
+        while (p + 3 <= end) {
+            const bool here = *p;
+            const std::string name((const char *)p + 3, std::min<size_t>(be16(p + 1), end - p - 3));
+            p += 3 + name.size();
+            if (!here) { to.erase(name); continue; }
+            if (p + 19 > end) break;
+            Node &n = to[name];
+            n.dir = p[0], memcpy(n.rights, p + 1, 4), n.group = be16(p + 5), n.owner = be32(p + 7), n.data.resize(std::min(be32(p + 11), 64u << 20));
+            for (u32 left = be32(p + 15), k = (p += 19, 0); k < left && p + 4 <= end; k++) {
+                const u32 which = be32(p) & 0x7FFFFFFF, at = which * Blocks::SIZE, size = which < n.data.at.size() ? std::min(Blocks::SIZE, n.data.size() - at) : 0;
+                const bool zeros = be32(p) >> 31;
+                p += 4;
+                if (zeros) { if (size) n.data.at[which] = nullptr; continue; }
+                if (!size || p + size > end) { p = end; break; }
+                n.data.write(at, p, size), p += size;
+            }
+        }
     }
+    fclose(f);
+    return good;
+}
+std::vector<u8> Ipc::changes(const std::map<std::string, Node> &from, const std::map<std::string, Node> &to) {
+    std::vector<u8> d;
+    const auto put = [&](u64 v, u32 n) { while (n--) d.push_back(v >> 8 * n); };
+    const auto name = [&](u32 here, const std::string &s) { put(here, 1), put(s.size(), 2), d.insert(d.end(), s.begin(), s.end()); };
+    for (const auto &[s, n] : from) if (!to.count(s)) name(0, s);
+    for (const auto &[s, n] : to) {
+        const auto it = from.find(s);
+        const Node *was = it == from.end() ? nullptr : &it->second;
+        std::vector<u32> which;
+        static const std::shared_ptr<const Blocks::Piece> none;
+        for (u32 k = 0; k < n.data.at.size(); k++) if (!Blocks::same(n.data.at[k], was && k < was->data.at.size() ? was->data.at[k] : none)) which.push_back(k);
+        if (was && which.empty() && was->dir == n.dir && !memcmp(was->rights, n.rights, 4) && was->group == n.group && was->owner == n.owner && was->data.size() == n.data.size()) continue;
+        name(1, s), put(n.dir, 1), d.insert(d.end(), n.rights, n.rights + 4), put(n.group, 2), put(n.owner, 4), put(n.data.size(), 4), put(which.size(), 4);
+        for (const u32 k : which) {
+            const u8 *p = n.data.at[k] ? n.data.at[k]->data() : nullptr;
+            const bool zeros = !p || Blocks::zeros(p, Blocks::SIZE);
+            put(k | (u32)zeros << 31, 4);
+            if (!zeros) d.insert(d.end(), p, p + std::min(Blocks::SIZE, n.data.size() - k * Blocks::SIZE));
+        }
+    }
+    return d;
+}
+static bool write_more(FILE *f, const std::vector<u8> &d) {
+    u8 h[16] = {'M', 'O', 'R', 'E'};
+    const u64 sum = sum_of(d.data(), d.size());
+    put32(h + 4, d.size()), memcpy(h + 8, &sum, 8);
+    bool ok = fwrite(h, 1, 16, f) == 16;
+    // (a little at a time: while the card writes, who wants to read from it waits)
+    for (size_t k = 0; ok && k < d.size(); k += 1 << 16) { const size_t part = std::min<size_t>(1 << 16, d.size() - k); ok = fwrite(&d[k], 1, part, f) == part; }
+    return ok;
+}
+bool Ipc::write_whole(const std::string &path, const std::map<std::string, Node> &nodes, u64 &good) {
+    const std::string part = path + ".new";
+    const std::vector<u8> d = changes({}, nodes);
+    FILE *f = fopen(part.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = fwrite("TGWNAND2", 1, 8, f) == 8 && write_more(f, d);
+    if (fclose(f) || !ok) return LOG("[nand] %s wasn't written whole\n", part.c_str()), false;
+    remove(path.c_str());
+    if (rename(part.c_str(), path.c_str())) return false;
+    return good = 24 + d.size(), true;
+}
+void Ipc::open_nand(System &s) {
+    if (!s.host.saves.empty()) file = s.host.saves + "/wii.nand";
+    if (!file.empty() && (read_nand(file, written, good) || read_nand(file + ".new", written, good))) {  // (.new: it was whole, and all but in the other's place)
+        u64 live = 0;
+        std::erase_if(written, [](const auto &n) { return !kept(n.first); });
+        for (const auto &n : written) for (const auto &p : n.second.data.at) if (p) live += Blocks::SIZE;
+        if (good > (2 << 20) + 3 * live) write_whole(file, written, good);  // (what changed since long ago, or a file of before 0.1.1)
+    }
+    nodes = written;
     const u32 id = s.disc ? be32(s.disc->id) : 0x48414F41;
     char dir[64];
     snprintf(dir, sizeof dir, "/title/00010000/%08x/data", id);
@@ -88,21 +174,16 @@ void Ipc::save_nand(Worker &worker) {
     dirty = false;
     std::map<std::string, Node> nodes;
     for (const auto &n : this->nodes) if (kept(n.first)) nodes.insert(n);
-    worker.post([this, file = file, nodes = std::move(nodes)] {
-    const std::string part = file + ".new";
-    FILE *f = fopen(part.c_str(), "wb");
-    if (!f) return void(not_written = true);
-    bool ok = fwrite("TGWNAND1", 1, 8, f) == 8;
-    for (const auto &[name, n] : nodes) {
-        u8 h[20]{};
-        put32(h, name.size()), h[4] = n.dir, memcpy(h + 5, n.rights, 4), put16(h + 10, n.group), put32(h + 12, n.owner), put32(h + 16, n.data.size());
-        ok = ok && fwrite(h, 1, 20, f) == 20 && fwrite(name.data(), 1, name.size(), f) == name.size();
-        // (a little at a time: while the card writes, who wants to read from it waits)
-        for (size_t k = 0; ok && k < n.data.size(); k += 1 << 17) { const size_t part = std::min<size_t>(1 << 17, n.data.size() - k); ok = fwrite(&n.data[k], 1, part, f) == part; }
-    }
-    if (fclose(f) || !ok) return LOG("[nand] %s wasn't written whole\n", part.c_str()), void(not_written = true);
-    remove(file.c_str());
-    if (rename(part.c_str(), file.c_str())) not_written = true;
+    worker.post([this, nodes = std::move(nodes)]() mutable {
+        const std::vector<u8> d = changes(written, nodes);
+        if (d.empty()) return;
+        FILE *f = good ? fopen(file.c_str(), "r+b") : nullptr;
+        if (!f) return write_whole(file, nodes, good) ? void(written = std::move(nodes)) : void(not_written = true);
+        fseek(f, 0, SEEK_END);
+        bool ok = (u64)ftell(f) == good || !ftruncate(fileno(f), good);  // (an end cut short goes)
+        ok = ok && !fseek(f, good, SEEK_SET) && write_more(f, d);
+        if (fclose(f) || !ok) return LOG("[nand] %s wasn't written whole\n", file.c_str()), void(not_written = true);
+        good += 16 + d.size(), written = std::move(nodes);
     });
 }
 
@@ -201,19 +282,18 @@ s32 Ipc::fs_vectors(System &s, u32 what, u32 ins, u32 outs, const std::function<
 s32 Ipc::fs_file(System &s, Open &f, u32 cmd, u32 a0, u32 a1, u32 out, u32 room) {
     const auto it = nodes.find(f.name);
     if (it == nodes.end()) return -106;
-    std::vector<u8> &d = it->second.data;
+    Blocks &d = it->second.data;
     switch (cmd) {
         case 3: {
             const u32 n = f.at < d.size() ? std::min<u32>(a1, d.size() - f.at) : 0;
             if (n && !s.is_ram(a0, n)) return -101;
-            if (n) memcpy(s.ram(a0), &d[f.at], n);
+            d.read(f.at, s.ram(a0), n);
             return f.at += n, n;
         }
         case 4:
             if (!(f.mode & 2)) return -102;
             if (!s.is_ram(a0, a1) || f.at + (u64)a1 > 64 << 20) return -101;
-            if (f.at + a1 > d.size()) d.resize(f.at + a1);
-            memcpy(d.data() + f.at, s.ram(a0), a1), f.at += a1, touch(f.name);
+            d.write(f.at, s.ram(a0), a1), f.at += a1, touch(f.name);
             return a1;
         case 5: {
             const s64 to = (s32)a0 + (a1 == 0 ? 0 : a1 == 1 ? (s64)f.at : (s64)d.size());

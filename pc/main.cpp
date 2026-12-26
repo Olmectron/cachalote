@@ -74,7 +74,7 @@ u8 *plat_memory() {
 #ifdef __aarch64__
     if (!getenv("NOFAULTS")) if (u8 *m = memory_everywhere()) return m;
 #endif
-    void *m = mmap(nullptr, 0x20004000 + (2 << 20), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void *m = mmap(nullptr, 0x40000000 + (2 << 20), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED) perror("memory"), exit(1);
     return (u8 *)m + (1 << 20);
 }
@@ -275,12 +275,14 @@ static int usage() {
          "  --disc FILE        a disc in the drive of a program that isn't on it\n"
          "  --key FILE         the Wii's common key, 16 bytes, from your own console\n"
          "  --saves FOLDER     memory cards\n"
+         "  --then FILE        the disc there is when a program asks for another\n"
          "  --wav FILE         the sound\n"
          "  --scale N          the frame buffer's size (1)\n"
          "  --seconds N        stop then, whatever it's doing\n"
          "  --clock N          the time it starts at, in seconds since 1970: programs take their chance from it\n"
          "  --reference        no translation: instructions one by one\n"
          "  --hash N           print a checksum of the memory every N fields\n"
+         "  --work FILE        each field's milliseconds here, of them for new code, the vertices so far and where it is, to that file\n"
          "  --apart            the commands' reading and OpenGL each on a thread of its own, as on the console\n"
          "  --record N,N,...   four pictures' drawing from each of those fields on, to PREFIX-N.gx\n"
          "  --trace N          two fields' calls from field N on, by the reference, to PREFIX.calls\n"
@@ -309,10 +311,11 @@ static int usage() {
 }
 
 int main(int argc, char **argv) {
-    std::string file, out = "shot", disc_file, key = "common-key.bin", wav;
+    std::string file, out = "shot", disc_file, then, key = "common-key.bin", wav;
     std::set<u32> shots;
     struct Press { u32 from, to; u32 b; };
     std::vector<Press> keys;
+    FILE *work = nullptr;
     u32 frames = 300, scale = 1, hash = 0, quarters = 0, slanted = 1;
     u32 record_at = 0, trace_at = 0, gba = 0, own = 0, layout = 0;
     bool mirror = false;
@@ -361,6 +364,7 @@ int main(int argc, char **argv) {
             }
         } else if (a == "--wii") wii = true;
         else if (a == "--disc") disc_file = next();
+        else if (a == "--then") then = next();  // the disc there is when a program asks for another
         else if (a == "--key") key = next();
         else if (a == "--saves") host.saves = next();
         else if (a == "--wav") wav = next();
@@ -371,6 +375,7 @@ int main(int argc, char **argv) {
         else if (a == "--clock") host.clock = std::stoul(next());
         else if (a == "--reference") reference = true;
         else if (a == "--hash") hash = std::stoul(next());
+        else if (a == "--work") work = fopen(next().c_str(), "w");
         else if (a == "--record") { const std::string v = next(); for (size_t p = 0; p < v.size(); p = std::min(v.find(',', p), v.size() - 1) + 1) records.insert(std::stoul(v.substr(p))); }
         else if (a == "--trace") trace_at = std::stoul(next());
         else if (a == "--play") play = next();
@@ -384,6 +389,7 @@ int main(int argc, char **argv) {
         else if (a == "--link") linked = true;
         else if (a == "--between") between = true;
         else if (a == "--hurry") hurry = true;
+        else if (a == "--quick") g_quick_colors = true;
         else if (a == "--wide") widen = true, W = 1280, H = 720;
         else if (a == "--stretch") W = 1280, H = 720;
         else if (a == "--shape") {
@@ -490,6 +496,7 @@ int main(int argc, char **argv) {
     }
     if (gl && !start_gl()) return puts("no OpenGL here"), 1;
     System &s = *new System(wii);
+    if (!then.empty()) s.other_disc = [&](const Disc &) { std::string why; auto d = open_disc(then, key, why); if (!d) printf("%s: %s\n", then.c_str(), why.c_str()); return d; };
     g_system = &s, s.same = cable ? nullptr : together.get();
     if (cable && together) s.lan_on(*together);
     signal(SIGALRM, [](int) { g_system->quit = true; });
@@ -622,8 +629,13 @@ int main(int argc, char **argv) {
     const double t0 = seconds();
     s.translate_all();
     const double t1 = seconds();
+    const double ticks = [] { const double a = seconds(); const u64 b = ticks_now(); while (seconds() < a + 0.01) {} return (ticks_now() - b) / (seconds() - a); }();
     while (s.frames < frames && !s.quit) {
+        const auto own = [] { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec + t.tv_nsec / 1e9; };  // (other programs' time isn't in it)
+        const double before = own();
+        const Spent was = g_spent;
         s.run_frame();
+        if (work) fprintf(work, "%u %.1f %.1f %u %08x\n", s.frames, 1000 * (own() - before), (g_spent.translating - was.translating) * 1e3 / ticks, s.gx->vertices, s.cpu.pc);
         if (hash && s.frames % hash == 0) {
             u64 h = 1;
             for (u32 a = 0x3400; a < 0x01800000; a += 8) { u64 v; memcpy(&v, s.mem + a, 8); h = (h ^ v) * 0xFF51AFD7ED558CCDull, h ^= h >> 32; }
@@ -643,6 +655,7 @@ int main(int argc, char **argv) {
             printf("\nslow %08x %llu%s", slow[k].second & ~3u, (unsigned long long)slow[k].first, slow[k].second & 1 ? " read" : slow[k].second & 2 ? " written" : "");
         puts("");
     }
+    if (work) fclose(work);
     if (sound) {
         u8 h[44]{};
         auto le = [&](u32 at, u32 v, u32 n) { for (u32 k = 0; k < n; k++) h[at + k] = v >> 8 * k; };
