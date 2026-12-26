@@ -29,17 +29,18 @@ static Filter from(const std::string &file, const std::string &text) {
     };
     Filter f{file, line("// name:"), line("// about:"), text};
     if (f.name.empty()) f.name = file.substr(0, file.rfind('.'));
-    // By the instructions each is for that chip and what it reads, for every point of 1280x720 at 307 MHz (tools/filtercost.py); 1920x1080 at 768 is much the same.
-    // Those that aren't here take less than 4
-    static const struct { const char *file; float ms; } k_heavy[] = {{"smooth-edges.glsl", 20}, {"glow.glsl", 6.7f}, {"sharper.glsl", 5.5f}, {"in-the-sun.glsl", 5.3f}, {"painting.glsl", 4.7f}};
+    // Measured on a console in its dock, for a picture over the whole screen (2026-12-26). In the hands it's this, a ninth more: the chip goes two and a half times
+    // slower and the screen has two and a quarter times fewer points. Those that aren't here take less than 4; tools/filtercost.py says how much a new one could, at most
+    static const struct { const char *file; float ms; } k_heavy[] = {{"smooth-edges.glsl", 12}, {"glow.glsl", 8.4f}, {"in-the-sun.glsl", 7.6f}, {"painting.glsl", 7}, {"antenna-cable.glsl", 5},
+                                                                  {"sharper.glsl", 4.3f}, {"crt.glsl", 4}};
 #ifndef __SWITCH2__
     for (const auto &h : k_heavy) if (!strcasecmp(file.c_str(), h.file)) f.heavy = h.ms;
 #endif
     return f;
 }
+// (a menu has seven lines of 45 letters for all it says of one: up to four of its own, two of this and one of what's measured)
 std::string warning(const Filter &f) {
-    if (f.heavy >= 10) return "Very heavy: it alone takes more than the graphics chip has for each picture. Games are slower with it.";
-    return "Heavy: about " + std::to_string((int)(f.heavy + 0.5f)) + " ms of the 17 the graphics chip has for each picture. A game that's at its limit gets slower; Dynamic resolution, or a lower one, makes room for it.";
+    return (f.heavy >= 7 ? "Heavy: about " : "Somewhat heavy: about ") + std::to_string((int)(f.heavy + 0.5f)) + " of the 16.7 ms each picture has. A game at its limit slows down.";
 }
 void open(const std::vector<std::string> &folders) {
     g_list.clear();

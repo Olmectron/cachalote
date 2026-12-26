@@ -220,6 +220,8 @@ OpenGL's driver took 11 to 14 ms of the painter's core for each field. `paint_dk
 - Tried without any gain: **depth first**. What hides what's behind it was drawn twice, first only its depth, as the chip then doesn't work out what would be covered. Three
   scenes at three times the size, 130 to 157 of each picture's draws twice: 2% less in one, 3% more in two
 - `1-1:gl` among the keys draws with OpenGL.
+- A last stage's texture can give a pixel's depth, but only when depth is tested after the textures. Tested before, the pixel's own is written. A fighting game leaves the texture on in
+  its menus' background with the test before: with the texture's depth, all of 255 from the front, the background hid the menu
 
 A window that has been used can't get libnx's text console again: the system cuts it off after some five pictures. So why a program can't go on is
 told by the system's own dialog.
@@ -329,16 +331,20 @@ All in `src/front`, the same on the PC and the console: a `FrontHost` gives it t
 
 - `filters.h` has the picture filters: a function of GLSL for each, in files that serve Toronja Loader as well. `tools/filtercost.py` counts what each one asks of the Switch 1's
   chip, by its shader compiler: those with a warning in the menus come from there. While one is shown, its time is measured too. The painter puts what they can use before
-  them (`filter_shader`) and draws the shown picture with that instead of its plain program. The picture before is the other of the two copies a program
+  them (`filter_shader`) and draws the shown picture with that instead of its plain program. What it counts is the most it can be, as if every pixel went all the way: those that
+  leave early in a flat place take a third or a half of it, so the figures in the menus are the console's, measured with each of the twelve. The picture before is the other of the two copies a program
   shows in turns, so nothing is kept for it
 
 - `around.h` reads the picture that goes around the game's and finds its hole. The renderer then puts what's shown there (`Renderer::around`), whatever place
   it's asked for, and draws the rest only where it's seen (`beside`): with a solid picture that costs what the black bars did
 
+- `scroll.h` moves the text under the options when it's longer than its place
 - `home.cpp` is the chooser of a game's icon in the Switch's HOME menu, on what's in `src/icon`: `shot.h` (a picture, and the icon made of it: whole over itself out of
   focus, or cut), `game.h` (those the game has), `cover.h` (those of the net) and `package.h` (the title that's installed: a small program with two arguments in it, a name and a
   picture, encrypted and signed; the same bytes as Toronja Loader's maker gives for the same icon). A thread opens the disc and another asks the net; what a channel shows is drawn on
   the menus' thread, at twelve moments, and those with little in them or alike are left out. `switch/home.cpp` installs it, `switch/net.cpp` asks by the console's own https.
+  The HOME menu keeps the name and picture a title had when it first saw it, whatever is installed after: so a game has eight titles, and each time its icon takes the next one.
+  Started from there, the program leaves by itself instead of going back to the loader, which would start the same game again
   The pictures of a title's files are found by the few headers many games share, wherever in a file they are, and only from files called title or logo.
   On a PC, `cachalote --front` has a HOME menu that only pretends when its folder has a `keys.txt`, and `net/HOST/PATH` there plays the internet
 

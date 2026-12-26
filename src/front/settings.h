@@ -2,8 +2,7 @@
 // each is for. Its keys and what's on it; Front::settings (front.h) draws it.
 #pragma once
 #include "../input/options.h"
-#include "canvas.h"
-#include "input.h"
+#include "scroll.h"
 
 struct Menu {
     enum Asked { STAY, CLOSE, LEAVE, START, ARRANGE, FOR_ALL, HOME };  // what whoever shows it must do
@@ -23,6 +22,7 @@ private:
     const bool wii, playing, docked;
     const u32 shape;                        // as the game has it
     ui::Screen s;
+    Scroll scroll;
     std::vector<int> pages;
     controls::Kind kind = controls::KINDS;  // whose buttons are shown
     u32 one = 0;                            // of a single Joy-Con

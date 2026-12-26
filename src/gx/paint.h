@@ -76,7 +76,7 @@ struct Painter {
     virtual void paint(const Packet &p) = 0;
     std::atomic<u32> programs = 0, missing = 0;
     std::atomic<u64> gpu_ns = 0;  // that the chip worked, where it says
-    std::atomic<u32> showing_ns = 0;  // the last picture shown, from its place in memory to the screen
+    std::atomic<u32> showing_ns = 0;  // the last picture shown, from its place in memory to the screen, without what's written over it
     Sizer size;  // of the scene
     std::atomic<u32> slanted = 1;  // samples of a texture seen at a slant, at most: 1, as the program asks
     std::atomic<bool> patient = false;  // pictures wait for programs that are new; otherwise what's drawn with them is left out until they're made

@@ -143,7 +143,7 @@ const ui::Screen &Menu::screen() {
         if (const Filter *f = at->what == R_FILTER ? filters::find(o.filter) : nullptr; f) {
             if (f->heavy) s.about.push_back({filters::warning(*f), ui::S_WARN});
             char t[96];
-            if (cost > 0) snprintf(t, sizeof t, "Measured now: %.1f ms of the 16.7 there are for each picture.", cost), s.about.push_back({t, cost > 4 ? ui::S_WARN : ui::S_PICK});
+            if (cost > 0) snprintf(t, sizeof t, "Measured now: %.1f of the 16.7 ms.", cost), s.about.push_back({t, cost > 4 ? ui::S_WARN : ui::S_PICK});
         }
         const bool more = o.shape == Options::MORE;
         if (playing && at->what == R_SHAPE && (wii ? o.shape != shape : alike && more != (shape == Options::MORE)))
@@ -151,6 +151,7 @@ const ui::Screen &Menu::screen() {
     }
     const bool act = at && !at->value.compare(0, 5, "press");
     s.help = asking >= 0 ? "Together, and let go" : !s.in_rows ? playing ? "A  OK      B  Back to the game" : "A  OK      B  Close" : at && (at->what == R_ACTION || at->what == R_NEXT) ? "A  Set   X  None   Y  As it comes   B  Back" : act ? "A  OK      B  Back" : "Left/Right  Change      B  Back";
+    scroll.fit(s);
     return s;
 }
 
@@ -219,7 +220,8 @@ Menu::Asked Menu::press(const Row &r, u32 down) {
     }
     return STAY;
 }
-Menu::Asked Menu::keys(const Input &in) {
+Menu::Asked Menu::keys(const Input &now) {
+    Input in = now;
     const std::vector<Row> r = rows();
     const int n = (int)r.size(), places = (int)(s.sections.size() + s.buttons.size());
     if (asking >= 0) {  // the most that's held at once, from none to none
@@ -232,6 +234,7 @@ Menu::Asked Menu::keys(const Input &in) {
         else if (most) o.controls.map[shown()][one][asking] = most;
         return asking = -1, changed = true, STAY;
     }
+    if (scroll.keys(in, s)) changed = true;
     u32 down = in.down;
     if (!(down & (A | B | X | Y | L | R | ZL | ZR)) && !in.moves && in.tap_x < 0) return STAY;
     changed = true, said.clear();

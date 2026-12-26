@@ -32,5 +32,8 @@ for n,t in f.items():
             off=(x>>20)&0xffffff; off-= (off>>23)<<24
             back+=off<0 and off!=-8 and off!=-16
         ops.append(x)
-    k=len(ops); ms=k/38/2.25; mt=tex/2.37/2.25  # (for 1280x720 at 307 MHz; docked, 1920x1080 at 768)
-    print('%-22s %4d instructions %3d reads %d loops  handheld %.1f ms, docked %.1f'%(n,k,tex,back,max(ms,mt),max(ms,mt)*2.25*307/768))
+    # the line that best goes through what a console measured of eleven of them docked, 1920x1080 at 768 MHz (Toronja Loader, 2026-12-26; within 0.8 ms):
+    # the instructions and then the reads, less what the picture takes without a filter. In the hands, 1280x720 at 307 MHz, it's a ninth more.
+    # At most: one that leaves early where there's nothing to do takes far less (Smooth edges a third, Sharper a half)
+    k=len(ops); ms=max(0,k/98+tex/4.1-0.8)
+    print('%-22s %4d instructions %3d reads %d loops  handheld %.1f ms, docked %.1f'%(n,k,tex,back,ms*2.5/2.25,ms))

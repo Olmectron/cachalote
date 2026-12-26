@@ -244,6 +244,7 @@ int Front::own_settings() {
     static const char *const k_part[COLOURS] = {"Background", "Buttons and cursor", "Other buttons", "Values"}, *const k_of[3] = {"hue", "strength", "brightness"};
     static const char *const k_part_about[COLOURS] = {"What is behind everything.", "The button that goes on, and the frame of what is chosen.", "The buttons that aren't chosen, and the row under the cursor.", "What each option is set to."};
     ui::Screen m;
+    Scroll scroll;
     m.title = "Settings", m.corner = k_corner, m.sections = {"Games list", "Theme", "Own colours"}, m.buttons = {"Back"};
     Chosen &t = chosen();
     const auto done = [&](int r) { return theme::save(theme_file(host)), r; };
@@ -272,12 +273,13 @@ int Front::own_settings() {
             } else m.about.push_back({"To the list of games."});
             m.item = std::clamp(m.item, 0, std::max(0, (int)m.rows.size() - 1));
             m.help = m.in_rows ? (m.section == 2 ? "Left/Right  Change      B  Back" : "A  Choose      B  Back") : "A  OK      B  Back";
-            zones.clear(), theme::paint(c.px), ui::draw(c, m);
+            scroll.fit(m), zones.clear(), theme::paint(c.px), ui::draw(c, m);
         }
         if (!next()) return done(0);
         u32 down = in.down;
         const int n = (int)m.rows.size(), places = (int)(m.sections.size() + m.buttons.size()), was = m.item;
         int step = 0;
+        fresh |= scroll.keys(in, m);
         fresh |= down || in.moves || in.tap_x >= 0;
         if (in.tap_x >= 0) {
             const ui::Hit h = ui::hit(m, in.tap_x, in.tap_y);

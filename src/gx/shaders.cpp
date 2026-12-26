@@ -149,7 +149,7 @@ ShaderKey shader_key(const Gx &g, bool alpha_pass) {
     k.add((g.bp[0x43] & 7) | (g.bp[0x42] >> 8 & 1) << 3 | (u32)alpha_pass << 4 | (g.bp[0x43] >> 6 & 1) << 5 | (unseen ? UNSEEN : 0));
     k.add(g.bp[0xF3] >> 16 & 0xFF);
     k.add(g.bp[0xF1] >> 20 & 15);  // the fog's kind, and orthographic
-    k.add(g.bp[0xF5] & 15);
+    k.add(g.bp[0x43] >> 6 & 1 ? 0 : g.bp[0xF5] & 15);  // depth from a texture: not when it's tested before the textures, the one written is the pixel's own then
     k.add(inds ? g.bp[0x27] : 0);
     k.add(inds ? g.bp[0x25] : 0), k.add(inds > 2 ? g.bp[0x26] : 0);
     for (u32 n = 0; n < stages; n++) {

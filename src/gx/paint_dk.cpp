@@ -197,7 +197,7 @@ struct DkPainter final : Painter {
     struct Piece { DkMemBlock mem; u8 *cpu; DkGpuAddr gpu; u32 size; };
     std::vector<Piece> spare;
     struct Garbage { Place place; u32 desc; };
-    struct Times { u64 from[2], to[2]; };
+    struct Times { u64 from[2]; const u64 *to, *shown; };  // (shown: before what's written over the picture)
     struct Slot {
         DkCmdBuf cmd;
         DkFence fence;
@@ -249,13 +249,16 @@ struct DkPainter final : Painter {
     }
     void begin_part() {
         const Data d = room(sizeof(Times), 32);
-        time = (Times *)d.cpu, slots[slot].times.push_back(time);
+        time = (Times *)d.cpu, slots[slot].times.push_back(time), time->shown = nullptr;
         report(time->from), drawn = 0;
     }
-    void submit(DkFence *fence = nullptr) {  // (what's been set stays set for the next ones)
+    const u64 *now() {
         const Data d = room(32, 32);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, d.gpu);
-        slots[slot].times.back()->to[0] = (u64)d.cpu;
+        return (const u64 *)d.cpu;
+    }
+    void submit(DkFence *fence = nullptr) {  // (what's been set stays set for the next ones)
+        slots[slot].times.back()->to = now();
         if (g_try & 0x100) {
             static const DkCounter k_which[4] = {DkCounter_FragmentShaderInvocations, DkCounter_SamplesPassed, DkCounter_VertexShaderInvocations, DkCounter_InputVertices};
             const Data c = room(64, 32);
@@ -275,10 +278,10 @@ struct DkPainter final : Painter {
             if (s.counted) for (u32 k = 0; k < 4; k++) g_counted[k] = std::exchange(s.counted[2 * k], 0);
             s.counted = nullptr;
             for (const Times *t : s.times) {
-                const u64 from = std::max(t->from[1], last_end), to = ((const u64 *)t->to[0])[1];
+                const u64 from = std::max(t->from[1], last_end), to = t->to[1];
                 if (to > from && dkTimestampToNs(to - from) < 1000000000) {  // (one in many thousands wasn't written yet)
                     sum += to - from, last_end = to;
-                    if (t == s.times.back()) showing_ns = dkTimestampToNs(to - from);
+                    if (const u64 shown = t->shown ? t->shown[1] : to; t == s.times.back() && shown > from) showing_ns = dkTimestampToNs(shown - from);
                 }
             }
             gpu_ns += dkTimestampToNs(sum), size.done(dkTimestampToNs(sum), dkTimestampToNs(last_end), SLOTS);
@@ -843,6 +846,7 @@ struct DkPainter final : Painter {
             viewport(a.x, a.w, a.h, 0, 1, a.y), scissor_box(a.x, a.y, a.w, a.h), use(&tile_program);
             bind_texture(PASS_UNIT, tile[k], sampler(LINEAR, NO_LIMIT, false)), dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
         }
+        time->shown = now();
         for (u32 k = 3; k--;) if (const Image &n = note[k]) {
             const bool whole = !k && note_whole, clear = whole || k;  // (what's under it is seen through)
             const DkViewport v = whole ? DkViewport{0, 0, (float)sw, (float)sh, 0, 1} : DkViewport{k == 2 ? sw - 16.0f - n.w : 16.0f, k ? sh - 16.0f - n.h : 24.0f, (float)n.w, (float)n.h, 0, 1};

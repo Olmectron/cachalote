@@ -76,8 +76,8 @@ With the clocks a Switch 1 has in the hands (processor at 1020 MHz, graphics at 
 - the opening film of that second disc goes at 40 to 45: its program decodes it by itself, in 22 to 25 ms
 - an effect seen for the first time takes a moment to be made. It's done apart, while the game goes on without it; "Wait for new effects" stops the picture instead, as
   before 2026-12-26. They're kept on the card, so the second time there's nothing to make
-- with a filter for the screen (a tube's) the chip needs 2 ms more, the sharper picture's 3.7, a picture around the game's 0.7, and textures at a slant 1. More at the sides
-  is half a millisecond of the program's
+- with a filter for the screen the chip needs more: half a millisecond for scanlines, 1 for a portable's screen, 2.7 for a tube, 2.9 for the sharper picture, 5 to 8 for the heaviest
+  three. A picture around the game's is 0.7, and textures at a slant 1. More at the sides is half a millisecond of the program's
 - at four times the resolution the race doesn't fit; with "smaller while it's heavy" it goes down to 2.75 and stays at 60
 - pictures in between are as much work for the chip as the game's own: in that level it can't do both at this resolution, and most aren't made
 
@@ -134,7 +134,8 @@ In a game, + and − together stop it and open its settings over the picture; he
 ### Settings
 
 Each game has its own, in `sdmc:/cachalote/settings`. The sections and their words are Toronja Loader's where both have the same thing. All of it can
-be changed while the game plays, but for a Wii game's shape: it looks at its television only when it starts.
+be changed while the game plays, but for a Wii game's shape: it looks at its television only when it starts. Under the options is what the chosen one does; when it's longer than
+its place, the right stick or a finger moves it.
 
 - **General**: *show FPS*, *show resolution*, *show clocks and load*, which go in a corner of the picture; *icon in the HOME menu* (below); "use these for every game" makes this game's settings those of every
   game that has none; "restore default options" puts them back

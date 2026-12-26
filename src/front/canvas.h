@@ -159,6 +159,7 @@ struct Screen {
     bool in_rows = false;                 // the rows have the cursor (else the sections)
     std::vector<Row> rows;
     std::vector<Line> about;              // each wrapped to the width there is
+    int about_at = 0;                     // the first line of them that's seen, if they don't fit (scroll.h)
     std::string help;
     u32 bg = S_BG;
     bool painted = false;                 // the background is there already (theme::paint)
@@ -180,6 +181,18 @@ inline Places places_of(const Screen &s) {
     p.shown = std::min(rows, rows > 5 ? 6 : 5);
     p.first = s.in_rows ? std::clamp(s.item - p.shown / 2, 0, rows - p.shown) : 0;
     return p;
+}
+struct Words {  // what's said of a row: in lines, where they begin, and how many there's room for
+    static constexpr int STEP = 24;
+    std::vector<Line> lines;
+    int y, room;
+};
+inline Words words_of(const Screen &s) {
+    const Places p = places_of(s);
+    Words w;
+    w.y = k_top + p.shown * p.pitch + (p.shown ? 20 : 12), w.room = (k_end + 8 - 16 - w.y) / Words::STEP + 1;
+    for (const Line &l : s.about) for (const std::string &t : wrap(l.text.c_str(), k_pw - 40)) w.lines.push_back({t, l.colour});
+    return w;
 }
 struct Hit {
     enum Kind { NONE, BACK, SECTION, BUTTON, ROW } kind = NONE;
@@ -251,15 +264,17 @@ inline void draw(Canvas &c, const Screen &s) {
         c.rect(k_px + k_pw + 14, k_top, 4, h, S_ROW);
         c.rect(k_px + k_pw + 14, k_top + (h - bar) * p.first / (rows - p.shown), 4, bar, S_DIM);
     }
-    int ly = k_top + p.shown * p.pitch + (p.shown ? 20 : 12);
-    for (const Line &l : s.about)
-        for (const std::string &t : wrap(l.text.c_str(), k_pw - 40)) {
-            if (ly + 16 > k_end + 8) break;
-            c.text(k_px + 20, ly, t.c_str(), l.colour);
-            ly += 24;
-        }
+    const Words w = words_of(s);
+    const int said = (int)w.lines.size(), from = std::clamp(s.about_at, 0, std::max(0, said - w.room));
+    for (int k = from; k < std::min(said, from + w.room); k++) c.text(k_px + 20, w.y + (k - from) * Words::STEP, w.lines[(size_t)k].text.c_str(), w.lines[(size_t)k].colour);
+    if (said > w.room) {  // where in them this is
+        const int h = w.room * Words::STEP - 8, bar = std::max(24, h * w.room / said);
+        c.rect(k_px + k_pw + 14, w.y, 4, h, S_ROW);
+        c.rect(k_px + k_pw + 14, w.y + (h - bar) * from / (said - w.room), 4, bar, S_HI);
+    }
     c.rect(40, 672, 1200, 1, S_LINE);
     if (s.back) c.tri(52, 696, 68, 686, 68, 706, S_TEXT), c.text(80, 720 - 32, "Back", S_TEXT);  // (a touch here does it)
-    c.text(1280 - 72 - text_w(s.help), 720 - 32, s.help.c_str(), S_TEXT);
+    const std::string help = (said > w.room ? "Right stick  More      " : "") + s.help;
+    c.text(1280 - 72 - text_w(help), 720 - 32, help.c_str(), S_TEXT);
 }
 }  // namespace ui

@@ -1022,6 +1022,7 @@ static bool go_together(Chosen &c) {
 // (a program named after ours, as nxlink --args or a forwarder gives it, starts at once: a file, or one of the games' folder)
 // Where nothing passes them (an emulator), tests write them in test.txt: a word, and the rest
 static char g_test[4096], *g_test_args[3];
+extern "C" u32 __nx_applet_exit_mode = 0;  // libnx's: 1, it ends as the console's own programs do
 int main(int argc, char **argv) {
     const std::string came = moved::bring("sdmc:/" BEFORE, k_home);
     for (const char *d : {"", "/games", "/saves", "/settings", "/cache", "/pictures", "/gba", "/icons"}) mkdir((k_home + d).c_str(), 0777);
@@ -1084,6 +1085,9 @@ int main(int argc, char **argv) {
     // again, or itself if it asked to be started again, as a console's button does, with the disc that was in
     if ((left || !g_again.empty()) && appletMainLoop() && envHasNextLoad() && !g_self.empty())
         envSetNextLoad(g_self.c_str(), ("\"" + g_self + (g_again.empty() ? "\"" : "\" \"" + c.path + (left ? "\" again \"" : "\" itself \"") + g_again + "\"")).c_str());
+#ifndef __SWITCH2__
+    else if (home::from_icon()) __nx_applet_exit_mode = 1;  // to HOME: its loader would start the same game again
+#endif
     switch_sockets_close(), nvExit();
     if (scribe::file) fclose(scribe::file);
     return 0;

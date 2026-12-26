@@ -88,8 +88,7 @@ Result show(u64 id, const NcmContentMetaKey &key) {
     return serviceDispatchIn(&t.s, 16, in, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In}, .buffers = {{&record, sizeof record}});
 }
 
-// InvalidateApplicationControlCache. The console keeps an icon's name, its picture and what it asks for apart from its files, and would go on
-// using them for one that is put again: with another name it still had the old one
+// InvalidateApplicationControlCache: the console keeps an icon's name, its picture and what it asks for apart from its files
 Result forget(u64 id) {
     Titles t;
     return R_FAILED(t.opened) ? t.opened : serviceDispatchIn(&t.s, 404, id);
@@ -101,21 +100,33 @@ u64 own_id() {
     return id;
 }
 
-}  // namespace
-
-bool installed(u64 id) {
+// The HOME menu itself goes on showing the name and the picture it first saw of a title, whatever is put under the same number afterwards and
+// though the console has the new ones to give. So a game has eight numbers, and an icon put again takes another
+u64 turn(u64 id, u32 n) { return (id & ~0xE000ull) | (u64)(n & 7) << 13; }
+u64 g_last = 0;  // the one last taken out
+u64 there(u64 id) {  // the one it has now; 0: none
     Ncm n;
     std::string why;
-    const NcmContentMetaKey key = {id, 0, NcmContentMetaType_Application, NcmContentInstallType_Full, {}};
-    bool there = false;
-    return n.open(why) && R_SUCCEEDED(ncmContentMetaDatabaseHas(&n.db, &there, &key)) && there;
+    if (!n.open(why)) return 0;
+    for (u32 k = 0; k < 8; k++) {
+        const NcmContentMetaKey key = {turn(id, k), 0, NcmContentMetaType_Application, NcmContentInstallType_Full, {}};
+        bool has = false;
+        if (R_SUCCEEDED(ncmContentMetaDatabaseHas(&n.db, &has, &key)) && has) return key.id;
+    }
+    return 0;
 }
 
+}  // namespace
+
+bool from_icon() { return icon::ours(own_id()); }
+bool installed(u64 id) { return there(id) != 0; }
+
 bool remove(u64 id, std::string &why) {
+    if (!(id = there(id))) return true;
     if (own_id() == id) return why = "this is the icon in use: open Cachalote from the Homebrew menu to take it out", false;
     Result r = nsInitialize();
     if (R_FAILED(r)) return why = failed("the console's list of titles didn't open", r), false;
-    r = nsDeleteApplicationCompletely(id);
+    r = nsDeleteApplicationCompletely(id), g_last = id;
     forget(id);
     nsExit();
     LOG("[icon] %016llx deleted: %x\n", (unsigned long long)id, r);
@@ -126,15 +137,16 @@ bool install(const char *self, const icon::Shortcut &s, const std::vector<u32> &
     icon::Keys keys;
     if (!keys.load("sdmc:/switch/prod.keys")) return why = "the console's own keys aren't in the card's switch/prod.keys. Lockpick_RCM makes that file", false;
     icon::Icon icon;
-    icon.id = s.id, icon.name = s.name, icon.author = s.author;
+    u32 n = (u32)(armGetSystemTick() >> 12);
+    for (const u64 had = there(s.id); turn(s.id, n) == had || turn(s.id, n) == g_last;) n++;
+    icon.id = turn(s.id, n), icon.name = s.name, icon.author = s.author;
     jpeg_enc::encode((const u8 *)picture.data(), 256, 256, false, 92, icon.picture);
     icon.nro = self ? self : "";
     if (icon.nro.rfind("sdmc:/", 0)) return why = "this program isn't running from the card", false;
     icon.args = "\"" + icon.nro + "\" \"" + s.game + "\"";
     icon::Package p;
-    if (!icon::make(icon, keys, p, why)) return false;
+    if (!icon::make(icon, keys, p, why) || !remove(s.id, why)) return false;
 
-    if (installed(s.id) && !remove(s.id, why)) return false;
     const bool ok = [&] {
         Ncm n;
         if (!n.open(why)) return false;
@@ -161,10 +173,10 @@ bool install(const char *self, const icon::Shortcut &s, const std::vector<u32> &
     LOG("[icon] %016llx: %s\n", (unsigned long long)icon.id, ok ? "installed" : why.c_str());
     if (ok) return true;
     std::string gone;
-    if (installed(s.id)) remove(s.id, gone);
+    remove(s.id, gone);
     // the same thing as a file, for another installer
     char file[80];
-    snprintf(file, sizeof file, "sdmc:/" FOLDER "/%016llx HOME icon.nsp", (unsigned long long)s.id);
+    snprintf(file, sizeof file, "sdmc:/" FOLDER "/%016llx HOME icon.nsp", (unsigned long long)icon.id);
     FILE *f = fopen(file, "wb");
     const bool written = f && fwrite(p.nsp.data(), 1, p.nsp.size(), f) == p.nsp.size();
     if (f) fclose(f);
