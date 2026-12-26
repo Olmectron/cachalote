@@ -1,0 +1,208 @@
+#include "games.h"
+
+#include <dirent.h>
+#include <sys/stat.h>
+
+#include <algorithm>
+
+#include "../hw/platform.h"
+
+static bool ends(const std::string &s, const char *with) { const size_t n = strlen(with); return s.size() > n && !strcasecmp(s.c_str() + s.size() - n, with); }
+std::string short_name(const std::string &path) {
+    std::string f = path.substr(path.rfind('/') + 1);  // (npos + 1: all)
+    if (ends(f, ".part0")) f.resize(f.size() - 6);
+    return f;
+}
+bool is_game(const std::string &file) {
+    if (file.empty() || file[0] == '.') return false;
+    const std::string f = short_name(file);
+    for (const char *x : {".iso", ".gcm", ".ciso", ".wbfs", ".rvz", ".wia", ".dol", ".elf"}) if (ends(f, x)) return true;
+    return false;
+}
+
+std::vector<std::string> Games::folders() const {
+    std::vector<std::string> v;
+    if (FILE *f = fopen((home + "/folders.txt").c_str(), "r")) {
+        char line[1024];
+        while (fgets(line, sizeof line, f)) {
+            std::string s = line;
+            while (!s.empty() && (u8)s.back() < ' ') s.pop_back();
+            if (!s.empty()) v.push_back(s);
+        }
+        fclose(f);
+    }
+    return v;
+}
+void Games::add_folder(const std::string &path) const {
+    const auto v = folders();
+    if (path == home + "/games" || std::find(v.begin(), v.end(), path) != v.end()) return;
+    if (FILE *f = fopen((home + "/folders.txt").c_str(), "a")) fprintf(f, "%s\n", path.c_str()), fclose(f);
+}
+
+void Games::look() {
+    stop();
+    std::vector<Game> before;
+    before.swap(all);
+    const auto in = [&](const auto &in, const std::string &folder, u32 deep) -> void {
+        DIR *d = opendir((folder + "/").c_str());
+        if (!d) return;
+        std::vector<std::string> inside;
+        while (const dirent *e = readdir(d)) {
+            const std::string n = e->d_name, path = folder + "/" + n;
+            struct stat st{};
+            if (n[0] == '.') continue;
+            if (e->d_type == DT_DIR || (e->d_type != DT_REG && !stat(path.c_str(), &st) && S_ISDIR(st.st_mode))) { inside.push_back(path); continue; }
+            if (!is_game(n) || std::any_of(all.begin(), all.end(), [&](const Game &g) { return g.path == path; })) continue;
+            Game g;
+            g.path = path, g.file = short_name(n), g.name = g.file.substr(0, g.file.rfind('.')), g.program = ends(g.file, ".dol") || ends(g.file, ".elf");
+            if (!stat(path.c_str(), &st)) g.size = st.st_size;
+            if (ends(n, ".part0")) for (u32 k = 1; !stat((path.substr(0, path.size() - 1) + std::to_string(k)).c_str(), &st); k++) g.size += st.st_size;
+            for (Game &o : before) if (o.path == g.path && o.size == g.size && o.state == Game::KNOWN) { g = std::move(o); break; }
+            all.push_back(std::move(g));
+        }
+        closedir(d);
+        if (deep) for (const std::string &f : inside) in(in, f, deep - 1);
+    };
+    in(in, home + "/games", 1);
+    for (const std::string &f : folders()) in(in, f, 1);
+    std::sort(all.begin(), all.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
+}
+
+// ---- what was read other times: a file for each, named after the game's own and its size
+std::string Games::kept(const Game &g) const {
+    u64 h = 14695981039346656037ull ^ g.size;
+    for (char c : g.file) h = (h ^ (u8)c) * 1099511628211ull;
+    char name[32];
+    snprintf(name, sizeof name, "/cache/%016llx.game", (unsigned long long)h);
+    return home + name;
+}
+static constexpr u32 k_kind = 0x31474754;  // goes up when the file, or how pictures are made, changes
+bool Games::load(Game &known) const {
+    FILE *f = fopen(kept(known).c_str(), "rb");
+    if (!f) return false;
+    Game g = known;
+    u32 head[6];
+    bool good = fread(head, 4, 6, f) == 6 && head[0] == k_kind;
+    std::string *const texts[4] = {&g.id, &g.name, &g.maker, &g.about};
+    for (u32 k = 0; k < 4 && good; k++) good = head[2 + k] < 4096 && (texts[k]->resize(head[2 + k]), fread(texts[k]->data(), 1, head[2 + k], f) == head[2 + k]);
+    g.wii = head[1] & 1;
+    if (good && head[1] & 2) g.picture.resize(list::PIC_W * list::PIC_H), good = fread(g.picture.data(), 4, g.picture.size(), f) == g.picture.size();
+    fclose(f);
+    if (good) g.state = Game::KNOWN, known = std::move(g);
+    return good;
+}
+void Games::save(const Game &g) const {
+    mkdir((home + "/cache").c_str(), 0777);
+    FILE *f = fopen(kept(g).c_str(), "wb");
+    if (!f) return;
+    const u32 head[6] = {k_kind, (u32)g.wii | (u32)!g.picture.empty() << 1, (u32)g.id.size(), (u32)g.name.size(), (u32)g.maker.size(), (u32)g.about.size()};
+    fwrite(head, 4, 6, f);
+    for (const std::string *t : {&g.id, &g.name, &g.maker, &g.about}) fwrite(t->data(), 1, t->size(), f);
+    fwrite(g.picture.data(), 4, g.picture.size(), f), fclose(f);
+}
+
+// A GameCube's picture is three times as wide as tall: its first and last rows' colors go on above and below it
+static std::vector<u32> widen(const std::vector<u32> &from) {
+    std::vector<u32> to(list::PIC_W * list::PIC_H);
+    u32 edge[2];
+    for (u32 e = 0; e < 2; e++) {
+        u32 sum[3]{}, n = 0;
+        for (u32 x = 0; x < 96; x++) if (const u32 p = from[(e ? 31 * 96 : 0) + x]; p >> 24) { n++; for (u32 b = 0; b < 3; b++) sum[b] += p >> 8 * b & 255; }
+        edge[e] = 0xFF000000;
+        for (u32 b = 0; b < 3; b++) edge[e] |= (n ? sum[b] / n : 0x40) << 8 * b;
+    }
+    constexpr u32 tall = list::PIC_W / 3, above = (list::PIC_H - tall) / 2;
+    for (u32 y = 0; y < list::PIC_H; y++) for (u32 x = 0; x < list::PIC_W; x++) {
+        u32 &p = to[y * list::PIC_W + x];
+        const float t = (float)y / list::PIC_H;
+        p = theme::mix(edge[0], edge[1], t);
+        if (y < above || y >= above + tall) continue;
+        // (between its points)
+        const float u = std::clamp((x + 0.5f) * 96 / list::PIC_W - 0.5f, 0.0f, 95.0f), v = std::clamp((y - above + 0.5f) * 32 / tall - 0.5f, 0.0f, 31.0f);
+        const u32 i = (u32)u, j = (u32)v, i1 = std::min(95u, i + 1), j1 = std::min(31u, j + 1);
+        const auto at = [&](u32 a, u32 b) { const u32 q = from[b * 96 + a]; return q >> 24 ? q | 0xFF000000 : p; };
+        p = theme::mix(theme::mix(at(i, j), at(i1, j), u - i), theme::mix(at(i, j1), at(i1, j1), u - i), v - j);
+    }
+    return to;
+}
+
+void Games::read(const u16 *font) {
+    if (thread.joinable()) return;
+    std::vector<Game> todo;
+    for (const Game &g : all) if (g.state == Game::UNKNOWN) todo.push_back(g);
+    if (todo.empty()) return;
+    stopping = false, done = false;
+    thread = std::thread([this, font, todo = std::move(todo)]() mutable {
+        plat_worker_starts();
+        const auto give = [&](Game &&g, std::unique_ptr<WiiLayout> icon) { std::lock_guard l(mutex); found.push_back({std::move(g), std::move(icon)}); };
+        for (Game &g : todo) if (!stopping && load(g)) give(std::move(g), nullptr), g.file.clear();  // first what's known: that's quick
+        for (Game &g : todo) {
+            if (stopping) break;
+            if (g.file.empty()) continue;
+            std::unique_ptr<WiiLayout> icon;
+            if (g.program) g.state = Game::KNOWN;
+            else if (const auto d = open_disc(g.path, home + "/common.key", g.why)) {
+                Banner b;
+                g.state = Game::KNOWN, g.wii = d->wii, g.id = d->id;
+                if (read_banner(*d, b)) {
+                    if (!b.name.empty()) g.name = b.name;
+                    g.maker = b.maker, g.about = b.about;
+                    if (!b.picture.empty()) g.picture = widen(b.picture);
+                    if (icon = std::make_unique<WiiLayout>(); b.icon.empty() || !icon->load(b.icon, font)) icon.reset();
+                } else if (!d->title.empty()) g.name = d->title;
+                if (!icon) save(g);
+            } else g.state = Game::BAD;
+            give(std::move(g), std::move(icon));
+        }
+        done = true;
+    });
+}
+void Games::stop() {
+    if (!thread.joinable()) return;
+    stopping = true, thread.join(), stopping = false, done = true;
+}
+
+// Of what its icon does with time, the moment with the most to see
+static std::vector<u32> best_picture(const Stage &stage, WiiLayout &l) {
+    std::vector<u32> best;
+    u64 most = 0;
+    stage.put(l, Stage::SECOND);  // (beside a channel's, which may be seen now)
+    for (u32 k = 0; k < 6; k++) {
+        std::vector<u8> seen;
+        u32 w = 0, h = 0;
+        if (!stage.look(l, 170, 96, seen, w, h) || w < list::PIC_W) break;
+        std::vector<u32> p(list::PIC_W * list::PIC_H);
+        u64 detail = 0;
+        for (u32 y = 0; y < list::PIC_H; y++) for (u32 x = 0; x < list::PIC_W; x++) {
+            u32 sum[3]{}, n = 0;
+            for (u32 j = y * h / list::PIC_H; j < (y + 1) * h / list::PIC_H; j++) for (u32 i = x * w / list::PIC_W; i < (x + 1) * w / list::PIC_W; i++, n++) for (u32 b = 0; b < 3; b++) sum[b] += seen[4 * (j * w + i) + b];
+            u32 &q = p[y * list::PIC_W + x];
+            q = 0xFF000000;
+            for (u32 b = 0; b < 3; b++) q |= sum[b] / std::max(1u, n) << 8 * b;
+            if (x) for (u32 b = 0; b < 24; b += 8) detail += std::abs((int)(q >> b & 255) - (int)(p[y * list::PIC_W + x - 1] >> b & 255));
+        }
+        if (detail > most * 11 / 10 || best.empty()) most = detail, best.swap(p);
+        for (u32 n = 0; n < 60; n++) l.step();
+    }
+    return best;
+}
+bool Games::take(const Stage &stage) {
+    bool some = false;
+    for (u32 drawn = 0; !drawn;) {
+        Found f;
+        {
+            std::lock_guard l(mutex);
+            if (found.empty()) break;
+            f = std::move(found.front()), found.pop_front();
+        }
+        some = true;
+        if (f.icon) f.g.picture = best_picture(stage, *f.icon), save(f.g), drawn++;  // (one each time: that's felt)
+        for (Game &g : all) if (g.path == f.g.path) { g = std::move(f.g); break; }
+    }
+    if (!some) return false;
+    if (done) {  // the names are all here: in their order
+        std::lock_guard l(mutex);
+        if (found.empty()) std::stable_sort(all.begin(), all.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
+    }
+    return true;
+}

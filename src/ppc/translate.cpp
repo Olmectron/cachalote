@@ -1,0 +1,1951 @@
+// PowerPC to AArch64. See docs/design.md; in short:
+//
+//   x0-x13, x19-x23  r0 r1 r3-r13 r31, r30-r26 (the rest of the 32 stay in Cpu)      x24  CTR
+//   x14 x15          the host address two of those registers point at, for the block's loads and stores
+//   x16 x17 x30      temporaries                                                      w25  the slice's cycles
+//   x18              Cpu::ring_at: calls push there what their return is compared with
+//   x26 the code     x27 the table of places     x28 the guest's memory               x29  Cpu
+//   v0-v25           f0-f13, f31-f20, both halves as doubles, or as floats inside a block (Tr::form)          v26-v31 temporaries
+//
+// The guest's stack and link register are data like any other, so its system can switch threads as it likes; the host's stack isn't
+// used. A guest's call is a host's `bl` and its return a `ret`, only so that the processor predicts it: where it goes is what the call
+// left in a ring for that guest address, or the place the table gives when the program went another way.
+#include "translate.h"
+
+#include <map>
+#include <algorithm>
+#include <cstdlib>
+
+#include "a64.h"
+
+using namespace a64;
+
+namespace {
+constexpr u32 CYC = 25, CODE = 26, PAGES = 27, MEM = 28, CTX = 29, CTR = 24, RING = 18, T0 = 16, T1 = 17, T2 = 30;
+constexpr u32 V0 = 26, V1 = 27, V2 = 28;  // temporaries
+#define OFF(f) ((u32)offsetof(Cpu, f))
+
+constexpr int host_gpr(u32 g) { return g == 0 ? 0 : g == 1 ? 1 : g >= 3 && g <= 13 ? (int)g - 1 : g == 31 ? 13 : g >= 26 && g <= 30 ? 19 + 30 - (int)g : -1; }
+constexpr int host_fpr(u32 f) { return f < 14 ? (int)f : f >= 20 ? 14 + 31 - (int)f : -1; }
+
+// the fixed parts' places, the same in every Code (code_init writes them first)
+struct Stubs {
+    u32 leave, enter, rare, rare_leave, lost, read[4], write[4], psq_l[2], psq_st[2];
+} stubs;
+
+// where a special register that's only kept is, in Cpu (CTR has its own); ~0: C++ has to know
+constexpr u32 spr_off(u32 n) {
+    switch (n) {
+        case SPR_LR: return OFF(lr);
+        case SPR_CTR: return OFF(ctr);
+        case SPR_SRR0: return OFF(srr0);
+        case SPR_SRR1: return OFF(srr1);
+        case SPR_SPRG0: case SPR_SPRG0 + 1: case SPR_SPRG0 + 2: case SPR_SPRG0 + 3: case SPR_HID0: case SPR_HID2: case SPR_DMAU: return OFF(spr) + 4 * n;
+    }
+    return n >= SPR_GQR0 && n < SPR_GQR0 + 8 ? OFF(gqr) + 4 * (n - SPR_GQR0) : ~0u;
+}
+
+// ---- decoding what the analysis needs
+struct I {
+    u32 w;
+    u32 op() const { return w >> 26; }
+    u32 d() const { return w >> 21 & 31; }
+    u32 a() const { return w >> 16 & 31; }
+    u32 b() const { return w >> 11 & 31; }
+    u32 c() const { return w >> 6 & 31; }
+    u32 x() const { return w >> 1 & 0x3FF; }
+    s32 simm() const { return (s16)w; }
+    u32 uimm() const { return w & 0xFFFF; }
+    bool rc() const { return w & 1; }
+};
+
+u32 mask_of(u32 mb, u32 me) {
+    const u32 a = 0xFFFFFFFFu >> mb, b = 0xFFFFFFFFu << (31 - me);
+    return mb <= me ? a & b : a | b;
+}
+
+enum Kind : u8 { PLAIN, RARE, BAD, END_RARE };  // RARE: ppc_rare does it; END_RARE: it does it and the control goes back to C++
+// What an instruction reads and writes of CR (a bit a field) and CA, for the analysis of what's needed later. BAD: no instruction.
+struct Effects {
+    Kind kind = PLAIN;
+    u8 cr_read = 0, cr_write = 0;
+    bool ca_read = false, ca_write = false;
+};
+
+Effects effects(I i) {
+    Effects e;
+    auto rare = [&] { e.kind = RARE; };
+    auto rare_all = [&] { e.kind = RARE, e.cr_read = 0xFF, e.ca_read = true; };
+    switch (i.op()) {
+        case 3: break;
+        case 7: case 14: case 15: case 21: case 20: case 23: case 24: case 25: case 26: case 27: break;
+        case 8: case 12: e.ca_write = true; break;
+        case 13: e.ca_write = true, e.cr_write = 1; break;
+        case 10: case 11: e.cr_write = 1 << (i.d() >> 2); break;
+        case 28: case 29: e.cr_write = 1; break;
+        case 16: if (!(i.d() & 16)) e.cr_read = 1 << (i.a() >> 2); break;
+        case 17: e.kind = END_RARE, e.cr_read = 0xFF, e.ca_read = true; break;
+        case 18: break;
+        case 19:
+            switch (i.x()) {
+                case 16: case 528: if (!(i.d() & 16)) e.cr_read = 1 << (i.a() >> 2); break;
+                case 50: e.kind = END_RARE, e.cr_read = 0xFF, e.ca_read = true; break;
+                case 150: break;
+                case 0: e.cr_read = 1 << (i.a() >> 2), e.cr_write = 1 << (i.d() >> 2); break;
+                case 257: case 129: case 289: case 225: case 33: case 449: case 417: case 193:
+                    e.cr_read = 1 << (i.a() >> 2) | 1 << (i.b() >> 2) | 1 << (i.d() >> 2);  // (one bit of the field written: the rest is read)
+                    if (i.a() == i.b() && (i.x() == 193 || i.x() == 289)) e.cr_read = 1 << (i.d() >> 2);
+                    break;
+                default: e.kind = BAD;
+            }
+            break;
+        case 31: {
+            const u32 x = i.x(), y = x & 0x1FF;
+            if (i.w & 0x400 && (y == 266 || y == 10 || y == 138 || y == 234 || y == 202 || y == 40 || y == 8 || y == 136 || y == 232 || y == 200 || y == 104 || y == 235 || y == 491 || y == 459)) {
+                rare_all();
+                break;
+            }
+            if (i.rc()) switch (x) {
+                case 266: case 10: case 138: case 234: case 202: case 40: case 8: case 136: case 232: case 200: case 104: case 235: case 491: case 459:
+                case 75: case 11: case 28: case 60: case 444: case 412: case 316: case 284: case 476: case 124: case 954: case 922: case 26: case 24:
+                case 536: case 792: case 824: e.cr_write = 1; break;
+            }
+            switch (x) {
+                case 10: case 8: e.ca_write = true; break;
+                case 138: case 234: case 202: case 136: case 232: case 200: e.ca_read = e.ca_write = true; break;
+                case 792: case 824: e.ca_write = true; break;
+                case 0: case 32: e.cr_write = 1 << (i.d() >> 2); break;
+                case 266: case 40: case 104: case 235: case 491: case 459: case 75: case 11: case 28: case 60: case 444: case 412: case 316: case 284:
+                case 476: case 124: case 954: case 922: case 26: case 24: case 536: break;
+                case 23: case 55: case 87: case 119: case 279: case 311: case 343: case 375: case 151: case 183: case 215: case 247: case 407: case 439:
+                case 534: case 790: case 662: case 918: case 535: case 567: case 599: case 631: case 663: case 695: case 727: case 759: case 983: break;
+                case 1014: case 86: case 54: case 278: case 246: case 470: case 598: case 854: case 566: case 306: case 370: case 4: break;
+                case 83: break;
+                case 146: break;
+                case 339: {
+                    const u32 n = i.a() | i.b() << 5;
+                    if (n == SPR_XER) rare_all();
+                    else if (spr_off(n) == ~0u) rare();
+                    break;
+                }
+                case 467: {
+                    const u32 n = i.a() | i.b() << 5;
+                    if (n == SPR_XER) rare(), e.ca_write = true;
+                    else if (spr_off(n) == ~0u) rare();
+                    break;
+                }
+                case 19: e.cr_read = 0xFF; break;
+                case 144: for (u32 f = 0; f < 8; f++) if (i.w >> (19 - f) & 1) e.cr_write |= 1 << f; break;
+                case 512: rare_all(); break;
+                case 150: rare(), e.cr_write = 1; break;
+                case 371: break;
+                case 20: case 597: case 533: case 725: case 661: case 982: case 595: case 659: case 210: case 242: case 310: case 438: rare(); break;
+                default: e.kind = BAD;
+            }
+            break;
+        }
+        case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47:
+        case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55: case 56: case 57: case 60: case 61: break;
+        case 5: rare(); break;  // (not the processor's: System::widen_program)
+        case 59:
+            switch (i.x() & 31) {
+                case 18: case 20: case 21: case 24: case 25: case 28: case 29: case 30: case 31: break;
+                default: e.kind = BAD;
+            }
+            if (i.rc() && !e.kind) rare(), e.cr_write = 2;
+            break;
+        case 63:
+            switch (i.x() & 31) {
+                case 18: case 20: case 21: case 23: case 25: case 26: case 28: case 29: case 30: case 31: break;
+                default:
+                    switch (i.x()) {
+                        case 0: case 32: e.cr_write = 1 << (i.d() >> 2); return e;
+                        case 12: case 14: case 15: case 40: case 72: case 136: case 264: break;
+                        case 583: case 711: case 38: case 70: case 134: rare(); break;
+                        case 64: rare(), e.cr_write = 1 << (i.d() >> 2); break;
+                        default: e.kind = BAD;
+                    }
+            }
+            if (i.rc() && e.kind != BAD) rare(), e.cr_write = 2;
+            break;
+        case 4:
+            switch (i.x() & 31) {
+                case 10: case 11: case 12: case 13: case 14: case 15: case 18: case 20: case 21: case 23: case 24: case 25: case 26: case 28: case 29: case 30: case 31: break;
+                case 6: case 7: return e;
+                default:
+                    switch (i.x()) {
+                        case 0: case 32: case 64: case 96: e.cr_write = 1 << (i.d() >> 2); return e;
+                        case 40: case 72: case 136: case 264: case 528: case 560: case 592: case 624: break;
+                        case 1014: return e;
+                        default: e.kind = BAD;
+                    }
+            }
+            if (i.rc() && e.kind != BAD) rare(), e.cr_write = 2;
+            break;
+        default: e.kind = BAD;
+    }
+    if ((i.op() == 20 || i.op() == 21 || i.op() == 23) && i.rc()) e.cr_write = 1;
+    if (e.kind == BAD) e.cr_read = 0xFF, e.ca_read = true;
+    return e;
+}
+
+// the floating point registers it needs, and those it writes whole (one half written is a need of the other)
+void fp_effects(I i, u32 &rd, u32 &wr) {
+    const u32 d = 1u << i.d(), abc = 1u << i.a() | 1u << i.b() | 1u << i.c(), op = i.op(), x = i.x();
+    rd = wr = 0;
+    if (op == 48 || op == 49 || op == 56 || op == 57 || op == 5) wr = d;
+    else if ((op >= 50 && op <= 55) || op == 60 || op == 61) rd = d;
+    else if (op == 31) {
+        if (x == 535 || x == 567) wr = d;
+        else if (x == 599 || x == 631 || x == 663 || x == 695 || x == 727 || x == 759 || x == 983) rd = d;
+    } else if (op == 59) rd = abc, wr = d;
+    else if (op == 63) {
+        if (x == 0 || x == 32) rd = abc;
+        else if (x == 12) rd = 1u << i.b(), wr = d;
+        else if (x == 583 || x == 711 || x == 38 || x == 70 || x == 134 || x == 64) rd = ~0u;
+        else rd = abc | d;
+    } else if (op == 4 && x != 1014) {
+        if ((x & 31) == 6) wr = d;
+        else if ((x & 31) == 7) rd = d;
+        else rd = abc, wr = (x & 31) ? d : 0;
+    }
+    if (op >= 59 && i.rc() && op != 60 && op != 61) rd = ~0u, wr = 0;
+}
+
+// Registers whose value an instruction stores or moves as it is, whatever it is, `after` being those something after it does that with; and
+// what it makes of the one it writes: a value of memory's (or a move of one that may be), or arithmetic's
+struct Moves { u32 from; enum : u8 { NOTHING, MADE, LOADED, HALF_LOADED, MOVED } makes; };
+Moves moves(I i, u32 after) {
+    const u32 op = i.op(), x = i.x(), x5 = x & 31, d = 1u << i.d(), a = 1u << i.a(), b = 1u << i.b(), c = 1u << i.c(), w = after & d ? ~0u : 0;
+    if (op == 48 || op == 49 || op == 56 || op == 57) return {0, Moves::LOADED};
+    if (op == 50 || op == 51) return {0, Moves::HALF_LOADED};
+    if ((op >= 52 && op <= 55) || op == 60 || op == 61) return {d, Moves::NOTHING};
+    if (op == 31) {
+        if (x == 535 || x == 567) return {0, Moves::LOADED};
+        if (x == 599 || x == 631) return {0, Moves::HALF_LOADED};
+        return {x == 663 || x == 695 || x == 727 || x == 759 || x == 983 ? d : 0, Moves::NOTHING};
+    }
+    if (op == 59 || op == 5) return {0, Moves::MADE};
+    if (op == 63) {
+        if (x == 12) return {0, Moves::MADE};
+        if (x == 72 || x == 40 || x == 264 || x == 136) return {b & w, Moves::MOVED};
+        return x5 == 23 ? Moves{(b | c) & w, Moves::MOVED} : Moves{0, Moves::NOTHING};  // (doubles: the other half is what it was)
+    }
+    if (op != 4 || x == 1014 || !x5) return {0, Moves::NOTHING};
+    if (x5 == 6) return {0, Moves::LOADED};
+    if (x5 == 7) return {d, Moves::NOTHING};
+    if (x5 == 8) return {b & w, Moves::MOVED};
+    if (x5 == 16) return {(a | b) & w, Moves::MOVED};
+    if (x5 == 23) return {(b | c) & w, Moves::MOVED};
+    return x5 == 10 || x5 == 11 ? Moves{c & w, Moves::MOVED} : Moves{0, Moves::MADE};
+}
+
+bool is_branch(I i) { return i.op() == 16 || i.op() == 18 || (i.op() == 19 && (i.x() == 16 || i.x() == 528)); }
+bool always(I i) { return i.op() == 18 || (i.d() & 20) == 20; }  // a branch taken whatever comes
+bool links(I i) { return i.w & 1; }
+u32 target_of(I i, u32 pc) { return (i.w & 2 ? 0 : pc) + (i.op() == 16 ? (s32)(s16)(i.w & 0xFFFC) : (s32)(i.w << 6) >> 6 & ~3); }
+
+// ---- the translation of one range
+struct Tr {
+    Code &k;
+    const u8 *mem;
+    u32 lo, hi, n;
+    u32 *at;           // the next word of code
+    u32 *start, *end;
+    bool full = false;
+    std::vector<u32> host;      // by instruction: its place in the code (words from start), 0 for none
+    // a block starts here; and the slice is checked; not part of this range's code; the block is only reached from the one before it, whose
+    // state goes on in it
+    enum : u8 { LEAD = 1, CHECK = 2, SKIP = 4, CONT = 8, HARD = 16 };
+    std::vector<u8> flags, live_cr, live_ca;  // (live: needed after the instruction)
+    std::vector<u32> live_fp, in_fp;          // (in: needed before it)
+    std::vector<u32> moved, in_moved;         // floating point registers that something after it (or from it on) stores or moves as they are
+    std::vector<u64> may;                     // before it: those that may hold what memory had. The high half: also as a function's first ones
+    struct Fix { u32 at, to; };
+    std::vector<Fix> fixes;
+    std::vector<u32> entries_;
+    bool pieces = false;  // what can be reached from one place, not a whole program
+
+    u32 word(u32 pc) const { return be32(mem + (pc & PHYS)); }
+    u32 idx(u32 pc) const { return (pc - lo) >> 2; }
+    bool inside(u32 pc) const { return pc - lo < hi - lo && !(flags[idx(pc)] & SKIP); }
+
+    void e(u32 w) {
+        if (at < end) *at++ = w;
+        else full = true;
+    }
+    u32 here() const { return (u32)(at - start); }
+
+    // ---- constants, registers
+    void mov32(u32 r, u32 v) {
+        const u32 l = v & 0xFFFF, h = v >> 16;
+        if (!h) e(movz(r, l));
+        else if (!l) e(movz(r, h, 1));
+        else if (h == 0xFFFF) e(movn(r, ~l & 0xFFFF));
+        else if (l == 0xFFFF) e(movn(r, ~h & 0xFFFF, 1));
+        else if (bitmask(v) != ~0u) e(logic_imm(ORR, r, ZR, v));
+        else e(movz(r, l)), e(movk(r, h, 1));
+    }
+    u32 rd(u32 g, u32 t) {  // the register that has a guest's one: its own or t
+        const int h = host_gpr(g);
+        if (h >= 0) return h;
+        e(ls(true, 2, t, CTX, OFF(gpr) + 4 * g));
+        return t;
+    }
+    u32 wr(u32 g, u32 t) const { const int h = host_gpr(g); return h >= 0 ? h : t; }
+    void done(u32 g, u32 h) {  // a guest's register was written: put it away, forget what depended on it
+        if (host_gpr(g) < 0) e(ls(false, 2, h, CTX, OFF(gpr) + 4 * g));
+        for (auto &b : bases) if (b.g == g) b.g = ~0u;
+        known &= ~(1u << g);
+    }
+    u32 frd(u32 f, u32 t) {
+        const int h = host_fpr(f);
+        if (h >= 0) return h;
+        e(ls(true, Q, t, CTX, OFF(fpr) + 16 * f));
+        return t;
+    }
+    // A guest's floating point register as its host's one has it now: two doubles (what every place jumped to expects), one float that is
+    // both halves, or two floats. Only registers with a host's one have the last two. Float arithmetic on floats needs no conversions.
+    enum : u8 { D2, S1, P2 };
+    u8 form[32] = {};
+    // The consoles' systems turn on the mode where arithmetic gives 0 for what's too small for a normal float, and translated code runs in the
+    // host's own (FZ), which also takes such numbers for 0, even when all it does is to convert them. What's only loaded, moved and stored
+    // must stay as it is (copies of any data are made with these registers): `loaded` has the registers that may hold such a float, and as a
+    // double it's one too small as well, its fraction at the same place. Arithmetic never gives any.
+    // Only where that can matter: `moved` and `may` say so.
+    u32 loaded = 0;
+    bool kept(u32 f, u32 which) const { return loaded & which & 1u << f; }
+    u32 moved_here() const { return moved[idx(pc)] | in_moved[idx(pc)]; }
+    bool may_be_loaded(u32 f, bool pair) const { return may[idx(pc)] >> (pair ? 32 + f : f) & 1; }
+    bool sg(u32 f) const { return form[f] != D2; }
+    void raise(u32 h, u32 fm, bool as_is) {  // (uses V1)
+        if (fm == S1) e(rr(DUP_2S, h, h));
+        if (fm != D2) widen(h, h, as_is);
+    }
+    void widen(u32 d, u32 s, bool as_is) {
+        if (as_is) e(rr(SHL_9, V1, s)), e(rr(USHLL_20, V1, V1));
+        e(rr(FCVTL, d, s));
+        if (as_is) e(rrr(VORR, d, d, V1));
+    }
+    void narrow(u32 d, u32 s) {  // as they are, too
+        e(rr(VFCMEQ0, V1, s)), e(rrr(VAND, V1, V1, s)), e(rr(SHRN_29, V1, V1)), e(rr(FCVTN, d, s)), e(rrr(VORR, d, d, V1));
+    }
+    void canon1(u32 f) {
+        if (!form[f]) return;
+        const u32 h = host_fpr(f), fm = form[f];
+        form[f] = D2;
+        raise(h, fm, kept(f, moved_here()));
+        for (Lazy &l : lazy) if (l.kind == Lazy::FLOAT && l.sgl && (l.a == h || l.b == h)) {  // (its comparison is of doubles from now on)
+            l.sgl = false;
+            for (u32 g = 0; g < 32; g++) if (form[g] && ((u32)host_fpr(g) == l.a || (u32)host_fpr(g) == l.b)) canon1(g);
+        }
+    }
+    void canon(u32 which) { for (u32 f = 0; f < 32; f++) if (which >> f & 1) canon1(f); }
+    u32 raised(u32 which) const { u32 m = 0; for (u32 f = 0; f < 32; f++) if (form[f] && which >> f & 1) m |= 1u << f; return m; }
+    // (as_is: to move or store it, not for arithmetic)
+    u32 fdbl(u32 f, u32 t, bool as_is = false) {  // a register whose first half is the double
+        if (!form[f]) return frd(f, t);
+        if (as_is && loaded >> f & 1) widen(t, host_fpr(f), true);
+        else e(rr(FCVT_DS, t, host_fpr(f)));
+        return t;
+    }
+    u32 fdbl2(u32 f, u32 t, bool as_is = false) {  // both halves as doubles
+        if (!form[f]) return frd(f, t);
+        if (form[f] == S1) e(rr(DUP_2S, t, host_fpr(f)));
+        widen(t, form[f] == S1 ? t : host_fpr(f), as_is && loaded >> f & 1);
+        return t;
+    }
+    u32 fpair(u32 f, u32 t, bool as_is = false) {  // both halves as floats
+        const u32 h = frd(f, t);
+        if (!form[f]) return as_is && may_be_loaded(f, true) ? narrow(t, h) : e(rr(FCVTN, t, h)), t;
+        if (form[f] == S1) e(rr(DUP_2S, h, h)), form[f] = P2;
+        return h;
+    }
+    void fset(u32 f, u32 h, u8 fm, bool as_loaded = false) {  // written whole, in h (what fout gave)
+        if (host_fpr(f) >= 0) form[f] = fm, loaded = (loaded & ~(1u << f)) | (u32)as_loaded << f;
+        else raise(h, fm, as_loaded && moved[idx(pc)] >> f & 1), fdone(f, h);
+    }
+    u32 fwr(u32 f, u32 t) const { const int h = host_fpr(f); return h >= 0 ? h : t; }
+    void fdone(u32 f, u32 h) { if (host_fpr(f) < 0) e(ls(false, Q, h, CTX, OFF(fpr) + 16 * f)); }
+
+    // ---- code out of the way: slow paths, put after a block that never falls through
+    struct Cold { u32 from; u32 kind, a, b, c, back; u32 v, f, fifo; bool faults = false; };  // (faults: `from` is the access itself)
+    std::vector<Cold> cold;
+    std::vector<Code::Site> sites;
+    std::map<u32, u32> rare_back;
+    u32 last_flush = 0;
+    enum : u32 { C_LEAVE, C_IDLE, C_READ, C_WRITE, C_RARE, C_PSQ, C_FP, C_EDGE, C_LOST };
+    static constexpr u32 SWAP = 64;  // C_READ's and C_WRITE's a: a byte-reversed access, or a pair, whose first word goes low
+    static constexpr u32 TURNED = 32;  // C_WRITE's c: the value is in T1, already in memory's order
+    void to_cold(u32 w, u32 kind, u32 a = 0, u32 b = 0, u32 c = 0) {
+        cold.push_back({here(), kind, a, b, c, here() + 1, 0, 0, fifo});
+        e(w);
+    }
+    void may_fault(u32 w, u32 kind, u32 a, u32 b, u32 c = 0) { to_cold(w, kind, a, b, c), cold.back().faults = true; }
+    void patch(u32 from, u32 to) {
+        if (full) return;
+        u32 &w = start[from];
+        const s32 d = (s32)(to - from);
+        if ((w & 0x7C000000) == 0x14000000) w = (w & 0xFC000000) | (d & 0x03FFFFFF);
+        else if ((w & 0x7E000000) == 0x36000000) w = (w & 0xFFF8001F) | (d & 0x3FFF) << 5, full |= d < -8192 || d > 8191;
+        else w = (w & 0xFF00001F) | (d & 0x7FFFF) << 5;
+    }
+    void b_stub(u32 op, u32 stub) { e(op | (((s32)(stub / 4) - (s32)(at - (u32 *)k.rw)) & 0x03FFFFFF)); }
+    void flush_cold(bool falls) {
+        if (cold.empty()) return;
+        const u32 over = here();
+        if (falls) e(B_);
+        for (const Cold &c : cold) {
+            if (c.faults) sites.push_back({c.from, here()});
+            else patch(c.from, here());
+            switch (c.kind) {
+                case C_LEAVE: mov32(T0, c.a), b_stub(B_, stubs.leave); continue;
+                case C_FP: e(movz(T1, 1)), e(ls(false, 2, T1, CTX, OFF(trap))), mov32(T0, c.a), b_stub(B_, stubs.leave); continue;
+                case C_IDLE: e(movn(CYC, 0)), mov32(T0, c.a), b_stub(B_, stubs.leave); continue;
+                case C_EDGE:  // a: where a branch goes, b, c: the registers to make doubles first (of one float, of two), v: which were loaded
+                    for (u32 f = 0; f < 32; f++) if ((c.b | c.c) >> f & 1) raise(host_fpr(f), c.b >> f & 1 ? S1 : P2, c.v >> f & 1);
+                    fixes.push_back({here(), c.a}), e(B_);
+                    continue;
+                case C_LOST: b_stub(B_, stubs.lost); continue;
+                case C_READ:  // a: the size, b: its address (eas), c: where the value goes
+                    if (c.fifo) e(strx(c.fifo, CTX, OFF(wgp)));
+                    ea_again(c.b);
+                    b_stub(BL, stubs.read[c.a & 3]);
+                    if (c.a & SWAP) e((c.a & 3) == 3 ? 0x93C00000 | T0 << 16 | 32 << 10 | T0 << 5 | T0 : rr((c.a & 3) == 2 ? REV : REV16, T0, T0));
+                    if (c.a & F) e(rr((c.a & 3) == 3 ? FMOV_DX : FMOV_SW, c.c, T0));
+                    else e(mov(c.c, T0));
+                    if (c.fifo) e(ldrx(c.fifo, CTX, OFF(wgp)));
+                    break;
+                case C_WRITE:
+                    if (c.fifo) e(strx(c.fifo, CTX, OFF(wgp)));
+                    if (c.a & F) e(rr((c.a & 3) == 3 ? FMOV_XD : FMOV_WS, T1, c.c));
+                    if (c.a & F || c.c == TURNED) {
+                        if (c.a & 3) e(rr((c.a & 3) == 3 ? REVX : (c.a & 3) == 2 ? REV : REV16, T1, T1));
+                    } else if (c.a & SWAP) e(rr((c.a & 3) == 2 ? REV : REV16, T1, c.c));
+                    else if (c.c != T1) e(mov(T1, c.c));
+                    ea_again(c.b);
+                    b_stub(BL, stubs.write[c.a & 3]);
+                    if (c.fifo) e(ldrx(c.fifo, CTX, OFF(wgp)));
+                    break;
+                case C_PSQ: {  // a: 1 one value, 2 a load; b: its address; c: the instruction's; v: the floats to store; f: the register when it has
+                               // floats now (one more than it). The GQR is in T1
+                    ea_again(c.b);
+                    e(tb(TBZ, T0, HW_BIT) | 0);
+                    const u32 h = here() - 1;
+                    if (c.f && !(c.a & 2)) widen(c.f - 1, c.f - 1, true);
+                    mov32(T0, c.c), mov32(T1, word(c.c)), b_stub(BL, stubs.rare);
+                    if (c.f) narrow(c.f - 1, c.f - 1);
+                    const u32 g = here();
+                    e(B_), patch(g, rare_back[c.c]), patch(h, here());
+                    if (!(c.a & 2) && c.v != V0) e(vmov(V0, c.v));
+                    b_stub(BL, c.a & 2 ? stubs.psq_l[c.a & 1] : stubs.psq_st[c.a & 1]);
+                    if (c.a & 2) e(vmov(c.v, V0));
+                    break;
+                }
+                case C_RARE: mov32(T0, c.a), mov32(T1, c.b), b_stub(BL, stubs.rare); break;
+            }
+            const u32 h = here();
+            e(B_), patch(h, c.back);
+        }
+        cold.clear();
+        if (falls) patch(over, here());
+        last_flush = here();
+    }
+    // the effective address again, for a slow path: eas holds how it was made
+    struct Ea { u32 a, b; s32 off; bool idx; };  // (a: a guest register or ~0 for none)
+    std::vector<Ea> eas;
+    void ea_again(u32 n) {
+        const Ea &x = eas[n];
+        const u32 a = x.a == ~0u ? ZR : rd(x.a, T0);
+        if (x.idx) return e(dp(ADD, T0, a, rd(x.b, T2)));
+        if (x.a == ~0u) return mov32(T0, x.off);
+        add_const(T0, a, x.off);
+    }
+    void add_const(u32 d, u32 n, s32 v) {
+        if (!v) { if (d != n) e(mov(d, n)); return; }
+        const u32 m = v < 0 ? 0u - (u32)v : v;  // (0x80000000 has no opposite: programs add it to make an address of a physical one)
+        const u32 op = v < 0 ? SUB : ADD;
+        if (add_imm_ok(m)) return e(add_imm(op, d, n, m));
+        if (m < 1u << 24) return e(add_imm(op, d, n, m & 0xFFF000)), e(add_imm(op, d, d, m & 0xFFF));
+        const u32 t = d == T0 || n == T0 ? T2 : T0;
+        mov32(t, v), e(dp(ADD, d, n, t));
+    }
+
+    // ---- the block's state
+    struct Base { u32 g = ~0u; } bases[2];
+    u32 next_base = 0;
+    u32 fifo = 0, block_end = 0;  // x14 or x15 while it has Cpu::wgp, from the first to the last of some writes in a row
+    u32 known = 0, value[32];  // registers whose value is known: lis and what follows it
+    struct Lazy {  // a comparison not written to Cpu yet
+        enum : u8 { NONE, SIGNED, UNSIGNED, FLOAT } kind = NONE;
+        u32 a = 0, b = 0;  // host registers; b as a constant with imm
+        bool imm = false, sgl = false;  // sgl: of floats
+    } lazy[8];
+    u32 pc = 0;
+    bool fp_seen = false;  // MSR_FP was looked at already
+
+    // ---- comparisons
+    void compare(const Lazy &l) {
+        if (l.kind == Lazy::FLOAT) return e(FCMP | (l.sgl ? 0 : D) | l.b << 16 | l.a << 5);
+        if (!l.imm) return e(dp(SUBS, ZR, l.a, l.b));
+        const u32 m = l.b;
+        if (add_imm_ok(m)) e(add_imm(SUBS, ZR, l.a, m));
+        else if (add_imm_ok(-m)) e(add_imm(ADDS, ZR, l.a, -m));
+        else mov32(T2, m), e(dp(SUBS, ZR, l.a, T2));
+    }
+    void settle(u32 f) {  // the comparison's four bits to Cpu
+        Lazy l = lazy[f];
+        lazy[f].kind = Lazy::NONE;
+        if (l.kind == Lazy::NONE) return;
+        compare(l);
+        const bool u = l.kind == Lazy::UNSIGNED;
+        if (l.kind == Lazy::FLOAT) {
+            e(movz(T0, 1)), e(movz(T1, 2)), e(csel(T0, T1, T0, EQ)), e(movz(T1, 4)), e(csel(T0, T1, T0, GT)), e(movz(T1, 8)), e(csel(T0, T1, T0, MI));
+        } else {
+            e(movz(T0, 2)), e(movz(T1, 4)), e(csel(T0, T1, T0, u ? HI : GT)), e(movz(T1, 8)), e(csel(T0, T1, T0, u ? LO : LT));
+            e(ls(true, 2, T1, CTX, OFF(so))), e(dp(ORR, T0, T0, T1));
+        }
+        e(ls(false, 0, T0, CTX, OFF(cr) + f));
+    }
+    void settle_all(u32 which) { for (u32 f = 0; f < 8; f++) if (which >> f & 1) settle(f); else lazy[f].kind = Lazy::NONE; }
+    // before a host register is written: comparisons that still need its old value and are needed later
+    void writes(u32 h, bool fp = false) {
+        for (u32 f = 0; f < 8; f++) {
+            Lazy &l = lazy[f];
+            if (l.kind == Lazy::NONE || (l.kind == Lazy::FLOAT) != fp || !(l.a == h || (!l.imm && l.b == h))) continue;
+            const Effects x = effects(I{word(pc)});
+            if (((live_cr[idx(pc)] & ~x.cr_write) | x.cr_read) >> f & 1) settle(f);
+            else l.kind = Lazy::NONE;
+        }
+    }
+    // where a guest register's new value goes. Called before the operands are read: what it has to put away first uses the temporaries
+    u32 out(u32 g, u32 t) {
+        const u32 h = wr(g, t);
+        if (h != t) writes(h);
+        return h;
+    }
+    u32 fout(u32 f, u32 t) {
+        const u32 h = fwr(f, t);
+        if (h != t) writes(h, true);
+        return h;
+    }
+    void set_lazy(u32 f, Lazy l) {
+        // temporaries don't live long enough: such a comparison is written at once
+        lazy[f] = l;
+        auto tmp = [&](u32 r) { return l.kind == Lazy::FLOAT ? r >= V0 : r == T0 || r == T1 || r == T2; };
+        if (!(live_cr[idx(pc)] >> f & 1)) lazy[f].kind = Lazy::NONE;
+        else if (tmp(l.a) || (!l.imm && tmp(l.b))) settle(f);
+    }
+    void record(u32 h) { set_lazy(0, {Lazy::SIGNED, h, 0, true}); }
+
+    // the host condition for a CR bit being 1 (after compare()), or ~0
+    static u32 cond_of(const Lazy &l, u32 bit) {
+        static const u8 s[3] = {LT, GT, EQ}, u[3] = {LO, HI, EQ}, f[4] = {MI, GT, EQ, VS};
+        if (l.kind == Lazy::FLOAT) return f[bit];
+        return bit == 3 ? ~0u : l.kind == Lazy::SIGNED ? s[bit] : u[bit];
+    }
+    u32 test_bit(u32 bi) {  // the host condition for the CR bit, its flags set
+        const u32 f = bi >> 2, bit = bi & 3;
+        if (lazy[f].kind != Lazy::NONE) {
+            const u32 c = cond_of(lazy[f], bit);
+            if (c != ~0u) return compare(lazy[f]), c;
+            settle(f);
+        }
+        e(ls(true, 0, T0, CTX, OFF(cr) + f)), e(logic_imm(ANDS, ZR, T0, 8 >> bit));
+        return NE;
+    }
+
+    // ---- jumps
+    void check_and_count(u32 insts) {
+        if (insts) e(add_imm(SUB, CYC, CYC, insts));
+    }
+    void jump_reg(u32 how) {  // to the guest address in T0; how: BR, BLR or RET
+        e(ubfx(T1, T0, 12, 18));
+        e(0xF8607800 | T1 << 16 | PAGES << 5 | T1);  // ldr x17, [x27, x17, lsl #3]
+        e(ubfx(T2, T0, 2, 10));
+        e(0xB8607800 | T2 << 16 | T1 << 5 | T2);     // ldr w30, [x17, x30, lsl #2]
+        e(X | dp(ADD, T2, CODE, T2));
+        e(how | T2 << 5);
+    }
+    void jump(u32 to, bool link) {  // to a guest address known now
+        if (inside(to)) {
+            fixes.push_back({here(), to});
+            return e(link ? BL : B_);
+        }
+        mov32(T0, to), jump_reg(link ? BLR : BR);
+    }
+
+    bool idle_loop(u32 from, u32 last) const {  // a block that jumps to itself and only waits for memory to change
+        if (last - from > 10 * 4) return false;
+        u32 read = 0, wrote = 0;
+        for (u32 p = from; p < last; p += 4) {
+            const I i{word(p)};
+            auto r = [&](u32 g) { if (!(wrote >> g & 1)) read |= 1u << g; };
+            switch (i.op()) {
+                case 32: case 34: case 40: case 42: if (i.a()) r(i.a()); wrote |= 1u << i.d(); break;
+                case 10: case 11: r(i.a()); break;
+                case 14: case 15: if (i.a()) r(i.a()); wrote |= 1u << i.d(); break;
+                case 24: case 28: r(i.d()), wrote |= 1u << i.a(); break;
+                case 21: r(i.d()), wrote |= 1u << i.a(); break;
+                case 31:
+                    if (i.x() == 0 || i.x() == 32) { r(i.a()), r(i.b()); break; }
+                    if (i.x() == 28 || i.x() == 444) { r(i.d()), r(i.b()), wrote |= 1u << i.a(); break; }
+                    if (i.x() == 598 || i.x() == 854 || i.x() == 470) break;
+                    return false;
+                default: return false;
+            }
+        }
+        return !(read & wrote);
+    }
+    // The same in several blocks, with ways out, and what it calls if that's as simple: "do now = count(); while (now - old < 1)". Each time round
+    // starts as the one before, as nothing that's written in it (the stack's words included) is read before that.
+    bool still_loop(u32 to, u32 last) const {
+        if (to >= last || last - to > 24 * 4) return false;
+        u32 read = 0, wrote = 0, back = 0, left = 48;
+        u64 words_read = 0, words_wrote = 0;  // of the stack
+        for (u32 p = to; p < last || back; p += 4) {
+            if (!left--) return false;
+            const I i{word(p)};
+            const auto r = [&](u32 g) { if (!(wrote >> g & 1)) read |= 1u << g; };
+            const auto w = [&](u32 g) { wrote |= 1u << g; };
+            switch (i.op()) {
+                case 32: case 34: case 36: case 40: case 42:
+                    if (i.a() == 1) {
+                        const u32 at = i.w & 0xFFFF;
+                        if (at > 255 || (i.op() == 36 && at & 3)) return false;
+                        const u64 bit = 1ull << (at >> 2);
+                        if (i.op() == 36) { words_wrote |= bit; r(i.d()); break; }
+                        if (!(words_wrote & bit)) words_read |= bit;
+                    } else if (i.op() == 36) return false;
+                    if (i.a()) r(i.a());
+                    w(i.d());
+                    break;
+                case 10: case 11: r(i.a()); break;
+                case 14: case 15: if (i.a()) r(i.a()); w(i.d()); break;
+                case 21: case 24: case 28: r(i.d()), w(i.a()); break;
+                case 16:  // out of it
+                    if (back || i.w & 3 || (i.d() & 20) != 4 || (target_of(i, p) >= to && target_of(i, p) <= last)) return false;
+                    break;
+                case 18:
+                    if (back || (i.w & 3) != 1) return false;
+                    back = p + 4, p = target_of(i, p) - 4;
+                    break;
+                case 19:
+                    if (!back || i.w != 0x4E800020) return false;
+                    p = back - 4, back = 0;
+                    break;
+                case 31:
+                    switch (i.x()) {
+                        case 0: case 32: r(i.a()), r(i.b()); break;
+                        case 40: case 266: r(i.a()), r(i.b()), w(i.d()); break;
+                        case 23: if (i.a()) r(i.a()); r(i.b()), w(i.d()); break;
+                        case 28: case 316: case 444: r(i.d()), r(i.b()), w(i.a()); break;
+                        case 922: case 954: r(i.d()), w(i.a()); break;
+                        case 598: case 854: case 470: break;
+                        default: return false;
+                    }
+                    break;
+                default: return false;
+            }
+        }
+        return !(read & wrote) && !(words_read & words_wrote);
+    }
+    // Or with something to do meanwhile: "old = here; do call(); while (here == old)". Programs call what passes the time (one stirs its
+    // random numbers), as often as fits until an interrupt writes there; once between two events is enough, and the time is ours. Only when
+    // what's compared came from the same place just before the loop: a loop that works until it's done doesn't look like this.
+    bool busy_wait(u32 to, u32 from, u32 last) const {
+        if (to + 4 != from || last - from > 8 * 4 || to - lo < 6 * 4 || (word(to) & 0xFC000003) != 0x48000001) return false;
+        const auto kept = [](u32 g) { return g == 1 || g == 2 || g >= 13; };  // (calls leave them as they were)
+        const auto loads = [](u32 op) { return op == 32 || op == 34 || op == 40 || op == 42; };
+        const I now{word(from)}, test{word(last - 4)};
+        const bool alike = test.op() == 31 && (test.x() == 0 || test.x() == 32);
+        if (!loads(now.op()) || !kept(now.a()) || !alike) return false;
+        for (u32 p = from + 4; p < last - 4; p += 4) {  // its value on its way to the comparison, maybe by the stack
+            const I i{word(p)};
+            const bool stack = (loads(i.op()) || i.op() == 36 || i.op() == 38 || i.op() == 44) && i.a() == 1;
+            if (!stack && !(i.op() == 31 && (i.x() == 954 || i.x() == 922 || i.x() == 444))) return false;
+        }
+        const u32 old = kept(test.b()) ? test.b() : test.a();
+        if (!kept(old)) return false;
+        for (u32 p = to - 4, n = 0; n < 6; n++, p -= 4) {  // `old` was read from there
+            const I i{word(p)};
+            if (loads(i.op()) && ((i.w ^ now.w) & 0xFC1FFFFF) == 0) return true;
+            if (i.op() == 18 || i.op() == 16 || i.op() == 19) return false;
+        }
+        return false;
+    }
+
+    // ---- memory
+    // Loads (into h, or V0's bits) or stores what's `kind` big at a guest address: [a + off], or [a + b]. Values are turned round by the caller.
+    void access(bool load, u32 kind, u32 h, Ea x) {
+        const size_t c0 = cold.size();
+        access_code(load, kind, h, x);
+        for (size_t k = c0; k < cold.size(); k++) cold[k].back = here();  // (hardware's path did it: not once more to memory)
+    }
+    void access_code(bool load, u32 kind, u32 h, Ea x) {
+        const bool safe = x.a == 1 || x.a == 13 || x.a == 2;  // the stack and the small data areas are never hardware
+        if (x.a != ~0u && !x.idx && known >> x.a & 1) x = {~0u, 0, (s32)(value[x.a] + x.off), false};
+        eas.push_back(x);
+        const u32 n = (u32)eas.size() - 1;
+        if (x.a == ~0u && !x.idx) {
+            if (!load && (x.off & PHYS) == 0x0C008000) {
+                if (fifo_more()) fifo_open();
+                return fifo_put(kind, h);
+            }
+            if ((u32)x.off >> HW_BIT & 1) return to_cold(B_, load ? C_READ : C_WRITE, kind, n, h);
+            mov32(T0, x.off & PHYS);
+            return e(ls_idx(load, kind, h, MEM, T0));
+        }
+        if (x.idx) {
+            const u32 a = rd(x.a, T0), b = rd(x.b, T2);
+            e(dp(ADD, T0, a, b));
+            if (k.faults) return may_fault(ls_idx(load, kind, h, MEM, T0), load ? C_READ : C_WRITE, kind, n, h);
+            to_cold(tb(TBNZ, T0, HW_BIT), load ? C_READ : C_WRITE, kind, n, h);
+            e(logic_imm(AND, T0, T0, PHYS));
+            return e(ls_idx(load, kind, h, MEM, T0));
+        }
+        if (!load && !safe && x.off == -0x8000) {  // the graphics FIFO, most likely: 0xCC010000 came from another block. Seen to be
+            if (fifo_more()) fifo_open();
+            e(movz(T2, 0xCC01, 1)), e(dp(EOR, T2, rd(x.a, T0), T2));
+            to_cold(CBNZ | T2, C_WRITE, kind, n, h);
+            return fifo_put(kind, h);
+        }
+        const auto reach = [&](u32 w) { if (k.faults && !safe) may_fault(w, load ? C_READ : C_WRITE, kind, n, h); else e(w); };
+        if (k.faults && !x.off && bases[0].g != x.a && bases[1].g != x.a) return reach(ls_idx(load, kind, h, MEM, rd(x.a, T0)));
+        const u32 slot = base_of(x.a);
+        if (!safe && !k.faults) {
+            const u32 a = rd(x.a, T0);
+            to_cold(tb(TBNZ, a, HW_BIT), load ? C_READ : C_WRITE, kind, n, h);
+        }
+        if (ls_off_ok(kind, x.off)) return reach(ls(load, kind, h, slot, x.off));
+        const u32 m = x.off < 0 ? -x.off : x.off;  // (16 bits)
+        const u32 op = X | (x.off < 0 ? SUB : ADD);
+        e(add_imm(op, T0, slot, m & 0xF000));
+        if (m & 0xFFF) e(add_imm(op, T0, T0, m & 0xFFF));
+        reach(ls(load, kind, h, T0, 0));
+    }
+    u32 base_of(u32 g) {  // x14 or x15, with the host address a guest register points at
+        for (u32 k = 0; k < 2; k++) if (bases[k].g == g) return 14 + k;
+        const u32 slot = fifo ? 15 - fifo : next_base, a = rd(g, T0);
+        next_base = slot ^ 1;
+        bases[slot].g = g;
+        if (k.faults) e(X | dp(ADD, 14 + slot, MEM, a));  // (a guest's register is never more than 32 bits in its host's one)
+        else e(logic_imm(AND, 14 + slot, a, PHYS)), e(X | dp(ADD, 14 + slot, MEM, 14 + slot));
+        return 14 + slot;
+    }
+
+    // The graphics FIFO is written to in rows (a vertex, a command): where the next byte goes is read once for each and put back at its end,
+    // and by the slow paths between, which may need it in Cpu. Whether this block writes there again, by the same address and offset, with
+    // nothing before it that isn't seen to be harmless:
+    bool fifo_more() const {
+        const auto stores = [](u32 op) { return op == 36 || op == 38 || op == 44 || op == 52 || op == 54; };
+        const I now{word(pc)};
+        if (!stores(now.op())) return false;
+        for (u32 p = pc + 4; p < block_end && p <= pc + 24 * 4; p += 4) {
+            const I i{word(p)};
+            const u32 op = i.op();
+            if (stores(op) && ((i.w ^ now.w) & 0x1FFFFF) == 0) return true;
+            if (is_branch(i) || effects(i).kind != PLAIN || op == 46 || op == 47 || (op >= 56 && op <= 61 && op != 59) || (op == 4 && (i.x() & 31) - 6 < 2)) return false;
+            if (op == 4 || op == 59 || op == 63) continue;
+            const bool store = (op >= 36 && op <= 39) || op == 44 || op == 45 || op >= 48;
+            if ((!store && i.d() == now.a()) || (i.a() == now.a() && ((op >= 20 && op < 32) || (op >= 32 && op & 1)))) return false;
+        }
+        return false;
+    }
+    void fifo_open() {
+        if (fifo) return;
+        bases[next_base].g = ~0u, fifo = 14 + next_base, next_base ^= 1;
+        e(ldrx(fifo, CTX, OFF(wgp)));
+    }
+    void fifo_close() { if (fifo) e(strx(fifo, CTX, OFF(wgp))), fifo = 0; }
+    void fifo_put(u32 kind, u32 h) {
+        const u32 r = fifo ? fifo : T0;
+        if (!fifo) e(ldrx(T0, CTX, OFF(wgp)));
+        e(ls_base(false, kind) | (1u << (kind & 3)) << 12 | 1 << 10 | r << 5 | h);  // str, [r], #size
+        if (!fifo) e(strx(T0, CTX, OFF(wgp)));
+        else if (!fifo_more()) fifo_close();
+    }
+
+    // ---- one instruction
+    void inst(u32 w);
+    void inst31(I i);
+    void inst_fp(I i);
+    void compare_fp(I i);
+    void inst_ps(I i);
+    void load_int(u32 g, Ea x, u32 size, bool sign, bool swap, bool upd);
+    void store_int(u32 g, Ea x, u32 size, bool swap, bool upd);
+    void load_fp(u32 f, Ea x, bool dbl, bool upd);
+    void store_fp(u32 f, Ea x, u32 how, bool upd);
+    void quantized(u32 f, Ea x, u32 gq, bool one, bool load, bool upd);
+    void update(const Ea &x) {
+        const u32 d = out(x.a, T0);
+        if (x.idx) { const u32 a = rd(x.a, T0), b = rd(x.b, T2); e(dp(ADD, d, a, b)); }
+        else add_const(d, rd(x.a, T0), x.off);
+        done(x.a, d);
+    }
+    void rare(u32 w) {
+        fifo_close();
+        const Effects x = effects(I{w});
+        u32 fr, fw;
+        fp_effects(I{w}, fr, fw);
+        canon(fr | fw);
+        settle_all((live_cr[idx(pc)] & ~x.cr_write) | x.cr_read);
+        mov32(T0, pc), mov32(T1, w), b_stub(BL, stubs.rare);
+        for (auto &b : bases) b.g = ~0u;  // (it may have written any register, and x14 and x15 weren't kept)
+        known = 0;
+    }
+    void ca_from_flags(u32 busy) {  // (busy: the result's register, a temporary at times)
+        if (!live_ca[idx(pc)]) return;
+        const u32 t = busy == T0 ? T1 : T0;
+        e(cset(t, HS)), e(ls(false, 2, t, CTX, OFF(ca)));
+    }
+    void ca_to_flags() { e(ls(true, 2, T2, CTX, OFF(ca))), e(add_imm(SUBS, ZR, T2, 1)); }
+    void branch(u32 w, u32 block);
+    bool goes_on(u32 to) const { return inside(to) && flags[idx(to)] & CONT; }  // the state here is the next block's
+    void edge(u32 w, u32 to, u32 raise_) {  // a branch to a block of this range, the registers made doubles only on that way
+        if (!raise_) return fixes.push_back({here(), to}), e(w);
+        u32 one = 0;
+        for (u32 f = 0; f < 32; f++) if (raise_ >> f & 1 && form[f] == S1) one |= 1u << f;
+        to_cold(w, C_EDGE, to, one, raise_ & ~one);
+        cold.back().v = loaded & in_moved[idx(to)];
+    }
+    void analyse(const std::vector<u32> &entries);
+    void block(u32 from, u32 to);
+    bool run(const std::vector<u32> &entries);
+};
+
+// Slow paths of the last access come back here, past the turning round
+#define BACK_HERE(c0) for (size_t k_ = c0; k_ < cold.size(); k_++) cold[k_].back = here()
+
+void Tr::load_int(u32 g, Ea x, u32 size, bool sign, bool swap, bool upd) {
+    if (upd && x.idx && x.b == g) return rare(word(pc));  // (the new address needs the register just loaded)
+    const u32 h = out(g, T1);
+    const size_t c0 = cold.size();
+    access(true, size, h, x);
+    if (size && !swap) e(rr(size == 2 ? REV : REV16, h, h));
+    for (size_t k_ = c0; swap && k_ < cold.size(); k_++) cold[k_].a |= SWAP;
+    BACK_HERE(c0);
+    if (sign) e(sxth(h, h));
+    done(g, h);  // (first: the update may use the temporaries)
+    if (upd && x.a != g) update(x);
+}
+
+void Tr::store_int(u32 g, Ea x, u32 size, bool swap, bool upd) {
+    u32 s = rd(g, T1);
+    if (size && !swap) {
+        e(rr(size == 2 ? REV : REV16, T1, s));
+        const size_t c0 = cold.size();
+        access(false, size, T1, x);
+        for (size_t k = c0; k < cold.size(); k++) cold[k].c = s == T1 ? TURNED : s;
+    } else {
+        const size_t c0 = cold.size();
+        access(false, size, s, x);
+        for (size_t k = c0; swap && k < cold.size(); k++) cold[k].a |= SWAP;
+    }
+    if (upd) update(x);
+}
+
+void Tr::load_fp(u32 f, Ea x, bool dbl, bool upd) {
+    if (dbl) canon1(f);  // (its other half stays)
+    const u32 h = fout(f, V2), v = dbl ? V0 : h;
+    const size_t c0 = cold.size();
+    access(true, dbl ? F | 3 : F | 2, v, x);
+    e(rr(dbl ? REV64_8B : REV32_8B, v, v));
+    BACK_HERE(c0);
+    if (dbl) {
+        if (h == V2) frd(f, V2);
+        e(ins_d(h, 0, V0, 0));
+        fdone(f, h);
+    } else fset(f, h, S1, true);
+    if (upd) update(x);
+}
+
+void Tr::store_fp(u32 f, Ea x, u32 how, bool upd) {  // how: 0 stfs, 1 stfd, 2 stfiwx
+    u32 s;
+    if (how) s = fdbl(f, V2, true);
+    else if (sg(f)) s = host_fpr(f);
+    else if (may_be_loaded(f, false)) narrow(V0, frd(f, V2)), s = V0;
+    else e(rr(FCVT_SD, V0, frd(f, V2))), s = V0;
+    e(rr(how == 1 ? REV64_8B : REV32_8B, V0, s));
+    access(false, how == 1 ? F | 3 : F | 2, V0, x);
+    if (upd) update(x);
+}
+
+void Tr::quantized(u32 f, Ea x, u32 gq, bool one, bool load, bool upd) {
+    if (upd && host_gpr(x.a) >= 0) writes(host_gpr(x.a));  // (now: hardware's path does it all at once, and comes back after)
+    const u32 h = load ? fout(f, V2) : fpair(f, V0, true);
+    if (x.a != ~0u && !x.idx && !(known >> x.a & 1)) base_of(x.a);  // (before the paths part: both must have it)
+    e(::a64::ls(true, 2, T1, CTX, OFF(gqr) + 4 * gq));
+    eas.push_back(x);
+    const size_t c0 = cold.size();
+    to_cold(tb(TBNZ, T1, load ? 18 : 2), C_PSQ, one | load << 1, (u32)eas.size() - 1, pc);
+    cold.back().v = h, cold.back().f = host_fpr(f) >= 0 && (load || form[f]) ? host_fpr(f) + 1 : 0;
+    if (!load) e(rr(REV32_8B, V0, h));
+    access(load, F | (one ? 2 : 3), V0, x);
+    if (load && !one) for (size_t k_ = c0; k_ < cold.size(); k_++) if (cold[k_].kind == C_READ) cold[k_].a |= SWAP;
+    if (load) e(rr(REV32_8B, h, V0));
+    BACK_HERE(c0);  // (the slow paths leave it in h, too)
+    for (size_t k_ = c0; load && k_ < cold.size(); k_++) (cold[k_].kind == C_PSQ ? cold[k_].v : cold[k_].c) = h;
+    if (load) {
+        if (one) e(0x1E2E1000 | V1), e(ins_s(h, 1, V1, 0));  // (the other half is 1.0)
+        fset(f, h, P2, true);
+    }
+    if (upd) update(x);
+    rare_back[pc] = here();  // (what does the whole instruction comes back after it)
+}
+
+void Tr::inst_fp(I i) {
+    const bool s = i.op() == 59;
+    const u32 x5 = i.x() & 31;
+    auto put = [&](u32 v) {  // the result, a double in v, to the instruction's register: its other half stays
+        const u32 h = fout(i.d(), V2);
+        if (h == V2) frd(i.d(), V2);
+        e(ins_d(h, 0, v, 0));
+        fdone(i.d(), h);
+    };
+    if (!s && x5 != 18 && x5 != 20 && x5 != 21 && x5 != 23 && x5 < 25) {
+        switch (i.x()) {
+            case 0: case 32: return compare_fp(i);
+            case 12: {
+                const bool f = sg(i.b()) && !(loaded >> i.b() & 1);
+                if (f && i.b() == i.d()) { form[i.d()] = S1; return; }
+                const u32 h = fout(i.d(), V2);
+                if (f) e(rr(FMOV, h, host_fpr(i.b())));
+                else if (sg(i.b())) e(rr(FCVT_DS, V0, host_fpr(i.b()))), e(rr(FCVT_SD, h, V0));
+                else e(rr(FCVT_SD, h, frd(i.b(), 30)));
+                return fset(i.d(), h, S1);
+            }
+            case 14: case 15: {
+                canon1(i.d());
+                const bool f = sg(i.b());
+                const u32 b = frd(i.b(), 30), dd = f ? 0 : D;
+                e(FCMP | dd | b << 16 | b << 5);
+                e(rr((i.x() == 14 ? FCVTNS : FCVTZS) | dd, T0, b));
+                e(movz(T1, 0x8000, 1)), e(csel(T0, T1, T0, VS));
+                e(X | 0x72800000 | 3 << 21 | 0xFFF8 << 5 | T0);  // movk x16, #0xFFF8, lsl #48
+                e(rr(FMOV_DX, V0, T0));
+                return put(V0);
+            }
+            case 72: case 40: case 264: case 136: {
+                if (i.x() == 72 && i.b() == i.d()) return;
+                const bool f = sg(i.b()) && sg(i.d());  // (the other half stays, whatever it is)
+                if (!f) canon1(i.d());
+                const u32 b = f ? (u32)host_fpr(i.b()) : fdbl(i.b(), 30, true), dd = f ? 0 : D;
+                u32 v = V0;
+                if (i.x() == 72) v = b;
+                else if (i.x() == 40) e(rr(FNEG | dd, V0, b));
+                else e(rr(FABS | dd, V0, b));
+                if (i.x() == 136) e(rr(FNEG | dd, V0, V0));
+                if (!f) return put(v);
+                const u32 h = fout(i.d(), V2);
+                if (form[i.d()] == S1) e(rr(DUP_2S, h, h)), form[i.d()] = P2;
+                loaded |= (loaded >> i.b() & 1) << i.d();
+                return e(ins_s(h, 0, v, 0));
+            }
+        }
+        return;
+    }
+    const bool ua = x5 != 24 && x5 != 26, ub = x5 != 25, uc = x5 == 23 || x5 == 25 || x5 >= 28;
+    const bool f = s && (!ua || sg(i.a())) && (!ub || sg(i.b())) && (!uc || sg(i.c()));  // floats all: one operation, rounded once, is what the consoles do
+    if (!s) canon1(i.d());
+    const u32 h = s ? fout(i.d(), V2) : 0, r = f ? h : V0, dd = f ? 0 : D;
+    auto src = [&](bool used, u32 g, u32 t) { return !used ? 0 : f ? (u32)host_fpr(g) : fdbl(g, t, x5 == 23); };
+    const u32 a = src(ua, i.a(), 29), b = src(ub, i.b(), 30), c = src(uc, i.c(), 31), fused = f ? D : 0;  // (their words have D in)
+    switch (x5) {
+        case 18: e(rrr(FDIV | dd, r, a, b)); break;
+        case 20: e(rrr(FSUB | dd, r, a, b)); break;
+        case 21: e(rrr(FADD | dd, r, a, b)); break;
+        case 23: e(rr(FCMPZ | D, 0, a)), e(fcsel(V0, c, b, GE)); break;
+        case 24: e(0x1E2E1000 | dd | V1), e(rrr(FDIV | dd, r, V1, b)); break;
+        case 25: e(rrr(FMUL | dd, r, a, c)); break;
+        case 26: e(rr(FSQRT | D, V0, b)), e(0x1E6E1000 | V1), e(rrr(FDIV | D, V0, V1, V0)); break;
+        case 28: e(fmadd(FNMSUB ^ fused, r, a, c, b)); break;
+        case 29: e(fmadd(FMADD ^ fused, r, a, c, b)); break;
+        case 30: e(fmadd(FNMSUB ^ fused, r, a, c, b)), e(rr(FNEG | dd, r, r)); break;
+        case 31: e(fmadd(FMADD ^ fused, r, a, c, b)), e(rr(FNEG | dd, r, r)); break;
+    }
+    if (!s) return put(V0);
+    if (!f) e(rr(FCVT_SD, h, V0));
+    fset(i.d(), h, S1);
+}
+
+void Tr::compare_fp(I i) {  // of the first halves
+    const u32 a = i.a(), b = i.b();
+    if (!sg(a) || !sg(b)) canon1(a), canon1(b);
+    Lazy l{Lazy::FLOAT, frd(a, 29), frd(b, 30), false};
+    l.sgl = sg(a);
+    set_lazy(i.d() >> 2, l);
+}
+
+void Tr::inst_ps(I i) {
+    const u32 x5 = i.x() & 31;
+    if (x5 == 6 || x5 == 7) {
+        const Ea x = i.a() ? Ea{i.a(), i.b(), 0, true} : Ea{i.b(), 0, 0, false};
+        return quantized(i.d(), x, i.w >> 7 & 7, i.w >> 10 & 1, x5 == 6, i.w >> 6 & 1);
+    }
+    if (i.x() == 1014) {  // dcbz_l
+        inst31(I{31u << 26 | (i.w & 0x03FFFFFF)});
+        return;
+    }
+    if (x5 == 0) {
+        if (!(i.x() & 64)) return compare_fp(i);
+        const u32 a = fdbl2(i.a(), 29), b = fdbl2(i.b(), 30);
+        e(ins_d(29, 0, a, 1)), e(ins_d(30, 0, b, 1));
+        return set_lazy(i.d() >> 2, {Lazy::FLOAT, 29, 30, false});
+    }
+    const u32 d = i.d();
+    if (x5 == 8 || x5 == 16 || x5 == 23) {  // what moves values as they are: doubles stay doubles
+        const bool f = sg(i.b()) && (x5 == 8 || sg(i.a())) && (x5 != 23 || sg(i.c()));
+        const u32 h = fout(d, V2);
+        auto src = [&](u32 g, u32 t) { return f ? fpair(g, t) : fdbl2(g, t, true); };
+        const bool as_loaded = f && (loaded >> i.b() | (x5 == 8 ? 0 : loaded >> (x5 == 23 ? i.c() : i.a()))) & 1;
+        const u32 b = src(i.b(), 30);
+        if (x5 == 8) switch (i.x()) {
+            case 72: if (h != b) e(vmov(h, b)); break;
+            case 40: e(rr(f ? SFNEG : VFNEG, h, b)); break;
+            case 264: e(rr(f ? SFABS : VFABS, h, b)); break;
+            case 136: e(rr(f ? SFABS : VFABS, h, b)), e(rr(f ? SFNEG : VFNEG, h, h)); break;
+        } else {
+            const u32 a = src(i.a(), 29), m = i.x() >> 5 & 3;  // (528 00, 560 01, 592 10, 624 11)
+            if (x5 == 23) {
+                const u32 c = src(i.c(), 31);
+                e(rr(f ? SFCMGE0 : VFCMGE0, V0, a)), e(rrr(f ? SBSL : VBSL, V0, c, b)), e(vmov(h, V0));
+            } else if (!f) e(ins_d(V0, 0, a, m >> 1)), e(ins_d(V0, 1, b, m & 1)), e(vmov(h, V0));
+            else if (m == 1) e(vmov(V0, a)), e(ins_s(V0, 1, b, 1)), e(vmov(h, V0));
+            else e(rrr(m == 0 ? ZIP1_2S : m == 3 ? ZIP2_2S : EXT_4, h, a, b));
+        }
+        return fset(d, h, f ? P2 : D2, as_loaded);
+    }
+    if (x5 == 26) {
+        const u32 h = fout(d, V2), b = fdbl2(i.b(), 30);
+        e(rr(VFSQRT, V0, b)), e(VONE | V1), e(rrr(VFDIV, V0, V1, V0)), e(rr(FCVTN, h, V0));
+        return fset(d, h, P2);
+    }
+    const u32 h = fout(d, V2);
+    const u32 a = x5 == 24 ? 0 : fpair(i.a(), 29), b = x5 == 12 || x5 == 13 || x5 == 25 ? 0 : fpair(i.b(), 30);
+    const u32 c = x5 == 18 || x5 == 20 || x5 == 21 || x5 == 24 ? 0 : fpair(i.c(), 31, x5 == 10 || x5 == 11);
+    const bool as_loaded = (x5 == 10 || x5 == 11) && (!sg(i.c()) || loaded >> i.c() & 1);  // (one half is its)
+    auto mla = [&](u32 op, bool neg) {  // a c + b, or - b
+        const u32 r = h == a || h == c ? V0 : h;
+        if (neg) e(rr(SFNEG, r, b));
+        else if (r != b) e(vmov(r, b));
+        e(rrr(op, r, a, c));
+        if (r != h) e(vmov(h, r));
+    };
+    switch (x5) {
+        case 10: e(ins_s(V1, 0, b, 1)), e(rrr(FADD, V0, a, V1)), e(ins_s(V0, 1, c, 1)), e(vmov(h, V0)); break;
+        case 11: e(ins_s(V1, 0, b, 1)), e(rrr(FADD, V1, a, V1)), e(vmov(V0, c)), e(ins_s(V0, 1, V1, 0)), e(vmov(h, V0)); break;
+        case 12: e(rrr(SFMUL_E, h, a, c)); break;
+        case 13: e(rrr(SFMUL_E | SELEM1, h, a, c)); break;
+        case 14: mla(SFMLA_E, false); break;
+        case 15: mla(SFMLA_E | SELEM1, false); break;
+        case 18: e(rrr(SFDIV, h, a, b)); break;
+        case 20: e(rrr(SFSUB, h, a, b)); break;
+        case 21: e(rrr(SFADD, h, a, b)); break;
+        case 24: e(SONE | V1), e(rrr(SFDIV, h, V1, b)); break;
+        case 25: e(rrr(SFMUL, h, a, c)); break;
+        case 28: case 30: mla(SFMLA, true); break;
+        case 29: case 31: mla(SFMLA, false); break;
+    }
+    if (x5 >= 30) e(rr(SFNEG, h, h));
+    fset(d, h, P2, as_loaded);
+}
+
+void Tr::inst31(I i) {
+    const u32 x = i.x();
+    const Ea ea = i.a() ? Ea{i.a(), i.b(), 0, true} : Ea{i.b(), 0, 0, false};
+    auto d3 = [&](u32 op) {  // D = A op B
+        const u32 d = out(i.d(), T0), a = rd(i.a(), T0), b = rd(i.b(), T1);
+        e(dp(op, d, a, b));
+        return d;
+    };
+    auto end = [&](u32 g, u32 h) {
+        done(g, h);
+        if (i.rc()) record(h);
+    };
+    auto logic = [&](u32 op, bool inv) {  // A = S op B
+        const u32 d = out(i.a(), T0), s = rd(i.d(), T0), b = i.d() == i.b() ? s : rd(i.b(), T1);
+        e(dp(op, d, s, b));
+        if (inv) e(dp(ORN, d, ZR, d));
+        end(i.a(), d);
+    };
+    auto un = [&](u32 op) {
+        const u32 d = out(i.a(), T0);
+        e(rr(op, d, rd(i.d(), T0)));
+        end(i.a(), d);
+    };
+    switch (x) {
+        case 266: return end(i.d(), d3(ADD));
+        case 10: { const u32 d = d3(ADDS); ca_from_flags(d); return end(i.d(), d); }
+        case 40: case 8: {  // B - A
+            const u32 d = out(i.d(), T0), a = rd(i.a(), T0), b = rd(i.b(), T1);
+            e(dp(x == 8 ? SUBS : SUB, d, b, a));
+            if (x == 8) ca_from_flags(d);
+            return end(i.d(), d);
+        }
+        case 138: case 136: {
+            const u32 d = out(i.d(), T0), a = rd(i.a(), T0), b = rd(i.b(), T1);
+            ca_to_flags();
+            e(x == 138 ? rrr(ADCS, d, a, b) : rrr(SBCS, d, b, a));
+            ca_from_flags(d);
+            return end(i.d(), d);
+        }
+        case 202: case 234: case 200: case 232: {
+            const u32 d = out(i.d(), T0), a = rd(i.a(), T0);
+            if (x == 232) e(movn(T1, 0));
+            ca_to_flags();
+            e(x == 202 ? rrr(ADCS, d, a, ZR) : x == 234 ? rrr(SBCS, d, a, ZR) : x == 200 ? rrr(SBCS, d, ZR, a) : rrr(SBCS, d, T1, a));
+            ca_from_flags(d);
+            return end(i.d(), d);
+        }
+        case 104: { const u32 d = out(i.d(), T0); e(dp(SUB, d, ZR, rd(i.a(), T0))); return end(i.d(), d); }
+        case 235: { const u32 d = out(i.d(), T0), a = rd(i.a(), T0), b = rd(i.b(), T1); e(madd(d, a, b, ZR)); return end(i.d(), d); }
+        case 75: case 11: {
+            const u32 d = out(i.d(), T0), a = rd(i.a(), T0), b = rd(i.b(), T1);
+            e(mull(x == 75, T0, a, b)), e(lsrx(d, T0, 32));
+            return end(i.d(), d);
+        }
+        case 491: case 459: {
+            const u32 d = out(i.d(), T0), a = rd(i.a(), T0), b = rd(i.b(), T1);
+            e(rrr(x == 491 ? 0x1AC00C00 : 0x1AC00800, d, a, b));
+            return end(i.d(), d);
+        }
+        case 0: case 32: {
+            const u32 a = rd(i.a(), T0), b = rd(i.b(), T1);
+            return set_lazy(i.d() >> 2, {x ? Lazy::UNSIGNED : Lazy::SIGNED, a, b, false});
+        }
+        case 28: return logic(AND, false);
+        case 60: return logic(BIC, false);
+        case 444:
+            if (i.d() == i.b()) { const u32 d = out(i.a(), T0); e(mov(d, rd(i.d(), T0))); return end(i.a(), d); }
+            return logic(ORR, false);
+        case 412: return logic(ORN, false);
+        case 316: return logic(EOR, false);
+        case 284: return logic(EOR, true);
+        case 476: return logic(AND, true);
+        case 124: return logic(ORR, true);
+        case 954: return un(sxtb(0, 0));
+        case 922: return un(sxth(0, 0));
+        case 26: return un(CLZ);
+        case 24: case 536: {
+            const u32 d = out(i.a(), T0), s = rd(i.d(), T0), b = rd(i.b(), T1);
+            e(X | rrr(x == 24 ? LSLV : LSRV, T0, s, b)), e(mov(d, T0));
+            return end(i.a(), d);
+        }
+        case 792: {
+            if (live_ca[idx(pc)]) return rare(i.w);
+            const u32 d = out(i.a(), T0), s = rd(i.d(), T0), b = rd(i.b(), T1);
+            e(sxtw(T0, s)), e(X | rrr(ASRV, T0, T0, b)), e(mov(d, T0));
+            return end(i.a(), d);
+        }
+        case 824: {
+            const u32 d = out(i.a(), T0), s = rd(i.d(), T0), n = i.b();
+            if (live_ca[idx(pc)]) {
+                if (!n) e(ls(false, 2, ZR, CTX, OFF(ca)));
+                else {
+                    e(dp(AND, T1, s, s, ASR, 31)), e(logic_imm(ANDS, ZR, T1, (1u << n) - 1)), e(cset(T1, NE));
+                    e(ls(false, 2, T1, CTX, OFF(ca)));
+                }
+            }
+            e(n ? shift_imm(ASR, d, s, n) : mov(d, s));
+            return end(i.a(), d);
+        }
+        case 23: return load_int(i.d(), ea, 2, false, false, false);
+        case 55: return load_int(i.d(), ea, 2, false, false, true);
+        case 87: return load_int(i.d(), ea, 0, false, false, false);
+        case 119: return load_int(i.d(), ea, 0, false, false, true);
+        case 279: return load_int(i.d(), ea, 1, false, false, false);
+        case 311: return load_int(i.d(), ea, 1, false, false, true);
+        case 343: return load_int(i.d(), ea, 1, true, false, false);
+        case 375: return load_int(i.d(), ea, 1, true, false, true);
+        case 534: return load_int(i.d(), ea, 2, false, true, false);
+        case 790: return load_int(i.d(), ea, 1, false, true, false);
+        case 151: return store_int(i.d(), ea, 2, false, false);
+        case 183: return store_int(i.d(), ea, 2, false, true);
+        case 215: return store_int(i.d(), ea, 0, false, false);
+        case 247: return store_int(i.d(), ea, 0, false, true);
+        case 407: return store_int(i.d(), ea, 1, false, false);
+        case 439: return store_int(i.d(), ea, 1, false, true);
+        case 662: return store_int(i.d(), ea, 2, true, false);
+        case 918: return store_int(i.d(), ea, 1, true, false);
+        case 535: case 567: return load_fp(i.d(), ea, false, x == 567);
+        case 599: case 631: return load_fp(i.d(), ea, true, x == 631);
+        case 663: case 695: return store_fp(i.d(), ea, 0, x == 695);
+        case 727: case 759: return store_fp(i.d(), ea, 1, x == 759);
+        case 983: return store_fp(i.d(), ea, 2, false);
+        case 1014: {
+            const u32 b = rd(i.b(), T2);
+            if (i.a()) e(dp(ADD, T0, rd(i.a(), T0), b)), e(logic_imm(AND, T0, T0, PHYS & ~31u));
+            else e(logic_imm(AND, T0, b, PHYS & ~31u));
+            e(X | dp(ADD, T0, MEM, T0));
+            e(pair8(false, false, ZR, ZR, T0, 0)), e(pair8(false, false, ZR, ZR, T0, 16));
+            return;
+        }
+        case 19: {  // the whole CR, from its eight bytes
+            settle_all(0xFF);
+            const u32 d = out(i.d(), T0);
+            static_assert(!(OFF(cr) & 7));
+            e(ldrx(T0, CTX, OFF(cr))), e(0xDAC00C00 | T0 << 5 | T0);  // rev x16, x16
+            e(X | dp(ORR, T0, T0, T0, LSR, 4)), e(0x92009C00 | T0 << 5 | T0);  // and, #0x00FF00FF00FF00FF
+            e(X | dp(ORR, T0, T0, T0, LSR, 8)), e(0x92003C00 | T0 << 5 | T0);  // and, #0x0000FFFF0000FFFF
+            e(X | dp(ORR, T0, T0, T0, LSR, 16)), e(mov(d, T0));
+            return done(i.d(), d);
+        }
+        case 144: {
+            const u32 s = rd(i.d(), T0);
+            for (u32 f = 0; f < 8; f++) if (i.w >> (19 - f) & 1) {
+                lazy[f].kind = Lazy::NONE;
+                if (live_cr[idx(pc)] >> f & 1) e(ubfx(T1, s, 28 - 4 * f, 4)), e(ls(false, 0, T1, CTX, OFF(cr) + f));
+            }
+            return;
+        }
+        case 83: { const u32 d = out(i.d(), T0); e(ls(true, 2, d, CTX, OFF(msr))); return done(i.d(), d); }
+        case 371: {  // the time base, from the cycles so far: programs look at it at each interrupt, and in loops that wait
+            const u32 d = out(i.d(), T0);
+            e(ls(true, 2, T1, CTX, OFF(slice))), e(dp(SUB, T1, T1, CYC)), e(ldrx(T0, CTX, OFF(now)));
+            e(0x8B20C000 | T1 << 16 | T0 << 5 | T0);  // add x16, x16, w17, sxtw
+            e(movz(T1, TB_CYCLES)), e(0x9AC00800 | T1 << 16 | T0 << 5 | T0);  // udiv
+            e(ldrx(T1, CTX, OFF(tb_offset))), e(X | dp(ADD, T0, T0, T1));
+            if ((i.a() | i.b() << 5) == SPR_TBU) e(0xD360FC00 | T0 << 5 | d);  // lsr, #32
+            else e(mov(d, T0));
+            return done(i.d(), d);
+        }
+        case 146: {  // (a block ends here)
+            const u32 s = rd(i.d(), T0);
+            settle_all(live_cr[idx(pc)]), canon(live_fp[idx(pc)]);
+            e(ls(false, 2, s == T0 ? rd(i.d(), T0) : s, CTX, OFF(msr)));
+            e(ls(true, 2, T1, CTX, OFF(irq))), e(dp(ANDS, ZR, T1, s));
+            return to_cold(BCOND | NE, C_LEAVE, pc + 4);
+        }
+        case 339: case 467: {
+            const u32 n = i.a() | i.b() << 5;
+            const u32 off = spr_off(n);
+            if (x == 339) {
+                const u32 d = out(i.d(), T0);
+                e(n == SPR_CTR ? mov(d, CTR) : ls(true, 2, d, CTX, off));
+                return done(i.d(), d);
+            }
+            const u32 s = rd(i.d(), T0);
+            return e(n == SPR_CTR ? mov(CTR, s) : ls(false, 2, s, CTX, off));
+        }
+        default: return;  // cache and order instructions: nothing to do
+    }
+}
+
+void Tr::inst(u32 w) {
+    const I i{w};
+    const Ea dea{i.a() ? i.a() : ~0u, 0, i.simm(), false};
+    auto imm_op = [&](u32 op, u32 v) {  // A = S op v
+        const u32 d = out(i.a(), T0), s = rd(i.d(), T0);
+        if (!v) { if (d != s) e(mov(d, s)); }
+        else if (bitmask(v) != ~0u) e(logic_imm(op, d, s, v));
+        else mov32(T1, v), e(dp(op, d, s, T1));
+        const bool k = known >> i.d() & 1;
+        const u32 was = value[i.d()];
+        done(i.a(), d);
+        if (k && op == ORR) known |= 1u << i.a(), value[i.a()] = was | v;
+        return d;
+    };
+    switch (i.op()) {
+        case 3: return;
+        case 4: return inst_ps(i);
+        case 7: {
+            const u32 d = out(i.d(), T0), a = rd(i.a(), T0);
+            mov32(T1, i.simm()), e(madd(d, a, T1, ZR));
+            return done(i.d(), d);
+        }
+        case 8: {
+            const u32 d = out(i.d(), T0), a = rd(i.a(), T0);
+            if (i.simm()) mov32(T1, i.simm());
+            e(dp(SUBS, d, i.simm() ? T1 : ZR, a));
+            ca_from_flags(d);
+            return done(i.d(), d);
+        }
+        case 10: return set_lazy(i.d() >> 2, {Lazy::UNSIGNED, rd(i.a(), T0), i.uimm(), true});
+        case 11: return set_lazy(i.d() >> 2, {Lazy::SIGNED, rd(i.a(), T0), (u32)i.simm(), true});
+        case 12: case 13: {
+            const u32 d = out(i.d(), T0), a = rd(i.a(), T0);
+            if (live_ca[idx(pc)]) mov32(T1, i.simm()), e(dp(ADDS, d, a, T1)), ca_from_flags(d);
+            else add_const(d, a, i.simm());
+            done(i.d(), d);
+            if (i.op() == 13) record(d);
+            return;
+        }
+        case 14: case 15: {
+            const s32 v = i.op() == 14 ? i.simm() : (s32)(i.uimm() << 16);
+            const bool k = !i.a() || known >> i.a() & 1;
+            const u32 sum = (i.a() ? value[i.a()] : 0) + v;
+            const u32 d = out(i.d(), T0);
+            if (!i.a() || (k && host_gpr(i.a()) < 0)) mov32(d, sum);
+            else add_const(d, rd(i.a(), T0), v);
+            done(i.d(), d);
+            if (k) known |= 1u << i.d(), value[i.d()] = sum;
+            return;
+        }
+        case 20: {  // rlwimi
+            const u32 mb = i.c(), me = i.w >> 1 & 31, sh = i.b(), m = mask_of(mb, me);
+            const u32 d = out(i.a(), T0);
+            const u32 a = rd(i.a(), T0), s = rd(i.d(), T1);
+            if (mb <= me) {
+                const u32 l = 31 - me, n = me - mb + 1, r = (l - sh) & 31;  // the field, n bits from bit l, is at bit r of s
+                if (n == 32) e(sh ? extr(d, s, s, 32 - sh) : mov(d, s));
+                else {
+                    u32 from = s;
+                    if (l == 0 && r + n <= 32) e(bfxil(d == a ? d : a, s, r, n));
+                    else {
+                        if (r) e(extr(T1, s, s, r)), from = T1;
+                        e(bfi(a, from, l, n));
+                    }
+                    if (a != d) e(mov(d, a));
+                }
+            } else if (m == ~0u) e(sh ? extr(d, s, s, 32 - sh) : mov(d, s));
+            else {
+                if (sh) e(extr(T1, s, s, 32 - sh));
+                else if (s != T1) e(mov(T1, s));
+                e(logic_imm(AND, T1, T1, m)), e(logic_imm(AND, d, a, ~m)), e(dp(ORR, d, d, T1));
+            }
+            done(i.a(), d);
+            if (i.rc()) record(d);
+            return;
+        }
+        case 21: {  // rlwinm
+            const u32 mb = i.c(), me = i.w >> 1 & 31, sh = i.b(), m = mask_of(mb, me);
+            const u32 d = out(i.a(), T0), s = rd(i.d(), T0);
+            const u32 l = (32 - sh) & 31;
+            if (m == ~0u) e(sh ? extr(d, s, s, 32 - sh) : mov(d, s));
+            else if (!sh) e(logic_imm(AND, d, s, m));
+            else if (mb <= me && me == 31 && l + (32 - mb) <= 32) e(ubfx(d, s, l, 32 - mb));
+            else if (mb <= me && me == 31 - sh) e(bfm(0x53000000, d, s, l, me - mb));
+            else e(extr(T0, s, s, 32 - sh)), e(logic_imm(AND, d, T0, m));
+            done(i.a(), d);
+            if (i.rc()) record(d);
+            return;
+        }
+        case 23: {  // rlwnm
+            const u32 m = mask_of(i.c(), i.w >> 1 & 31);
+            const u32 d = out(i.a(), T0), s = rd(i.d(), T0), b = rd(i.b(), T1);
+            e(dp(SUB, T1, ZR, b)), e(rrr(RORV, d, s, T1));
+            if (m != ~0u) e(logic_imm(AND, d, d, m));
+            done(i.a(), d);
+            if (i.rc()) record(d);
+            return;
+        }
+        case 24: imm_op(ORR, i.uimm()); return;
+        case 25: imm_op(ORR, i.uimm() << 16); return;
+        case 26: imm_op(EOR, i.uimm()); return;
+        case 27: imm_op(EOR, i.uimm() << 16); return;
+        case 28: case 29: {
+            const u32 v = i.op() == 28 ? i.uimm() : i.uimm() << 16;
+            const u32 d = out(i.a(), T0);
+            if (!v) e(movz(d, 0));
+            else {
+                const u32 s = rd(i.d(), T0);
+                if (bitmask(v) != ~0u) e(logic_imm(AND, d, s, v));
+                else mov32(T1, v), e(dp(AND, d, s, T1));
+            }
+            done(i.a(), d);
+            return record(d);
+        }
+        case 19: {
+            if (i.x() == 150) return;
+            const u32 f = i.d() >> 2;
+            const Effects x = effects(i);
+            for (u32 k = 0; k < 8; k++) if ((x.cr_read & ~(live_cr[idx(pc)] & 0)) >> k & 1) settle(k);
+            if (i.x() == 0) {
+                lazy[f].kind = Lazy::NONE;
+                e(ls(true, 0, T0, CTX, OFF(cr) + (i.a() >> 2)));
+                return e(ls(false, 0, T0, CTX, OFF(cr) + f));
+            }
+            const u32 bit = 3 - (i.d() & 3);
+            if (i.a() == i.b() && (i.x() == 193 || i.x() == 289)) {
+                e(ls(true, 0, T0, CTX, OFF(cr) + f));
+                e(logic_imm(i.x() == 193 ? AND : ORR, T0, T0, i.x() == 193 ? ~(1u << bit) : 1u << bit));
+                return e(ls(false, 0, T0, CTX, OFF(cr) + f));
+            }
+            e(ls(true, 0, T0, CTX, OFF(cr) + (i.a() >> 2))), e(ls(true, 0, T1, CTX, OFF(cr) + (i.b() >> 2)));
+            const u32 sa = 3 - (i.a() & 3), sb = 3 - (i.b() & 3);
+            if (sa) e(shift_imm(LSR, T0, T0, sa));
+            if (sb) e(shift_imm(LSR, T1, T1, sb));
+            switch (i.x()) {
+                case 257: e(dp(AND, T0, T0, T1)); break;
+                case 129: e(dp(BIC, T0, T0, T1)); break;
+                case 289: e(dp(EOR, T0, T0, T1)), e(dp(ORN, T0, ZR, T0)); break;
+                case 225: e(dp(AND, T0, T0, T1)), e(dp(ORN, T0, ZR, T0)); break;
+                case 33: e(dp(ORR, T0, T0, T1)), e(dp(ORN, T0, ZR, T0)); break;
+                case 449: e(dp(ORR, T0, T0, T1)); break;
+                case 417: e(dp(ORN, T0, T0, T1)); break;
+                case 193: e(dp(EOR, T0, T0, T1)); break;
+            }
+            e(ls(true, 0, T1, CTX, OFF(cr) + f)), e(bfi(T1, T0, bit, 1));
+            return e(ls(false, 0, T1, CTX, OFF(cr) + f));
+        }
+        case 31: return inst31(i);
+        case 32: case 33: return load_int(i.d(), dea, 2, false, false, i.op() & 1);
+        case 34: case 35: return load_int(i.d(), dea, 0, false, false, i.op() & 1);
+        case 40: case 41: return load_int(i.d(), dea, 1, false, false, i.op() & 1);
+        case 42: case 43: return load_int(i.d(), dea, 1, true, false, i.op() & 1);
+        case 36: case 37: return store_int(i.d(), dea, 2, false, i.op() & 1);
+        case 38: case 39: return store_int(i.d(), dea, 0, false, i.op() & 1);
+        case 44: case 45: return store_int(i.d(), dea, 1, false, i.op() & 1);
+        case 46: case 47: {  // lmw, stmw
+            if (dea.a == ~0u || !ls_off_ok(2, dea.off) || !ls_off_ok(2, dea.off + 4 * 31)) return rare(w);
+            const bool load = i.op() == 46;
+            if (load) for (u32 g = i.d(); g < 32; g++) if (host_gpr(g) >= 0) writes(host_gpr(g));
+            const u32 b = base_of(dea.a);
+            if (dea.a != 1 && !k.faults) to_cold(tb(TBNZ, rd(dea.a, T0), HW_BIT), C_RARE, pc, w);
+            const auto reach = [&](u32 g, u32 op) { if (g == i.d() && dea.a != 1 && k.faults) may_fault(op, C_RARE, pc, w); else e(op); };  // (the first)
+            for (u32 g = i.d(); g < 32; g++) {
+                const s32 off = dea.off + 4 * (g - i.d());
+                if (load) {
+                    const u32 h = wr(g, T1);
+                    reach(g, ls(true, 2, h, b, off)), e(rr(REV, h, h));
+                    if (host_gpr(g) < 0) e(ls(false, 2, h, CTX, OFF(gpr) + 4 * g));
+                } else e(rr(REV, T1, rd(g, T1))), reach(g, ls(false, 2, T1, b, off));
+            }
+            if (!cold.empty() && cold.back().kind == C_RARE) cold.back().back = here();
+            if (load) for (u32 g = i.d(); g < 32; g++) {
+                for (auto &s : bases) if (s.g == g) s.g = ~0u;
+                known &= ~(1u << g);
+            }
+            return;
+        }
+        case 48: case 49: return load_fp(i.d(), dea, false, i.op() & 1);
+        case 50: case 51: return load_fp(i.d(), dea, true, i.op() & 1);
+        case 52: case 53: return store_fp(i.d(), dea, 0, i.op() & 1);
+        case 54: case 55: return store_fp(i.d(), dea, 1, i.op() & 1);
+        case 56: case 57: case 60: case 61: {
+            const Ea x{i.a() ? i.a() : ~0u, 0, (s32)(w << 20) >> 20, false};
+            return quantized(i.d(), x, w >> 12 & 7, w >> 15 & 1, i.op() < 60, i.op() & 1);
+        }
+        case 59: case 63: return inst_fp(i);
+    }
+}
+
+void Tr::branch(u32 w, u32 from) {
+    const I i{w};
+    const bool reg = i.op() == 19, link = links(i), all = always(i);
+    const u32 to = reg ? 0 : target_of(i, pc), f = i.a() >> 2;
+    const bool use_ctr = !all && !(i.d() & 4) && !(reg && i.x() == 528), use_cr = !all && !(i.d() & 16);
+    if (link || !goes_on(pc + 4)) canon(live_fp[idx(pc)]);  // (what's needed on either way, once)
+    const u32 there = raised(reg || !inside(to) ? live_fp[idx(pc)] : in_fp[idx(to)]);  // made doubles only on the way taken
+    const Lazy keep = lazy[f];
+    settle_all(live_cr[idx(pc)]);
+    if (use_cr) lazy[f] = keep;
+    if (reg && i.x() == 16 && link) e(ls(true, 2, T2, CTX, OFF(lr))), e(mov(15, T2));  // (bclrl: the old LR; x15 is free at a block's end)
+    u32 back = 0;
+    if (link) {
+        mov32(T0, pc + 4), e(ls(false, 2, T0, CTX, OFF(lr)));
+        back = here(), e(ADR | T1), e(stp_post(T0, T1, RING)), e(clear_bit12(RING));
+    }
+    if (use_ctr) e(add_imm(SUB, CTR, CTR, 1));
+    const bool idle = !reg && !link && !use_ctr && ((to == from && idle_loop(from, pc)) || (use_cr && busy_wait(to, from, pc)) || still_loop(to, pc));
+    std::vector<u32> skips;
+    const bool direct = !reg && !link && !idle && inside(to);  // one conditional branch is enough
+    if (use_ctr) {
+        const u32 op = i.d() & 2 ? CBZ : CBNZ;  // (taken when)
+        if (!use_cr && direct) return edge(op | CTR, to, there);
+        skips.push_back(here()), e((op == CBZ ? CBNZ : CBZ) | CTR);
+    }
+    if (use_cr) {
+        u32 c = test_bit(i.a());
+        if (!(i.d() & 8)) c ^= 1;
+        if (idle) to_cold(BCOND | c, C_IDLE, to);
+        else if (direct) edge(BCOND | c, to, there);
+        else skips.push_back(here()), e(BCOND | (c ^ 1));
+        if (idle || direct) {
+            for (u32 s : skips) patch(s, here());
+            return;
+        }
+    }
+    for (u32 g = 0; g < 32; g++) if (there >> g & 1) raise(host_fpr(g), form[g], kept(g, moved[idx(pc)]));
+    if (idle) e(movn(CYC, 0)), mov32(T0, to), b_stub(B_, stubs.leave);
+    else if (!reg) jump(to, link);
+    else if (!link && i.x() == 16) {
+        e(ls(true, 2, T0, CTX, OFF(lr))), e(ldp_pre(T1, T2, RING)), e(dp(SUBS, ZR, T0, T1));
+        to_cold(BCOND | NE, C_LOST), e(RET);
+    }
+    else {
+        if (i.x() == 528) e(mov(T0, CTR));
+        else e(mov(T0, 15));
+        jump_reg(link ? BLR : BR);
+    }
+    if (link && !full) start[back] |= (here() - back) << 5;
+    for (u32 s : skips) patch(s, here());
+}
+
+void Tr::block(u32 from, u32 to) {
+    const bool cont = flags[idx(from)] & CONT;
+    if (!cont) {
+        known = 0, fp_seen = false;
+        for (auto &b : bases) b.g = ~0u;
+        for (auto &l : lazy) l.kind = Lazy::NONE;
+        for (auto &f : form) f = D2;
+    }
+    host[idx(from)] = here();
+    if (flags[idx(from)] & CHECK) to_cold(tb(TBNZ, CYC, 31), C_LEAVE, from);
+    check_and_count((to - from) / 4);
+    for (u32 p = from; p < to; p += 4) {
+        const Effects x = effects(I{word(p)});
+        if (x.kind == END_RARE || x.kind == BAD) break;
+        if (!needs_fp(word(p)) || fp_seen) continue;
+        fp_seen = true;
+        // (at the block's start, which is a place to come back to; a system's handler only turns them on)
+        e(ls(true, 2, T0, CTX, OFF(msr))), to_cold(tb(TBZ, T0, 13), C_FP, from);
+        break;
+    }
+    bool falls = true;
+    block_end = to;
+    for (pc = from; pc < to; pc += 4) {
+        const u32 w = word(pc);
+        const I i{w};
+        if (is_branch(i)) {
+            branch(w, from);
+            falls = !always(i) || links(i);
+            break;
+        }
+        const Effects x = effects(i);
+        k.guest_words++;
+        if (x.kind == PLAIN) inst(w);
+        else if (x.kind == RARE) rare(w), k.rare_words++;
+        else {
+            settle_all(0xFF), canon(~0u);
+            mov32(T0, pc), mov32(T1, w), b_stub(B_, stubs.rare_leave);
+            k.rare_words++;
+            falls = false;
+            break;
+        }
+    }
+    if (pc < to) {
+        for (auto &l : lazy) l.kind = Lazy::NONE;  // (settled before the branch)
+        pc += 4;
+    } else if (!goes_on(to)) pc = to - 4, settle_all(live_cr[idx(pc)]), canon(live_fp[idx(pc)]), pc = to;
+    if (falls && !inside(to)) jump(to, false), falls = false;
+    const u32 since = here() - last_flush;
+    if (falls ? since > 2500 : since > 1200) {
+        // (the word after a call is where its return is predicted to: a branch over the slow paths there would only cost a little)
+        flush_cold(falls);
+    }
+}
+
+void Tr::analyse(const std::vector<u32> &entries) {
+    auto lead = [&](u32 p, u8 f) { if (inside(p)) flags[idx(p)] |= LEAD | HARD | f; };
+    std::vector<u32> unknown{lo};  // places something else may jump to
+    for (u32 p : entries) if (!(p & 3)) lead(p, CHECK), unknown.push_back(p);
+    u32 kn = 0, val[32] = {};
+    u32 run = 0;
+    for (u32 p = lo; p < hi; p += 4) {
+        const u32 n = idx(p);
+        if (flags[n] & SKIP) { lead(p + 4, 0), run = 0; continue; }
+        if (flags[n] & LEAD || !n) run = 0;
+        if (!n) flags[n] |= HARD;
+        if (!n || ++run > 96) flags[n] |= LEAD, run = 1;
+        const I i{word(p)};
+        const Effects x = effects(i);
+        if (is_branch(i)) {
+            if (i.op() != 19) {
+                const u32 t = target_of(i, p);
+                lead(t, t <= p || links(i) ? CHECK : 0);
+            }
+            if (always(i) || links(i)) lead(p + 4, 0);
+            else if (inside(p + 4)) flags[idx(p + 4)] |= LEAD;
+            if (always(i) && !links(i)) kn = 0;
+        } else if (x.kind == END_RARE || x.kind == BAD) lead(p + 4, CHECK);
+        else if (i.op() == 31 && i.x() == 146) lead(p + 4, CHECK);
+        // addresses of code made by lis and addi or ori
+        if (i.op() == 15 && !i.a()) kn |= 1u << i.d(), val[i.d()] = i.uimm() << 16;
+        else if (i.op() == 14 && i.a() && kn >> i.a() & 1) lead(val[i.a()] + i.simm(), (val[i.a()] + i.simm()) & 3 ? 0 : CHECK), unknown.push_back(val[i.a()] + i.simm());
+        else if (i.op() == 24 && kn >> i.d() & 1) lead(val[i.d()] | i.uimm(), CHECK), unknown.push_back(val[i.d()] | i.uimm());
+    }
+    // Blocks only reached from the one before go on with its state, unless they are the first to need MSR_FP: that's looked at where the
+    // program can be left, with nothing pending.
+    bool seen = false;
+    for (u32 k_ = 0; k_ < n; k_++) {
+        if (!(flags[k_] & LEAD) || flags[k_] & SKIP) continue;
+        bool fp = false;
+        for (u32 j = k_; j < n && (j == k_ || !(flags[j] & (LEAD | SKIP))) && !fp; j++) {
+            const Effects x = effects(I{word(lo + 4 * j)});
+            if (x.kind == END_RARE || x.kind == BAD) break;
+            fp = needs_fp(word(lo + 4 * j));
+        }
+        if (flags[k_] & HARD) seen = false;
+        else if (fp && !seen) flags[k_] |= HARD;
+        else flags[k_] |= CONT;
+        seen |= fp;
+    }
+    // What's needed after each instruction, from the end back until nothing changes. What changes at a loop's start matters to its last branch:
+    // the loop alone is done again, or everything when it's a long one.
+    std::vector<u32> last(n);  // (the furthest branch back to it)
+    for (u32 k_ = 0; k_ < n; k_++) if (const I i{word(lo + 4 * k_)}; !(flags[k_] & SKIP) && is_branch(i) && i.op() != 19 && !links(i))
+        if (const u32 to = target_of(i, lo + 4 * k_); inside(to) && idx(to) <= k_) last[idx(to)] = k_ + 1;
+    constexpr u32 NEAR = 4096;
+    auto changed = [&](u32 &k_, bool &again) { if (last[k_] > k_ + NEAR) again = true; else if (last[k_]) k_ = last[k_]; };
+    in_fp.assign(n + 1, 0), in_fp[n] = ~0u;
+    std::vector<u8> in_cr(n + 1, 0xFF), in_ca(n + 1, 1);
+    std::fill(in_cr.begin(), in_cr.end() - 1, 0), std::fill(in_ca.begin(), in_ca.end() - 1, 0);
+    for (bool again = true; again;) {
+        again = false;
+        for (u32 k_ = n; k_-- > 0;) {
+            const u32 p = lo + 4 * k_;
+            if (flags[k_] & SKIP) { in_cr[k_] = 0xFF, in_ca[k_] = 1, in_fp[k_] = ~0u; continue; }
+            const I i{word(p)};
+            const Effects x = effects(i);
+            u32 cr = in_cr[k_ + 1], ca = in_ca[k_ + 1], fp = in_fp[k_ + 1], fr, fw;
+            fp_effects(i, fr, fw);
+            if (is_branch(i)) {
+                const bool fall = !always(i);
+                if (!fall) cr = ca = fp = 0;
+                // A call may use CR1 (a variable argument list's floats) and must keep CR2 to CR4; a return hands back only these.
+                // Nothing passes its caller or callee the other fields or the carry: the consoles' calling convention.
+                // Of the floating point registers f0 is never passed, and only f1 to f4 and those a callee keeps are handed back.
+                if (links(i)) cr |= 0x1E, fp |= ~1u;
+                else if (i.op() == 19 && i.x() == 16) cr |= 0x1C, fp |= 0xFFFFC01E;
+                else if (i.op() == 19) cr |= 0xFF, ca = 1, fp = ~0u;
+                else if (inside(target_of(i, p))) cr |= in_cr[idx(target_of(i, p))], ca |= in_ca[idx(target_of(i, p))], fp |= in_fp[idx(target_of(i, p))];
+                else cr |= 0xFF, ca = 1, fp = ~0u;
+            }
+            if (x.kind == BAD || x.kind == END_RARE) fr = ~0u, fw = 0;
+            live_cr[k_] = cr, live_ca[k_] = ca, live_fp[k_] = fp;
+            const u32 nfp = fr | (fp & ~fw);
+            const u8 ncr = x.cr_read | (cr & ~x.cr_write), nca = x.ca_read || (ca && !x.ca_write);
+            if (ncr != in_cr[k_] || nca != in_ca[k_] || nfp != in_fp[k_]) in_cr[k_] = ncr, in_ca[k_] = nca, in_fp[k_] = nfp, changed(k_, again);
+        }
+    }
+    // The same for what's stored or moved as it is. A number too small for a normal float isn't kept for a function called or returned to,
+    // but in the registers a callee keeps.
+    constexpr u32 SAVED = 0xFFFFC000;
+    in_moved.assign(n + 1, 0), in_moved[n] = ~0u, moved.assign(n, 0);
+    auto there = [&](const std::vector<u32> &v, u32 to) { return inside(to) ? v[idx(to)] : ~0u; };
+    for (bool again = true; again;) {
+        again = false;
+        for (u32 k_ = n; k_-- > 0;) {
+            const u32 p = lo + 4 * k_;
+            const I i{word(p)};
+            const u8 kind = effects(i).kind;
+            u32 out = in_moved[k_ + 1], in;
+            if (flags[k_] & SKIP || (!is_branch(i) && (kind == BAD || kind == END_RARE))) out = in = ~0u;
+            else if (is_branch(i)) {
+                if (links(i)) out &= SAVED;
+                else {
+                    if (always(i)) out = 0;
+                    out |= i.op() != 19 ? there(in_moved, target_of(i, p)) : i.x() == 16 ? SAVED : ~0u;
+                }
+                in = out;
+            } else {
+                const Moves m = moves(i, out);
+                in = m.from | (out & ~(m.makes == Moves::MADE || m.makes == Moves::LOADED || (m.makes == Moves::MOVED && i.op() == 4) ? 1u << i.d() : 0));
+            }
+            moved[k_] = out;
+            if (in != in_moved[k_]) in_moved[k_] = in, changed(k_, again);
+        }
+    }
+    // and from the start on, which may hold such a number
+    constexpr u64 ONE = 1, BOTH = ONE << 32 | 1;
+    may.assign(n + 1, 0);
+    std::vector<u8> called(n);
+    for (u32 k_ = 0; k_ < n; k_++) if (const I i{word(lo + 4 * k_)}; !(flags[k_] & SKIP) && i.op() == 18 && links(i) && inside(target_of(i, lo + 4 * k_)))
+        called[idx(target_of(i, lo + 4 * k_))] = 1;
+    for (u32 k_ = 0; k_ < n; k_++) if (called[k_]) may[k_] = (u64)~0u << 32 | SAVED;
+    if (pieces) for (u32 k_ = 0; k_ < n; k_++) if (flags[k_] & HARD) unknown.push_back(lo + 4 * k_);  // (another piece may come in anywhere)
+    for (u32 p : unknown) if (inside(p)) may[idx(p)] = called[idx(p)] ? may[idx(p)] : ~0ull;
+    for (bool again = true; again;) {
+        again = false;
+        for (u32 k_ = 0; k_ < n; k_++) {
+            const u32 p = lo + 4 * k_;
+            const I i{word(p)};
+            const u8 kind = effects(i).kind;
+            u64 out = may[k_];
+            u32 next = k_;
+            auto to = [&](u32 where, u64 v) {
+                if (!inside(where) || (may[idx(where)] | v) == may[idx(where)]) return;
+                may[idx(where)] |= v;
+                if (where <= p) idx(where) + NEAR > k_ ? void(next = idx(where) - 1) : void(again = true);
+            };
+            if (flags[k_] & SKIP || (!is_branch(i) && (kind == BAD || kind == END_RARE))) { to(p + 4, ~0ull); continue; }
+            if (is_branch(i)) {
+                if (links(i)) out = (out & (SAVED * BOTH));
+                else if (i.op() != 19) to(target_of(i, p), out);
+                if (always(i) && !links(i)) { k_ = next; continue; }
+            } else {
+                const Moves m = moves(i, ~0u);
+                const u64 d = BOTH << i.d();
+                u64 from = 0;
+                for (u32 f = 0; f < 32; f++) if (m.from >> f & 1) from |= out >> f & BOTH;
+                if (m.makes == Moves::MADE) out &= ~d;
+                else if (m.makes == Moves::LOADED || m.makes == Moves::HALF_LOADED) out |= d;
+                else if (m.makes == Moves::MOVED) out = (i.op() == 4 ? out & ~d : out) | from << i.d();
+            }
+            to(p + 4, out);
+            k_ = next;
+        }
+    }
+}
+
+bool Tr::run(const std::vector<u32> &entries) {
+    analyse(entries);
+    for (u32 p = lo; p < hi && !full;) {
+        if (flags[idx(p)] & SKIP) { p += 4; continue; }
+        u32 q = p + 4;
+        while (q < hi && !(flags[idx(q)] & (LEAD | SKIP))) q += 4;
+        block(p, q);
+        p = q;
+    }
+    flush_cold(false);
+    for (const Fix &f : fixes) patch(f.at, host[idx(f.to)]);
+    return !full;
+}
+
+// ---- the fixed parts
+void state(Tr &t, bool load, bool all) {  // the registers x0-x13 (and with all the rest), CTR, the cycles, the floating point ones
+    auto &e = t;
+    auto kept = [&](u32 g) { const int h = g < 32 ? host_gpr(g) : -1; return all || h < 14 ? h : -1; };
+    for (u32 g = 0; g < 32; g++) {
+        const int h = kept(g), h2 = kept(g + 1);
+        const u32 off = OFF(gpr) + 4 * g;
+        if (h >= 0 && h2 >= 0 && off <= 252) e.e(pair((u32)load << 22, h, h2, CTX, off)), g++;
+        else if (h >= 0) e.e(ls(load, 2, h, CTX, off));
+    }
+    for (u32 f = 0; f < 32; f++) {
+        const int h = host_fpr(f), h2 = f < 31 ? host_fpr(f + 1) : -1;
+        const u32 off = OFF(fpr) + 16 * f;
+        if (h >= 0 && h2 >= 0 && off <= 1008) e.e(0xAD000000 | (u32)load << 22 | off / 16 << 15 | (u32)h2 << 10 | CTX << 5 | (u32)h), f++;  // ldp, stp q
+        else if (h >= 0) e.e(ls(load, Q, h, CTX, off));
+    }
+    if (all) e.e(ls(load, 2, CTR, CTX, OFF(ctr)));
+    e.e(ls(load, 2, CYC, CTX, OFF(cycles)));
+    e.e(load ? ldrx(RING, CTX, OFF(ring_at)) : strx(RING, CTX, OFF(ring_at)));
+}
+constexpr u32 push2(u32 a, u32 b) { return 0xA9BF0000 | b << 10 | SP << 5 | a; }  // stp xa, xb, [sp, #-16]!
+constexpr u32 pop2(u32 a, u32 b) { return 0xA8C10000 | b << 10 | SP << 5 | a; }   // ldp xa, xb, [sp], #16
+constexpr u32 movx(u32 d, u32 m) { return X | mov(d, m); }
+
+void call(Tr &t, u32 field) { t.e(ldrx(T1, CTX, field)), t.e(BLR | T1 << 5); }
+}  // namespace
+
+void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
+    k.rw = rw, k.rx = rx, k.cap = cap, k.size = 0;
+    if (!k.pages) {
+        k.none = (u32 *)calloc(1024, 4);
+        k.pages = (u32 **)malloc(sizeof(u32 *) << 18);
+        // 4 KB of calls at an even multiple of them, so that a bit cleared goes round; the place before them is never a call's
+        // (not a static one aligned so: that leaves a gap before the program's zeroed memory, whose end an emulator then doesn't map)
+        u8 *const room = (u8 *)calloc(1, 3 * 8192);
+        k.ring = (u64 *)(((uintptr_t)room + 8191) & ~(uintptr_t)8191) + 1024, k.ring[-2] = ~0ull;
+    }
+    for (u32 p = 0; p < 1u << 18; p++) k.pages[p] = k.none;  // (what was there before stays: only tests start twice)
+    k.units.clear(), k.sites.clear();
+    memset(k.ring, 0xFF, 4096);
+    Tr t{k, nullptr, 0, 0, 0, (u32 *)rw, (u32 *)rw, (u32 *)(rw + cap)};
+    auto place = [&] { return t.here() * 4; };
+    auto host_regs = [&](bool load) {
+        for (u32 r = 19; r < 29; r += 2) t.e(pair8(false, load, r, r + 1, SP, 16 + (r - 19) * 8));
+        for (u32 r = 8; r < 16; r += 2) t.e(pair8(true, load, r, r + 1, SP, 96 + (r - 8) * 8));
+    };
+    // back to C++, the guest's address in w16. It must be first: place 0 in the tables is this
+    stubs.leave = place();
+    t.e(ls(false, 2, T0, CTX, OFF(pc)));
+    const u32 leave2 = place();
+    state(t, false, true);
+    host_regs(true);
+    t.e(MSR_FPCR | ZR);
+    t.e(0xA8CA7BFD);  // ldp x29, x30, [sp], #160
+    t.e(RET);
+    stubs.enter = place();
+    t.e(0xA9B67BFD);  // stp x29, x30, [sp, #-160]!
+    host_regs(false);
+    t.e(movz(T0, 0x100, 1)), t.e(MSR_FPCR | T0);  // (FZ: see Tr::loaded)
+    t.e(movx(CTX, 0));
+    t.e(ldrx(MEM, CTX, OFF(mem))), t.e(ldrx(PAGES, CTX, OFF(pages))), t.e(ldrx(CODE, CTX, OFF(code)));
+    state(t, true, true);
+    t.e(ls(true, 2, T0, CTX, OFF(pc)));
+    t.jump_reg(BR);
+    // a return, to w16, that isn't the last call's: what the ring has is forgotten
+    stubs.lost = place();
+    t.e(ldrx(RING, CTX, OFF(ring)));
+    t.jump_reg(RET);
+    // a rare instruction, w17, at w16: all the registers go through Cpu
+    stubs.rare = place();
+    t.e(push2(14, 15)), t.e(push2(T2, T2));
+    state(t, false, true);
+    t.e(movx(0, CTX)), t.e(mov(1, T1)), t.e(mov(2, T0));
+    call(t, OFF(rare));
+    state(t, true, true);
+    t.e(pop2(T2, 14)), t.e(pop2(14, 15)), t.e(RET);
+    stubs.rare_leave = place();
+    state(t, false, true);
+    t.e(movx(0, CTX)), t.e(mov(1, T1)), t.e(mov(2, T0));
+    call(t, OFF(rare));
+    // (it may have ended the slice, and has set pc: everything is already in Cpu)
+    host_regs(true);
+    t.e(MSR_FPCR | ZR);
+    t.e(0xA8CA7BFD), t.e(RET);
+    (void)leave2;
+    // hardware registers: the address in w16, a value in x17
+    for (u32 s = 0; s < 4; s++) {
+        stubs.read[s] = place();
+        t.e(push2(14, 15)), t.e(push2(T2, T2));
+        state(t, false, false);
+        if (s == 3) {
+            t.e(movx(0, CTX)), t.e(mov(1, T0)), t.e(movz(2, 4)), t.e(push2(T0, T0)), call(t, OFF(read));
+            t.e(pop2(1, 2)), t.e(push2(0, 0)), t.e(movx(0, CTX)), t.e(add_imm(ADD, 1, 1, 4)), t.e(movz(2, 4)), call(t, OFF(read));
+            t.e(mov(0, 0)), t.e(pop2(1, 2)), t.e(X | dp(ORR, T0, 0, 1, LSL, 32));
+        } else t.e(movx(0, CTX)), t.e(mov(1, T0)), t.e(movz(2, 1 << s)), call(t, OFF(read)), t.e(mov(T0, 0));
+        state(t, true, false);
+        t.e(pop2(T2, 14)), t.e(pop2(14, 15)), t.e(RET);
+    }
+    for (u32 s = 0; s < 4; s++) {
+        stubs.write[s] = place();
+        // what's written most, the graphics FIFO, needs no call: Cpu::wgp is where it goes, and C++ empties it when the slice ends
+        auto turn = [&] { t.e(logic_imm(EOR, T0, T0, 0x0C000000)), t.e(logic_imm(EOR, T0, T0, 0x8000)); };
+        turn(), t.e(logic_imm(ANDS, ZR, T0, PHYS));
+        const u32 no = t.here();
+        t.e(BCOND | NE);
+        t.e(ldrx(T0, CTX, OFF(wgp)));
+        if (s) t.e(rr(s == 3 ? REVX : s == 2 ? REV : REV16, T1, T1));
+        t.e(ls_base(false, s) | (1u << s) << 12 | 1 << 10 | T0 << 5 | T1);  // str, [x16], #size
+        t.e(strx(T0, CTX, OFF(wgp)));
+        t.e(RET);
+        t.patch(no, t.here());
+        turn(), t.e(push2(14, 15)), t.e(push2(T2, T2));
+        state(t, false, false);
+        t.e(movx(0, CTX)), t.e(mov(1, T0)), t.e(movx(2, T1)), t.e(movz(3, 1 << s));
+        t.e(ldrx(T1, CTX, OFF(write))), t.e(BLR | T1 << 5);
+        state(t, true, false);
+        t.e(pop2(T2, 14)), t.e(pop2(14, 15)), t.e(RET);
+    }
+    // quantized pairs: the address in w16, the GQR in w17, the values in v26 as floats
+    for (u32 one = 0; one < 2; one++) {
+        auto skip = [&](u32 op) { t.e(op); return t.here() - 1; };
+        stubs.psq_l[one] = place();
+        t.e(push2(14, 15));
+        t.e(logic_imm(AND, T0, T0, PHYS)), t.e(X | dp(ADD, T0, MEM, T0));
+        t.e(sbfx(14, T1, 24, 6)), t.e(movz(15, 127)), t.e(dp(SUB, 15, 15, 14)), t.e(shift_imm(LSL, 15, 15, 23)), t.e(rr(FMOV_SW, V1, 15));
+        const u32 half = skip(tb(TBNZ, T1, 16));
+        t.e(ls(true, one ? 0 : 1, 15, T0, 0)), t.e(rr(FMOV_SW, V0, 15));
+        const u32 s8_ = skip(tb(TBNZ, T1, 17));
+        t.e(rr(USHLL_8H, V0, V0)), t.e(rr(USHLL_4S, V0, V0)), t.e(rr(UCVTF_2S, V0, V0));
+        const u32 j1 = skip(B_);
+        t.patch(s8_, t.here());
+        t.e(rr(SSHLL_8H, V0, V0)), t.e(rr(SSHLL_4S, V0, V0)), t.e(rr(SCVTF_2S, V0, V0));
+        const u32 j2 = skip(B_);
+        t.patch(half, t.here());
+        t.e(ls(true, one ? 1 : 2, 15, T0, 0)), t.e(rr(FMOV_SW, V0, 15)), t.e(rr(REV16_8B, V0, V0));
+        const u32 s16_ = skip(tb(TBNZ, T1, 17));
+        t.e(rr(USHLL_4S, V0, V0)), t.e(rr(UCVTF_2S, V0, V0));
+        const u32 j3 = skip(B_);
+        t.patch(s16_, t.here());
+        t.e(rr(SSHLL_4S, V0, V0)), t.e(rr(SCVTF_2S, V0, V0));
+        for (u32 j : {j1, j2, j3}) t.patch(j, t.here());
+        t.e(rrr(FMUL_2S_E, V0, V0, V1)), t.e(pop2(14, 15)), t.e(RET);
+
+        stubs.psq_st[one] = place();
+        t.e(push2(14, 15));
+        t.e(logic_imm(AND, T0, T0, PHYS)), t.e(X | dp(ADD, T0, MEM, T0));
+        t.e(sbfx(14, T1, 8, 6)), t.e(add_imm(ADD, 15, 14, 127)), t.e(shift_imm(LSL, 15, 15, 23)), t.e(rr(FMOV_SW, V1, 15));
+        t.e(rrr(FMUL_2S_E, V0, V0, V1)), t.e(rr(FCVTZS_2S, V0, V0));
+        const u32 half2 = skip(tb(TBNZ, T1, 0));
+        t.e(rr(SQXTN_4H, V0, V0));
+        const u32 sg = skip(tb(TBNZ, T1, 1));
+        t.e(rr(SQXTUN_8B, V0, V0));
+        const u32 k1 = skip(B_);
+        t.patch(sg, t.here()), t.e(rr(SQXTN_8B, V0, V0));
+        t.patch(k1, t.here());
+        t.e(rr(FMOV_WS, 15, V0)), t.e(ls(false, one ? 0 : 1, 15, T0, 0)), t.e(pop2(14, 15)), t.e(RET);
+        t.patch(half2, t.here());
+        const u32 sg2 = skip(tb(TBNZ, T1, 1));
+        t.e(rr(SQXTUN_4H, V0, V0));
+        const u32 k2 = skip(B_);
+        t.patch(sg2, t.here()), t.e(rr(SQXTN_4H, V0, V0));
+        t.patch(k2, t.here());
+        t.e(rr(REV16_8B, V0, V0)), t.e(rr(FMOV_WS, 15, V0)), t.e(ls(false, one ? 1 : 2, 15, T0, 0)), t.e(pop2(14, 15)), t.e(RET);
+    }
+    k.enter = stubs.enter;
+    k.size = place();
+    code_flush(k, 0, k.size);
+}
+
+static bool finish(Code &k, Tr &t) {
+    if (!t.run(t.entries_)) return LOG("[code] no room for the code of %08x to %08x\n", t.lo, t.hi), false;
+    const u32 at0 = k.size;
+    for (u32 p = t.lo; p < t.hi; p += 4) {
+        const u32 n = t.idx(p);
+        if (!(t.flags[n] & Tr::HARD) || t.flags[n] & Tr::SKIP) continue;
+        u32 *&page = k.pages[(p & PHYS) >> 12];
+        if (page == k.none) page = (u32 *)calloc(1024, 4);
+        page[p >> 2 & 1023] = at0 + 4 * t.host[n];
+    }
+    k.size = (u32)((u8 *)t.at - k.rw);
+    k.units.push_back({t.lo, t.hi, at0, k.size - at0, {}});
+    k.units.back().words.resize((t.hi - t.lo) / 4);
+    memcpy(k.units.back().words.data(), t.mem + (t.lo & PHYS), t.hi - t.lo);
+    for (const Code::Site &s : t.sites) k.sites.push_back({s.at + at0 / 4, s.away + at0 / 4});
+    code_flush(k, at0, k.size - at0);
+    return true;
+}
+
+bool translate(Code &k, const u8 *mem, u32 lo, u32 hi, const std::vector<u32> &entries) {
+    const u32 n = (hi - lo) / 4;
+    Tr t{k, mem, lo, hi, n, (u32 *)(k.rw + k.size), (u32 *)(k.rw + k.size), (u32 *)(k.rw + k.cap)};
+    t.host.resize(n), t.flags.resize(n), t.live_cr.resize(n), t.live_ca.resize(n), t.live_fp.resize(n);
+    t.entries_ = entries;
+    return finish(k, t);
+}
+
+bool translate_from(Code &k, const u8 *mem, u32 pc) {
+    constexpr u32 REACH = 0x8000;
+    const u32 base = (pc & 0x0FFFFFFF) > REACH ? pc - REACH : pc & ~0x0FFFFFFFu, top = pc + REACH;
+    std::vector<u8> seen((top - base) / 4);
+    std::vector<u32> todo{pc};
+    u32 lo = pc, hi = pc + 4, count = 0;
+    while (!todo.empty() && count < 4096) {
+        u32 p = todo.back();
+        todo.pop_back();
+        for (; p >= base && p < top && !seen[(p - base) / 4] && count < 4096; p += 4) {
+            if (p != pc && code_at(k, p)) break;  // (it's translated already: jumped to)
+            seen[(p - base) / 4] = 1, count++;
+            lo = std::min(lo, p), hi = std::max(hi, p + 4);
+            const I i{be32(mem + (p & PHYS))};
+            if (is_branch(i)) {
+                if (i.op() != 19 && !links(i)) todo.push_back(target_of(i, p));
+                if (always(i) && !links(i)) break;
+            } else {
+                const Effects x = effects(i);
+                if (x.kind == BAD || (x.kind == END_RARE && i.op() != 17)) break;
+            }
+        }
+    }
+    const u32 n = (hi - lo) / 4;
+    Tr t{k, mem, lo, hi, n, (u32 *)(k.rw + k.size), (u32 *)(k.rw + k.size), (u32 *)(k.rw + k.cap)};
+    t.host.resize(n), t.flags.resize(n), t.live_cr.resize(n), t.live_ca.resize(n), t.live_fp.resize(n);
+    for (u32 j = 0; j < n; j++) if (!seen[(lo - base) / 4 + j]) t.flags[j] = Tr::SKIP;
+    t.entries_ = {pc}, t.pieces = true;
+    return finish(k, t);
+}
+
+void code_forget(Code &k, u32 lo, u32 hi) {
+    memset(k.ring, 0xFF, 4096);
+    for (u32 p = lo & ~3u; p < hi; p += 4) {
+        u32 *page = k.pages[(p & PHYS) >> 12];
+        if (page == k.none) { p = (p | 0xFFF) - 3; continue; }
+        page[p >> 2 & 1023] = 0;
+    }
+}
+
+// (called with the program stopped anywhere in the code: nothing here may use the floating point registers)
+#ifdef __aarch64__
+__attribute__((target("general-regs-only")))
+#endif
+u64 code_fault(Code &k, u64 pc) {
+    const u64 off = pc - (u64)k.rx;
+    if (off >= k.size) return 0;
+    const Code::Site *a = k.sites.data(), *const end = a + k.sites.size();
+    const u32 at = (u32)(off / 4);
+    for (size_t n = end - a; n > 1;) {  // the last one not after it
+        const size_t half = n / 2;
+        if (a[half].at <= at) a += half, n -= half;
+        else n = half;
+    }
+    if (a == end || a->at != at) return pc + 4;  // an address nothing answers, used as programs don't: left undone
+    ((u32 *)k.rw)[at] = B_ | ((a->away - at) & 0x03FFFFFF), k.sites_away++;
+    code_flush(k, (u32)off, 4);
+    return pc;
+}

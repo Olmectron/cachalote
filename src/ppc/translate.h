@@ -1,0 +1,42 @@
+// The static translator: a program's PowerPC code made AArch64 code before it runs, whole. PowerPC instructions are all 4 bytes long, so
+// a text section needs no search for its functions: every word of it is translated. docs/design.md has the how and why.
+#pragma once
+#include <string>
+#include <vector>
+
+#include "cpu.h"
+
+constexpr u32 k_translator = 3;  // raise it when the code made changes: what was kept on the card is made again
+
+struct Code {
+    u8 *rw = nullptr;       // the code's memory, to write
+    u8 *rx = nullptr;       // the same, to run
+    u32 size = 0, cap = 0;  // bytes
+    u32 **pages = nullptr;  // Cpu::pages: 2^18 of them
+    u32 *none = nullptr;    // the page of nothing translated
+    u64 *ring = nullptr;    // Cpu::ring
+    u32 enter = 0;          // where run() goes in
+    struct Unit { u32 lo, hi; u32 host, host_size; std::vector<u32> words; };  // words: the PowerPC code it was made from
+    std::vector<Unit> units;
+    u32 guest_words = 0, rare_words = 0;  // instructions translated, those of them left to ppc_rare
+    // Whether the host's memory from Cpu::mem on is as programs see theirs, 4 GB with the memory at each of its addresses and nothing where
+    // the hardware is. (The platform says so before code_init, and gives faults in the code to code_fault.) Then an access is one instruction.
+    // Otherwise each looks at its address first, and masks it.
+    bool faults = false;
+    struct Site { u32 at, away; };  // an access that may turn out not to be to memory, and what to do then: places in words
+    std::vector<Site> sites;
+    u32 sites_away = 0;     // those that did
+};
+
+void code_init(Code &k, u8 *rw, u8 *rx, u32 cap);  // writes the fixed parts
+// Translates the words of [lo, hi), read from `mem` (the physical memory). `entries`: addresses inside that something may jump to by a
+// pointer. Addresses are effective ones. False: no room left.
+bool translate(Code &k, const u8 *mem, u32 lo, u32 hi, const std::vector<u32> &entries);
+void code_forget(Code &k, u32 lo, u32 hi);  // these addresses' code isn't used again (it stays where it is)
+// The code from an address found only at run time: what direct branches reach from it, a few thousand instructions at most
+bool translate_from(Code &k, const u8 *mem, u32 pc);
+inline u32 code_at(const Code &k, u32 pc) { return k.pages[(pc & PHYS) >> 12][pc >> 2 & 1023]; }
+void code_flush(Code &k, u32 from, u32 size);  // the caches, after writing (the platform's)
+// The code touched something that isn't memory, at this host address: where to go on. That access goes to C++ from now on. 0: it isn't in the code
+u64 code_fault(Code &k, u64 pc);
+inline void code_run(Code &k, Cpu &c) { ((void (*)(Cpu *))(k.rx + k.enter))(&c); }

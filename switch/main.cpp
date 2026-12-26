@@ -1,0 +1,1024 @@
+// The console's program: the list of games and what comes before one (front/front.h), and the one chosen, translated and run. One processor
+// core does the program and the drawing, another plays the sound.
+#include <EGL/egl.h>
+#include <glad/glad.h>
+#include <switch.h>
+#ifdef __SWITCH2__
+#include <kaihen.h>
+#endif
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstring>
+#include <cxxabi.h>
+#include <dirent.h>
+#include <exception>
+#include <malloc.h>
+#include <mutex>
+#include <unistd.h>
+#include <string>
+#include <vector>
+
+#include "../src/disc/disc.h"
+#include "../src/front/around.h"
+#include "../src/front/filters.h"
+#include "../src/front/front.h"
+#include "../src/front/moved.h"
+#include "../src/front/readings.h"
+#include "../src/front/screens.h"
+#include "../src/front/settings.h"
+#include "../src/gx/feeder.h"
+#include "../src/gx/gx.h"
+#include "../src/gx/paint.h"
+#include "../src/gx/render.h"
+#include "../src/hw/joy.h"
+#include "../src/hw/platform.h"
+#include "../src/hw/system.h"
+#include "../src/input/link.h"
+#include "../src/input/options.h"
+#include "../src/net/together.h"
+#include "../src/version.h"
+#include "memory.h"
+#include "pads.h"
+
+static const std::string k_home = "sdmc:/" FOLDER;
+// The log. While a game runs another thread writes it: a line waits for the card, and the card may be busy for seconds with a game's save
+namespace scribe {
+FILE *file;
+std::mutex mutex;
+std::string lines;
+std::atomic<bool> on;
+Thread thread;
+void write() {
+    std::string now;
+    { std::unique_lock l(mutex); now.swap(lines); }
+    if (file && !now.empty()) fwrite(now.data(), 1, now.size(), file), fflush(file);
+}
+void run(void *) { while (on) write(), svcSleepThread(200000000); }
+void start() {
+    on = true;
+    if (R_FAILED(threadCreate(&thread, run, nullptr, nullptr, 0x4000, 0x3B, 1)) || R_FAILED(threadStart(&thread))) on = false;
+}
+void stop() { if (on.exchange(false)) threadWaitForExit(&thread), threadClose(&thread), write(); }
+void fault() {  // (nobody else goes on)
+    on = false;
+    if (mutex.try_lock()) mutex.unlock(), write();
+}
+}  // namespace scribe
+void log_line(const char *f, ...) {
+    if (!scribe::file) return;
+    char t[1536];
+    va_list a;
+    va_start(a, f), vsnprintf(t, sizeof t, f, a), va_end(a);
+    { std::unique_lock l(scribe::mutex); scribe::lines += t; }
+    if (!scribe::on) scribe::write();
+}
+
+// ---- memory
+static constexpr u32 k_code = 96 << 20;
+static Jit g_jit;
+static bool g_jit_on;
+static u8 *g_code_rw, *g_code_rx;
+u8 *plat_memory() { return memory::at; }
+#ifdef __SWITCH2__
+// (the Switch 2: what's written is a copy, which kaiHEN puts where it runs and takes out of this core's caches: the only one running it)
+void code_flush(Code &k, u32 from, u32 size) {
+    const KaihenJitRange r = {from, size};
+    if (!r.size) return;
+    if (const Result rc = kaihenJitPublishRanges(&g_jit, &r, 1); R_FAILED(rc)) LOG("[code] kaiHEN didn't take %zu bytes of code: %08x\n", (size_t)r.size, rc);
+}
+#else
+void code_flush(Code &k, u32 from, u32 size) { armDCacheFlush(k.rw + from, size), armICacheInvalidate(k.rx + from, size); }
+#endif
+// (beside the painter, which works less than the reader does, and before it: the program may be waiting for an answer)
+static void beside_painter() { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1), svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B); }
+// The Advances run here may be much more work than an answer: they go wherever there's nothing else to do. (Code made on the Switch 2 is
+// taken out of one core's caches only: there they stay on it)
+void plat_joy_starts() {
+    beside_painter();
+#ifndef __SWITCH2__
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1 | 1 << 2);
+#endif
+}
+void plat_worker_starts() { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 1 << 2); }  // (threads start on the program's own core)
+static Handle g_reader;
+void plat_share_starts() { beside_painter(); }  // (the painter's core, and before it)
+// (both on the painter's core: the picture is packed when it has nothing to do, and what's heard, which is little, goes before)
+void plat_link_starts(bool ears) { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1), svcSetThreadPriority(CUR_THREAD_HANDLE, ears ? 0x2B : 0x2D); }
+void plat_pause() { __asm__ volatile("yield"); }
+void plat_reader_starts() { g_reader = threadGetCurHandle(), plat_worker_starts(), svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B); }  // (before what may take long there)
+void plat_code_memory(Code &k) { memory::code = &k, k.faults = memory::faults, code_init(k, g_code_rw, g_code_rx, k_code); }
+static const char *start_memory(bool everywhere, bool big) {
+    if (!memory::open(everywhere)) return "There isn't enough memory here. Open the homebrew menu over a game (hold R while it starts), not from the album.";
+#ifndef __SWITCH2__
+    if (big && memory::open_code(k_code)) {
+        g_code_rw = memory::code_rw, g_code_rx = memory::code_rx;
+        LOG("[code] memory: %u MB on big pages, written at %p, run at %p\n", k_code >> 20, g_code_rw, g_code_rx);
+        return nullptr;
+    }
+#endif
+    if (const Result rc = jitCreate(&g_jit, k_code); R_FAILED(rc)) return LOG("[code] jitCreate: %08x\n", rc), "This system gives no memory for code.";
+    g_jit_on = true;
+    // (code found while the program runs is written beside what's running: only memory mapped twice allows it)
+#ifndef __SWITCH2__
+    if (g_jit.type != JitType_CodeMemory) return "This system's memory for code can't be written while it's used.";
+#endif
+    if (const Result rc = jitTransitionToExecutable(&g_jit); R_FAILED(rc)) return LOG("[code] executable: %08x\n", rc), "This system doesn't run made code.";
+    g_code_rw = (u8 *)jitGetRwAddr(&g_jit), g_code_rx = (u8 *)jitGetRxAddr(&g_jit);
+    LOG("[code] memory: %u MB, type %d, written at %p, run at %p\n", k_code >> 20, (int)g_jit.type, g_code_rw, g_code_rx);
+    return nullptr;
+}
+
+// ---- a fault: where it was goes to the log, and the system then closes the program as it would have
+static System *g_system;
+extern "C" {
+alignas(16) u8 __nx_exception_stack[0x4000];
+u64 __nx_exception_stack_size = sizeof __nx_exception_stack;
+extern char __start__[];
+void __libnx_exception_handler(ThreadExceptionDump *x) {
+    static bool again;
+    if (!again) {
+        again = true, scribe::fault();
+        const u64 rx = (u64)g_code_rx, ours = (u64)__start__;
+        LOG("[fault] kind %x, esr %08x, at %016lx (program +%lx, made code +%lx), address %016lx, lr +%lx, sp %lx\n", x->error_desc, x->esr, x->pc.x, x->pc.x - ours, x->pc.x - rx, x->far.x, x->lr.x - ours, x->sp.x);
+        for (u32 k = 0; k < 29; k += 4) LOG("[fault] x%u: %016lx %016lx %016lx %016lx\n", k, x->cpu_gprs[k].x, k < 28 ? x->cpu_gprs[k + 1].x : x->fp.x, k < 28 ? x->cpu_gprs[k + 2].x : 0, k < 28 ? x->cpu_gprs[k + 3].x : 0);
+        LOG("[fault] main memory %p, code's copy %p, the program at %08x, field %u\n", memory::at, g_code_rw, g_system ? g_system->cpu.pc : 0, g_system ? g_system->frames : 0);
+        const u64 *sp = (const u64 *)x->sp.x;
+        for (u32 k = 0, n = 0; k < 512 && n < 24 && !((u64)(sp + k) >> 48); k++) if (sp[k] - ours < 0x2000000) LOG("[fault] called from +%lx\n", sp[k] - ours), n++;
+        fsync(fileno(scribe::file));
+    }
+    svcReturnFromException(MAKERESULT(Module_Kernel, 1));
+}
+}
+
+// (the library's own exceptions, which nobody takes here, no memory left above all: which it was)
+static void unexpected() {
+    const std::type_info *const what = abi::__cxa_current_exception_type();
+    u64 used = 0, all = 0;
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0), svcGetInfo(&all, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    const struct mallinfo m = mallinfo();
+    scribe::fault();
+    LOG("[end] %s, at field %u; %zu MB in use, %zu free; of the system's %llu, %llu are taken\n", what ? what->name() : "?", g_system ? g_system->frames : 0, (size_t)m.uordblks >> 20, (size_t)m.fordblks >> 20, (unsigned long long)all >> 20, (unsigned long long)used >> 20);
+    abort();
+}
+
+// ---- the screen
+static EGLDisplay g_display;
+static EGLContext g_context;
+static EGLSurface g_surface;
+static bool start_gl() {
+    nwindowSetDimensions(nwindowGetDefault(), 1920, 1080);
+    g_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (!g_display || !eglInitialize(g_display, nullptr, nullptr) || !eglBindAPI(EGL_OPENGL_API)) return false;
+    const EGLint want[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+    EGLConfig c;
+    EGLint n = 0;
+    if (!eglChooseConfig(g_display, want, &c, 1, &n) || !n) return false;
+    const EGLint version[] = {EGL_CONTEXT_MAJOR_VERSION, 4, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
+    g_surface = eglCreateWindowSurface(g_display, c, nwindowGetDefault(), nullptr);
+    g_context = eglCreateContext(g_display, c, EGL_NO_CONTEXT, version);
+    if (!g_surface || !g_context || !eglMakeCurrent(g_display, g_surface, g_surface, g_context)) return false;
+    eglSwapInterval(g_display, 1);
+    if (!gladLoadGL()) return false;
+    LOG("[gl] %s, %s\n", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
+    return true;
+}
+static void stop_gl() {
+    if (!g_display) return;
+    eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (g_context) eglDestroyContext(g_display, g_context);
+    if (g_surface) eglDestroySurface(g_display, g_surface);
+    eglTerminate(g_display);
+}
+
+static void use_gl(bool on) {  // on the thread that calls
+    if (!g_display) return;  // (deko3d is anybody's, one at a time)
+    if (on) eglBindAPI(EGL_OPENGL_API), eglMakeCurrent(g_display, g_surface, g_surface, g_context);
+    else eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
+
+// ---- the painter: the thread that draws, on a core of its own, while a program runs
+static Thread g_painter;
+static void painter(void *r) {
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1);
+    use_gl(true);
+    ((Renderer *)r)->paint_apart();
+    use_gl(false);
+}
+static void start_painter(Renderer *r) {
+    if (R_FAILED(threadCreate(&g_painter, painter, r, nullptr, 0x100000, 0x2C, -2))) return;  // (then all is painted here)
+    use_gl(false);
+    r->set_apart(true), threadStart(&g_painter);
+}
+static void stop_painter(Renderer *r) {
+    if (!g_painter.handle) return;
+    r->set_apart(false), threadWaitForExit(&g_painter), threadClose(&g_painter), g_painter = {};
+    use_gl(true);
+}
+
+// ---- the sound: a ring the program fills and a thread empties, at 48 kHz
+namespace sound {
+constexpr u32 RING = 1 << 14, PART = 480;  // (frames)
+s16 ring[RING][2];
+std::atomic<u32> head, tail;
+std::atomic<bool> on;
+std::atomic<Joy *> advances;  // theirs goes with it
+std::atomic<float> loud = 0.8f;
+std::atomic<u32> dry, full;  // how often there was nothing to play, and the frames there was no room for
+alignas(0x1000) u8 parts[4][0x1000];
+Thread thread;
+float place;       // between the last frame got and the next
+s16 last[2];
+void put(const s16 *p, u32 n, u32 rate) {
+    const float step = rate / 48000.0f;
+    for (u32 k = 0; k < n; k++, p += 2) {
+        for (; place < 1; place += step) {
+            const u32 h = head.load(std::memory_order_relaxed);
+            if (h - tail.load(std::memory_order_acquire) >= RING) { full++; continue; }  // (dropped)
+            for (u32 c = 0; c < 2; c++) ring[h % RING][c] = last[c] + (p[c] - last[c]) * place;
+            head.store(h + 1, std::memory_order_release);
+        }
+        place -= 1, last[0] = p[0], last[1] = p[1];
+    }
+}
+void play(void *) {
+    AudioOutBuffer b[4]{};
+    for (u32 k = 0; k < 4; k++) b[k].buffer = parts[k], b[k].buffer_size = 0x1000, b[k].data_size = PART * 4, audoutAppendAudioOutBuffer(&b[k]);
+    bool ready = false;
+    while (on) {
+        AudioOutBuffer *free_one = nullptr;
+        u32 n = 0;
+        if (R_FAILED(audoutWaitPlayFinish(&free_one, &n, 100000000)) || !free_one) continue;
+        s16 *to = (s16 *)free_one->buffer;
+        u32 t = tail.load(std::memory_order_relaxed);
+        const u32 have = head.load(std::memory_order_acquire) - t;
+        dry += ready && have < PART;
+        ready = ready ? have >= PART : have >= 4 * PART;  // (after running dry it waits for a little of it)
+        for (u32 k = 0; k < PART; k++) {
+            if (ready) to[2 * k] = ring[t % RING][0], to[2 * k + 1] = ring[t % RING][1], t++;
+            else to[2 * k] = to[2 * k + 1] = 0;
+        }
+        tail.store(t, std::memory_order_release);
+        if (Joy *const j = advances) j->hear((s16 (*)[2])to, PART, loud);
+        armDCacheFlush(to, PART * 4);
+        audoutAppendAudioOutBuffer(free_one);
+    }
+}
+void start() {
+    if (R_FAILED(audoutInitialize())) return;
+    audoutStartAudioOut(), on = true;
+    if (R_SUCCEEDED(threadCreate(&thread, play, nullptr, nullptr, 0x8000, 0x2B, -2))) threadStart(&thread);
+    else on = false;
+}
+void stop() {
+    if (on.exchange(false)) threadWaitForExit(&thread), threadClose(&thread);
+    audoutStopAudioOut(), audoutExit();
+}
+}  // namespace sound
+
+// ---- where the time goes (tests: N-N:prof looks at three threads from field N on, for ten seconds): each looked at is stopped for a moment.
+// profile.bin: the program's place, the translated code's and its size, how many of its places are known, then those (place, address), then
+// each look: thread, address, who called
+namespace prof {
+static u32 from;
+static Thread thread;
+static std::vector<u64> looks;
+static void look(void *) {
+    const Handle who[3] = {envGetMainThreadHandle(), g_reader, g_painter.handle};
+    for (u32 n = 0; n < 14000; n++) {
+        svcSleepThread(600000 + n * 7919 % 100000);
+        for (u32 t = 0; t < 3; t++) {
+            if (!who[t] || R_FAILED(svcSetThreadActivity(who[t], ThreadActivity_Paused))) continue;
+            ThreadContext c;
+            if (R_SUCCEEDED(svcGetThreadContext3(&c, who[t]))) looks.push_back((u64)t), looks.push_back(c.pc.x), looks.push_back(c.lr);
+            svcSetThreadActivity(who[t], ThreadActivity_Runnable);
+        }
+    }
+}
+static void start() {
+    looks.reserve(3 * 3 * 14000);
+    if (R_SUCCEEDED(threadCreate(&thread, look, nullptr, nullptr, 0x4000, 0x2A, 2))) threadStart(&thread);
+}
+static void stop(const Code &k) {
+    if (!thread.handle) return;
+    threadWaitForExit(&thread), threadClose(&thread);
+    FILE *f = fopen((k_home + "/profile.bin").c_str(), "wb");
+    if (!f) return;
+    std::vector<u32> places;
+    for (u32 p = 0; p < 1u << 18; p++) if (k.pages[p] != k.none) for (u32 w = 0; w < 1024; w++) if (k.pages[p][w]) places.push_back(k.pages[p][w]), places.push_back(p << 12 | w << 2);
+    const u64 head[4] = {(u64)&log_line, (u64)k.rx, k.size, places.size() / 2};
+    fwrite(head, 8, 4, f), fwrite(places.data(), 4, places.size(), f), fwrite(looks.data(), 8, looks.size(), f), fclose(f);
+}
+}  // namespace prof
+
+// ---- the controllers
+static Options g_options;  // this game's
+static controls::Player g_players[4];
+static std::unique_ptr<Link> g_link;  // Toronja Link
+static bool g_wii;
+// (tests: a second argument has the first controller's buttons by fields, FROM-TO:NAME,..., as the PC's --keys has them)
+struct Press { u32 from, to; u16 buttons; s8 x, y; };
+static std::vector<Press> g_presses;
+static u32 g_clock;   // the time a program starts at, for runs that must be the same; 0: now
+static bool g_gl;     // OpenGL even where there's deko3d
+static u32 g_scale;   // the frame buffer's size, 1 to 4, whatever the options say; 0: as they do
+static u32 g_drawn = 1;  // and as it is
+static bool g_here;   // OpenGL isn't given a thread
+static bool g_alone;  // the reader has no help with the vertices, and the program always waits for it
+static u32 g_record;  // the field from which four pictures' drawing goes to scene.gx, for the PC's --play
+static s32 g_kind = -1;      // what the first player has; what's pressed is then a full controller's, not a GameCube's
+static s32 g_others = -1;    // a program started by its name is played with others: how many come to this console's room, or 0: it goes to theirs
+static Together::Way g_way;
+static bool g_lan;           // and each has its own, joined by the network adapter
+constexpr u16 k_next = 0x2000;  // (no button of a GameCube's: "Play the next screen")
+static void read_presses(const char *list) {
+    static const struct { const char *name; Press press; } k_names[] = {{"a", {0, 0, Pad::A}}, {"b", {0, 0, Pad::B}}, {"x", {0, 0, Pad::X}}, {"y", {0, 0, Pad::Y}}, {"z", {0, 0, Pad::Z}},
+        {"start", {0, 0, Pad::START}}, {"up", {0, 0, Pad::UP}}, {"down", {0, 0, Pad::DOWN}}, {"left", {0, 0, Pad::LEFT}}, {"right", {0, 0, Pad::RIGHT}}, {"l", {0, 0, Pad::L}}, {"r", {0, 0, Pad::R}},
+        {"sl", {0, 0, 0, -100, 0}}, {"sr", {0, 0, 0, 100, 0}}, {"sd", {0, 0, 0, 0, -100}}, {"su", {0, 0, 0, 0, 100}}, {"next", {0, 0, k_next}}};
+    u32 from, to;
+    char name[8];
+    g_record = 0;
+    for (int n = 0; sscanf(list, "%u-%u:%7[a-z]%n", &from, &to, name, &n) == 3; list += n + (list[n] == ',')) for (const auto &k : k_names) if (!strcmp(name, "rec")) g_record = from;
+    else if (!strcmp(name, "clock")) g_clock = from;
+    else if (!strcmp(name, "here")) g_here = true;
+    else if (!strcmp(name, "alone")) g_alone = true;
+    else if (!strcmp(name, "prof")) prof::from = from;
+    else if (!strcmp(name, "scale")) g_scale = std::min(from, 4u);
+    else if (!strcmp(name, "gl")) g_gl = true;
+    else if (!strcmp(name, "kind")) g_kind = std::min<u32>(from, controls::NOTHING);
+    else if (!strcmp(name, "gba")) { g_options.wireless = to; for (u32 k = 0; k < 4; k++) if (from >> k & 1) g_options.controls.kind[k] = controls::AWAY; }
+    else if (!strcmp(name, "own")) { for (u32 k = 0; k < 4; k++) { g_options.layout[k] = to; if (from >> k & 1) g_options.controls.kind[k] = controls::ADVANCE; } }
+    else if (!strcmp(name, "show")) g_options.show_fps = from & 1, g_options.show_size = from >> 1 & 1, g_options.show_stats = from >> 2 & 1;
+    else if (!strcmp(name, "with")) g_others = from, g_way = to == 2 ? Together::NETWORK : Together::WIRELESS;
+    else if (!strcmp(name, "lan")) g_lan = true;
+    else if (!strcmp(k.name, name)) {
+        Press p = k.press;
+        p.from = from, p.to = to, g_presses.push_back(p);
+    }
+}
+static bool pressed(const Press &k) { return g_system && g_system->frames >= k.from && g_system->frames < k.to; }
+// ---- Game Boy Advances, on this screen or on others'
+static JoyPlan g_plan;
+static Beside g_beside;
+// The port each player's controls are at: their own, or, handed on, an Advance's that has nobody. (One person alone with a game that wants an
+// Advance beside a controller)
+static u32 g_at[4] = {0, 1, 2, 3};
+static bool g_handing[4], g_was_touched;
+static std::string g_said_at;
+static bool nobody_at(u32 port, u32 but) {
+    if (pads::here(port)) return false;
+    for (u32 k = 0; k < 4; k++) if (k != but && k != port && g_at[k] == port) return false;
+    return true;
+}
+static void go_at(u32 player, u32 port) {
+    if (g_at[player] == port) return;
+    g_at[player] = port;
+    g_said_at = "Player " + std::to_string(player + 1) + (port == player ? " is back" : " plays player " + std::to_string(port + 1) + "'s Game Boy Advance");
+}
+// What a player holds, less what's held for the next layout: that isn't the program's
+static controls::Hand hand_of(u32 k, bool *next_layout = nullptr) {
+    controls::Hand h = pads::hand(k, g_options.controls);
+    const u32 all = g_plan.mask(JoyPlan::HERE) ? g_options.controls.next_layout : 0;
+    const bool is = all && (h.buttons & all) == all;
+    if (is) h.buttons &= ~all;
+    if (next_layout) *next_layout |= is;
+    return h;
+}
+static bool g_layout_changed;
+static void hand_on() {  // once a field
+    using namespace controls;
+    const bool any = g_plan.mask(JoyPlan::HERE);
+    bool next = false;
+    for (u32 k = 0; k < 4; k++) {
+        if (g_at[k] != k && (!any || g_plan.port[g_at[k]] != JoyPlan::HERE || pads::here(g_at[k]))) go_at(k, k);
+        Hand h = hand_of(k, &next);
+        bool wants = any && g_players[k].wants_next(g_options.controls, g_plan.port[g_at[k]] == JoyPlan::HERE ? ADVANCE : GAMECUBE, h);
+        if (!k) for (const Press &p : g_presses) wants |= p.buttons & k_next && pressed(p);
+        if (wants && !g_handing[k]) for (u32 j = 1; j <= 4; j++) if (const u32 to = (g_at[k] + j) % 4; to == k || (g_plan.port[to] == JoyPlan::HERE && nobody_at(to, k))) { go_at(k, to); break; }
+        g_handing[k] = wants;
+    }
+    static bool held;
+    if (next && !std::exchange(held, next)) {
+        const u32 n = std::popcount(g_plan.mask(JoyPlan::HERE));
+        u32 &l = g_options.layout[n - 1];
+        l = (l + 1) % screens::count(n), g_layout_changed = true;
+    }
+    held = next;
+    int x = 0, y = 0;
+    const bool touched = any && pads::touched(x, y);
+    if (touched && !g_was_touched) {
+        const u32 own = g_options.controls.own;
+        const auto in = [&](const Place &p) { return x * 3 >= p.x * 2 && x * 3 < (p.x + p.w) * 2 && y * 3 >= p.y * 2 && y * 3 < (p.y + p.h) * 2; };
+        u32 n = 0, to = in(g_beside.game) ? own : 4;
+        for (u32 k = 0; k < 4; k++) if (g_plan.port[k] == JoyPlan::HERE && in(g_beside.advance[n++]) && (k == own || nobody_at(k, own))) to = k;
+        if (to < 4) go_at(own, to);
+    }
+    g_was_touched = touched;
+}
+static void press_advances(System &s) {  // for the next field of theirs
+    for (u32 port = 0; port < 4; port++) if (g_plan.port[port] == JoyPlan::HERE) {
+        u32 keys = 0;
+        for (u32 k = 0; k < 4; k++) if (g_at[k] == port) keys |= g_players[k].advance(g_options.controls, hand_of(k));
+        if (g_at[0] == port) for (const Press &p : g_presses) if (pressed(p)) {
+            static const std::pair<u16, u32> is[] = {{Pad::A, 1}, {Pad::B, 2}, {Pad::X, 4}, {Pad::START, 8}, {Pad::RIGHT, 16}, {Pad::LEFT, 32}, {Pad::UP, 64}, {Pad::DOWN, 128}, {Pad::R, 256}, {Pad::L, 512}};
+            for (auto [from, to] : is) if (p.buttons & from) keys |= to;
+        }
+        s.joy->press(port, keys);
+    }
+}
+static void use_ports(System &s) {
+    const JoyPlan p = g_options.plan(s.wii);
+    if (p == g_plan) return;
+    g_plan = p;
+    if (s.joy) s.joy->change(p);
+    else if (p.mask()) if (JoyLink *l = new_gba_link()) s.joy.reset(new Joy(l, p, true));
+    sound::advances = p.mask(JoyPlan::HERE) ? s.joy.get() : nullptr;
+}
+static void read_pad(int port, Pad &p) {
+    if (port && !g_presses.empty()) return void(p = {});  // (a test's keys: whoever else is there isn't in it)
+    if (!port) pads::update();
+    const controls::Kind kind = g_options.controls.of(port, g_wii);
+    controls::Hand h = hand_of(port);
+    if (g_at[port] != (u32)port) h.buttons = 0, h.stick[0][0] = h.stick[0][1] = h.stick[1][0] = h.stick[1][1] = 0;  // (they're elsewhere)
+    g_players[port].gamecube(g_options.controls, h, p);
+    if (kind != controls::GAMECUBE) p = {};
+    else if (!port && !g_at[0]) for (const Press &k : g_presses) if (pressed(k)) {
+        p.buttons |= k.buttons & ~k_next;
+        if (k.x) p.x = 128 + k.x;
+        if (k.y) p.y = 128 + k.y;
+        if (k.buttons & Pad::L) p.l = 255;
+        if (k.buttons & Pad::R) p.r = 255;
+    }
+}
+static void read_wii_pad(int n, WiiPad &p) {
+    if (n && !g_presses.empty()) return void(p = {});
+    if (!n) pads::update();
+    controls::Hand h = pads::hand(n, g_options.controls);
+    if (!n && g_kind >= 0 && g_system) for (const Press &k : g_presses) if (pressed(k)) {
+        using namespace controls;
+        static const std::pair<u16, u32> is[] = {{Pad::A, A}, {Pad::B, B}, {Pad::X, X}, {Pad::Y, Y}, {Pad::UP, UP}, {Pad::DOWN, DOWN}, {Pad::LEFT, LEFT}, {Pad::RIGHT, RIGHT}, {Pad::L, ZL}, {Pad::R, ZR}, {Pad::Z, R}, {Pad::START, PLUS}};
+        for (auto [from, to] : is) if (k.buttons & from) h.buttons |= to;
+        if (k.x) h.stick[0][0] = k.x / 100.0f;
+        if (k.y) h.stick[0][1] = k.y / 100.0f;
+    }
+    g_players[n].wii(g_options.controls, g_options.controls.of(n, true), h, p);
+}
+
+// ---- the list
+static bool ends(const std::string &s, const char *with) { const size_t n = strlen(with); return s.size() > n && !strcasecmp(s.c_str() + s.size() - n, with); }
+// Why a program can't go on. (By the system's own dialog: the list's text, drawn in a window something else has used, is cut off by the system within
+// a tenth of a second.)
+static void tell(const std::string &why) {
+    ErrorApplicationConfig c;
+    if (R_SUCCEEDED(errorApplicationCreate(&c, why.c_str(), nullptr))) errorApplicationShow(&c);
+}
+// ---- the screen, 1920x1080. The first Switch's own has 720 lines: in its player's hands only those are drawn, for the graphics chip has less time there
+static bool g_docked = true;
+static u32 g_lines = 1080;
+static int on_screen(int v) { return v * (int)g_lines / 1080; }
+static bool look_where() {  // true: it was put in its dock, or taken from it
+    const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
+#ifndef __SWITCH2__
+    g_lines = docked || g_display ? 1080 : 720;
+#endif
+    return std::exchange(g_docked, docked) != docked;
+}
+// What's said over the game's picture
+static void write_name(Renderer &r, const std::string &text) {
+    const readings::Drawn d = readings::draw({{ui::plain_name(text, 60)}}, on_screen(24), 0xC0000000);
+    r.name((const u8 *)d.px.data(), d.w, d.h);
+}
+static void write_note(Renderer &r, const std::string &text) {
+    std::vector<readings::Line> l;
+    if (!text.empty()) for (std::string &t : ui::wrap(ui::plain_name(text, 200).c_str(), 56 * 16)) l.push_back({std::move(t)});
+    const readings::Drawn d = readings::draw(l, on_screen(32), 0xFF202020);
+    r.note(d.w ? (const u8 *)d.px.data() : nullptr, d.w, d.h);
+}
+// The clock on the wall, as the programs have it: seconds since 1970, but here and not in Greenwich
+static s64 ahead() {
+    TimeCalendarTime day;
+    TimeCalendarAdditionalInfo more;
+    return R_SUCCEEDED(timeToCalendarTimeWithMyRule((u64)time(nullptr), &day, &more)) ? more.offset : 0;
+}
+// ---- the menus
+static FrontHost front_host() {
+    FrontHost h;
+    h.home = k_home, h.root = "sdmc:", h.other_theme = "sdmc:/3ds-nx/theme.txt";
+    if (const ConsoleFont &f = consoleGetDefault()->font; f.tileWidth == 16 && f.tileHeight == 16 && !f.asciiOffset && f.numChars >= 256) h.font = (const u16 *)f.gfx;
+    h.read = [](u32 &held, Touch &t) { return pads::update(), held = pads::anybody(), t.on = pads::touched(t.x, t.y), appletMainLoop(); };
+    h.sound = [](const s16 *p, u32 n, u32 rate) { sound::put(p, n, rate); };
+    h.sounding = [] { return sound::head - sound::tail; };
+    h.docked = [] { return look_where(), g_docked; };
+    h.arrange = pads::arrange, h.link = k_together, h.now = [] { return (s64)time(nullptr) + ahead(); };
+    return h;
+}
+
+// The clocks, in MHz: the processor's, the graphics chip's and the memory's. They're only read: 0 where the system doesn't say
+static void read_clocks(u32 (&mhz)[3]) {
+    mhz[0] = mhz[1] = mhz[2] = 0;
+#ifndef __SWITCH2__
+    if (R_FAILED(clkrstInitialize())) return;
+    const PcvModuleId of[3] = {PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC};
+    for (int k = 0; k < 3; k++) if (ClkrstSession c; R_SUCCEEDED(clkrstOpenSession(&c, of[k], 3))) clkrstGetClockRate(&c, &mhz[k]), clkrstCloseSession(&c), mhz[k] = (mhz[k] + 500000) / 1000000;
+    clkrstExit();
+#endif
+}
+static void tell_clocks() {  // (for the log: what a measurement was made with)
+    u32 mhz[3];
+    read_clocks(mhz);
+    if (mhz[0]) LOG("[clocks] processor %u MHz, graphics %u, memory %u; %s\n", mhz[0], mhz[1], mhz[2], g_docked ? "docked" : "handheld");
+}
+
+// ---- what's measured, at the picture's corner (front/readings.h): twice a second
+extern "C" char *fake_heap_start, *fake_heap_end;
+// How long each core has had nothing to do. The system says it only of the core that asks: a thread goes to the other two when it's told
+namespace cores {
+struct Seen { u64 idle = 0, at = 0; bool known = false; };
+static Seen seen[3];
+static std::mutex mutex;
+static UEvent ask;
+static std::atomic<bool> on;
+static Thread thread;
+static void here() {
+    Seen s;
+    s.known = R_SUCCEEDED(svcGetInfo(&s.idle, InfoType_IdleTickCount, INVALID_HANDLE, ~0ull)), s.at = armGetSystemTick();
+    const u32 k = svcGetCurrentProcessorNumber();
+    std::unique_lock l(mutex);
+    if (k < 3) seen[k] = s;
+}
+static void go_round(void *) {
+    while (R_SUCCEEDED(waitSingle(waiterForUEvent(&ask), ~0ull)) && on)
+        for (u32 k = 1; k < 3; k++) if (R_SUCCEEDED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, k, 1 << k))) here();
+}
+static void look(u32 (&busy)[3]) {  // in a hundred, between the last two times: those of the others are as old as the last call
+    static Seen last[3];
+    if (!on) {
+        ueventCreate(&ask, true), on = true;
+        if (R_FAILED(threadCreate(&thread, go_round, nullptr, nullptr, 0x2000, 0x2A, 1))) on = false;
+        else if (R_FAILED(threadStart(&thread))) threadClose(&thread), on = false;
+    }
+    here();
+    std::unique_lock l(mutex);
+    for (u32 k = 0; k < 3; k++) {
+        const Seen &a = last[k], &b = seen[k];
+        const u64 took = b.at - a.at;
+        busy[k] = a.known && b.known && took && armTicksToNs(took) < 2000000000 ? 100 - std::min<u64>(100, (b.idle - a.idle) * 100 / took) : ~0u;
+        last[k] = b;
+    }
+    if (on) ueventSignal(&ask);
+}
+static void stop() { if (on.exchange(false)) ueventSignal(&ask), threadWaitForExit(&thread), threadClose(&thread); }
+}  // namespace cores
+
+static void measure(System &s) {
+    static u64 last;
+    static u32 fields, drawn, made, looks;
+    static bool there;
+    static readings::Measured m;
+    Renderer &r = *s.gx->render;
+    const Options &o = g_options;
+    if (!o.show_fps && !o.show_size && !o.show_stats) { if (std::exchange(there, false)) r.readings(nullptr, 0, 0); last = 0; return; }
+    if (last && s.frames - fields < 30) return;
+    const u64 now = armGetSystemTick(), took = now - last;
+    const double seconds = armTicksToNs(took) / 1e9;
+    const bool good = last && seconds < 2;  // (not after a stop)
+    if (good) {
+        m.shown = (r.drawn - drawn) / seconds, m.made = (r.made_between - made) / seconds, m.speed = (s.frames - fields) * s.field_seconds() / seconds;
+        m.quarters = r.size(), m.largest = 4 * g_drawn;
+    }
+    if (o.show_stats) {
+        cores::look(m.core);
+        if (looks++ % 2 == 0) {
+            u32 mhz[3];
+            read_clocks(mhz), m.cpu = mhz[0], m.gpu = mhz[1], m.memory = mhz[2];
+            // (the system's count has the whole heap in it, taken at the start: that less the heap, and what malloc has handed out)
+            u64 used = 0, all = 0;
+            svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0), svcGetInfo(&all, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+            const u64 heap = fake_heap_end - fake_heap_start, given = mallinfo().uordblks;
+            m.used = (used >= heap && given <= heap ? used - heap + given : used) >> 20, m.all = all >> 20;
+        }
+#ifndef __SWITCH2__
+        static u32 fd, state;  // (state 0: not tried, 1: it's open, 2: refused)
+        if (!state) state = R_SUCCEEDED(nvOpen(&fd, "/dev/nvhost-ctrl-gpu")) ? 1 : 2;
+        u32 load = 0;
+        m.chip = state == 1 && R_SUCCEEDED(nvIoctl(fd, 0x80044715, &load)) ? std::min(100u, load / 10) : ~0u;  // (tenths of a percent)
+#endif
+    }
+    last = now, fields = s.frames, drawn = r.drawn, made = r.made_between;
+    if (!good) return;
+    const readings::Drawn d = readings::draw(readings::lines(m, o.show_fps, o.show_size, o.show_stats), on_screen(24));
+    r.readings(d.w ? (const u8 *)d.px.data() : nullptr, d.w, d.h), there = true;
+}
+
+// ---- the renderer: deko3d, or OpenGL where there isn't
+static std::atomic<u64> g_longest, g_showing;  // the longest wait for the screen in the painter, and all of them
+static Renderer *start_renderer(u32 scale) {
+    g_longest = g_showing = 0;
+    static u64 asked;
+    const auto waited = [] { const u64 t = armGetSystemTick() - asked; g_longest = std::max(g_longest.load(), t), g_showing += t; };
+#ifndef __SWITCH2__
+    if (!g_gl) if (Painter *p = new_dk_painter(scale, nwindowGetDefault(), [] { asked = armGetSystemTick(); }, waited)) return LOG("[dk] deko3d, %ux\n", scale), new_renderer(p);
+#endif
+    if (!g_display && !start_gl()) return nullptr;
+    return new_gl_renderer(scale, [=] {
+        asked = armGetSystemTick();
+        eglSwapBuffers(g_display, g_surface);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0), glClear(GL_COLOR_BUFFER_BIT), glFlush();  // (the next buffer is waited for here, not in what's painted next)
+        waited();
+    });
+}
+
+// ---- the list, and the window before a game
+struct Chosen { std::string path, title; std::vector<u32> wait; std::unique_ptr<Together> together; };  // wait: what's on the screen until it starts
+static Script g_script;                                              // (tests: what's pressed in the list, as the PC's --front has it)
+static Chosen choose() {
+    Chosen c;
+    System &s = *new System(false);
+    Renderer *const r = s.gx->render = start_renderer(2);
+    if (!r) return delete &s, tell("The screen can't be drawn on here."), Chosen{};
+    r->remember(k_home + "/cache/programs.bin");
+    FrontHost h = front_host();
+    u32 pictures = 0;
+    u64 last = armGetSystemTick(), worst = 0;
+    if (!g_script.presses.empty()) h.read = [&, read = h.read](u32 &held, Touch &t) {  // (and how long each picture takes)
+        const u64 now = armGetSystemTick();
+        worst = std::max(worst, now - last), last = now;
+        if (++pictures % 60 == 0) LOG("[front] %u: %.1f ms at worst\n", pictures, armTicksToNs(worst) / 1e6), worst = 0;
+        const bool on = read(held, t);
+        return g_script.next(held, t), on;
+    };
+    sound::start();
+    {
+        const Stage stage{s, 1920, 1080};
+        Front front(stage, h);
+        c.path = front.choose();
+        if (!c.path.empty()) c.title = front.name(c.path), c.wait = front.wait(c.path), stage.show(nullptr, c.wait.data()), c.together = std::move(front.together);
+    }
+    sound::stop(), r->finish();
+    delete &s, delete r;
+    memory::clear();  // (the program finds it as it was)
+    return c;
+}
+
+// ---- for tests: the scenes in the folder of that name, recorded by the PC, drawn and kept, to compare one painter's with another's
+static std::string play_scenes() {
+    const std::string from = k_home + "/scenes/";
+    std::vector<std::string> names;
+    if (DIR *d = opendir(from.c_str())) {
+        while (dirent *e = readdir(d)) if (ends(e->d_name, ".gx")) names.push_back(e->d_name);
+        closedir(d);
+    }
+    for (const std::string &n : names) {
+        memory::clear();
+        System &s = *new System(n[0] == 'w');
+        Renderer *r = s.gx->render = start_renderer(g_scale ? g_scale : 2);
+        if (!r) return "Nothing draws here.";
+        r->remember(from + "programs.bin");
+        Picture p;
+        FILE *f = fopen((from + n + ".show").c_str(), "rb");
+        bool good = f && fread(&p, sizeof p, 1, f) == 1;
+        if (f) fclose(f);
+        // (the first plays make its programs; the last four are measured)
+        u64 chip = 0, t0 = 0;
+        for (u32 k = 0; good && k < 10; k++) {
+            if (k == 6) chip = r->chip, t0 = r->painting;
+            if ((good = s.gx->play((from + n).c_str()))) s.gx->flush(), r->present(s, p.addr, p.stride, p.width, p.on ? p.height : 0, 1440, 1080, 240), r->finish();
+        }
+        if (good) r->keep(from + n + (g_display ? ".gl" : ".dk")), r->finish();
+        if (good && !g_display) LOG("[scene] %s: the chip %.2f ms, painting %.2f\n", n.c_str(), (r->chip - chip) / 4e6, armTicksToNs(r->painting - t0) / 4e6);
+        LOG("[scene] %s: %s, %u programs, %u textures\n", n.c_str(), good ? "drawn" : "not read", r->programs.load(), r->textures);
+        delete &s, delete r;
+    }
+    return "The scenes were drawn.";
+}
+
+static void use_filter(Renderer &r) { const Filter *f = filters::find(g_options.filter); r.filter(f ? f->text : ""); }
+static void use_sizes(Renderer &r) {
+    g_drawn = g_scale ? g_scale : g_options.scale(g_docked);
+    r.largest(g_drawn), r.sized(g_options.least(g_drawn)), r.slanted(g_options.samples());
+}
+static u32 g_x = 240, g_w = 1440;  // the picture's place on a screen of 1920x1080, all of its height
+static void show(System &s, const Picture &p) { s.gx->render->present(s, p.addr, p.stride, p.width, p.on ? p.height : 0, on_screen(g_w), g_lines, on_screen(g_x)); }
+// What there is beside the picture: this console's Advances, or a picture of the player's own
+static void use_screens(Renderer &r) {
+    int at[4] = {(int)g_x * 2 / 3, 0, (int)g_w * 2 / 3, 720};
+    g_beside = {};
+    if (const u32 n = std::popcount(g_plan.mask(JoyPlan::HERE))) {
+        g_beside = screens::places(n, g_options.layout[n - 1], g_options.mirrored, g_w == 1920);
+        Beside b = g_beside;
+        const auto here = [](Place &p) { p.x = on_screen(p.x), p.y = on_screen(p.y), p.w = on_screen(p.w), p.h = on_screen(p.h); };
+        here(b.game);
+        for (u32 k = 0; k < n; k++) here(b.advance[k]);
+        r.around(nullptr, on_screen(1920), g_lines), r.beside(&b, g_lines);
+        const Place &g = g_beside.game;
+        at[0] = g.x * 2 / 3, at[1] = g.y * 2 / 3, at[2] = g.w * 2 / 3, at[3] = g.h * 2 / 3;
+    } else {
+        Around a;
+        a.x = at[0], a.w = at[2];
+        const bool is = !g_options.around.empty() && around::read(g_options.around, a, g_w == 1920);
+        r.beside(nullptr, g_lines), r.around(is ? &a : nullptr, on_screen(1920), g_lines);
+        at[0] = a.x, at[1] = a.y, at[2] = a.w, at[3] = a.h;
+    }
+    std::copy(at, at + 4, pads::place);
+}
+// The picture's shape: at the start, and when the menu closes over the game. (Not at once behind it: the picture there was drawn with the other one.)
+// What the program can see of it is the room's when others play; and a Wii's looks at it once, as it starts
+static void use_shape(System &s, Together *others) {
+    const Together::Setup room = others ? others->setup() : Together::Setup{};
+    if (!s.wii) s.set_widen(others ? room.widen : g_options.shape == Options::MORE), s.gx->render->widen = s.widen, s.wide = s.widen || g_options.shape == Options::STRETCHED;
+    else if (!s.frames) s.wide = others ? room.wide : g_options.wide(true);
+    g_w = s.wide ? 1920 : 1440, g_x = (1920 - g_w) / 2;
+}
+static bool g_lan_taken;  // the console's own network is the one with those it plays together with
+static u32 g_linked;      // Toronja Link, as it was asked for last
+static void use_link(System &s) {
+    const bool others = g_lan_taken || (g_plan.mask(JoyPlan::AWAY) && g_plan.wireless);
+    const u32 want = g_options.link == 2 && others ? 0 : g_options.link;
+    if (g_options.link && !want) LOG("[link] the console's own network is taken by the others\n");
+    if (want == g_linked) return;
+    s.gx->render->share(nullptr), pads::linked = nullptr, g_link.reset();
+    if ((g_linked = want)) g_link.reset(new_link(want == 2)), s.gx->render->share(g_link.get()), pads::linked = [](controls::Hand &h) { return g_link && g_link->hand(h); };
+}
+static constexpr u32 k_leaves = 90;  // + and - held this many pictures leave the program: less, and it's its settings that open
+static void use_loudness(System &s) { sound::loud = g_options.unheard ? 0 : 0.8f, s.remotes_loud = g_options.remotes_silent ? 0 : 0.6f; }
+
+// The program stops, and its settings are shown over its last picture until they're closed. True: it's left
+static bool stop(System &s, const Picture &p, const Chosen &c, Together *others) {
+    Renderer &r = *s.gx->render;
+    std::string filter = g_options.filter;
+    r.finish(), s.mixer.finish(), r.as_is = true, r.hurry = false;
+    FrontHost h = front_host();
+    u32 held = 0, n = 0, measuring = 0;
+    float cost = 0;
+    h.read = [&, read = h.read](u32 &b, Touch &t) { const bool on = read(b, t); return held = pads::leaving() ? held + 1 : 0, on && held <= k_leaves; };
+    h.filter_cost = [&] { return cost; }, h.alike = others;
+    const int asked = Front::settings(h, g_options, c.path, s.wii, true, c.title, [&](const u32 *over) {
+        if (g_options.filter != filter) filter = g_options.filter, use_filter(r), measuring = 8, cost = 0;  // (what it takes is seen some pictures later)
+        if (over) r.note((const u8 *)over, 1280, 720, true);
+        if (over || measuring) show(s, p), r.finish();
+        else svcSleepThread(16000000);
+        if (measuring && !--measuring) cost = (r.chip_showing / 100000) / 10.0f;
+        if (s.joy && n++ % 2) s.joy->still();
+    });
+    r.as_is = false, r.between = g_options.between, r.note(nullptr, 0, 0);
+    look_where(), use_sizes(r);
+    if (!others) {
+        // (one of them may be about to use the network another had)
+        const JoyPlan p = g_options.plan(s.wii);
+        if (p.mask(JoyPlan::AWAY) && p.wireless && g_linked == 2) s.gx->render->share(nullptr), pads::linked = nullptr, g_link.reset(), g_linked = 0;
+        use_ports(s);
+        if (s.joy && g_options.link != g_linked) s.joy->settle();
+    }
+    use_link(s), use_shape(s, others), use_screens(r), use_loudness(s);
+    for (controls::Player &w : g_players) w.settling = 30;
+    return asked == Menu::LEAVE;
+}
+
+// ---- one program, until it's left. What went wrong, or nothing
+static std::string play(Chosen &chosen) {
+    const std::string &path = chosen.path, name = short_name(path);
+    const bool program = ends(name, ".dol") || ends(name, ".elf");
+    std::unique_ptr<Disc> disc;
+    std::string why;
+    if (!program && !(disc = open_disc(path, k_home + "/common.key", why))) return why;
+    System &s = *new System(disc && disc->wii);
+    g_system = &s;
+    s.disc = disc.get(), s.worker.background = s.keeper.background = s.mixer.background = true, s.mixer.starts = beside_painter, s.mixer.waited = &g_spent.mixing;
+    look_where();
+    s.gx->render = start_renderer(g_drawn = g_scale ? g_scale : g_options.scale(g_docked));
+    if (!s.gx->render) return "OpenGL doesn't start here.";
+    // With others, what the program can see of this console is what all have
+    Together *const others = chosen.together && chosen.together->what() == Together::ALIKE ? chosen.together.get() : nullptr;
+    s.same = others, use_shape(s, others);
+    if (chosen.together && !others) s.lan_on(*chosen.together);
+    g_lan_taken = chosen.together && chosen.together->way() == Together::WIRELESS;
+    look_where();  // (whether there's OpenGL is known now)
+    if (!chosen.wait.empty()) s.gx->render->note((const u8 *)chosen.wait.data(), 1280, 720, true), s.gx->render->present(s, 0, 1280, 640, 0, on_screen(1440), g_lines, on_screen(240)), s.gx->render->finish();
+    s.gx->render->between = g_options.between, use_sizes(*s.gx->render);
+    Host h;
+    h.saves = k_home + "/saves/" + (disc ? std::string(disc->id) : path.substr(path.rfind('/') + 1));
+    mkdir(h.saves.c_str(), 0777);
+    const std::string programs = h.saves + "/programs.bin";
+    if (others) h.saves = others->saves();
+    if (chosen.together) g_options.wireless = 0;  // (the consoles' own network is taken)
+    ui::g_font = front_host().font;
+    h.sound = [](const s16 *p, u32 n, u32 rate) { sound::put(p, n, rate); if (g_link) g_link->sound(p, n, rate); };
+    h.pad = read_pad, h.wii_pad = read_wii_pad, g_wii = s.wii, pads::sensors(true);
+    if (others) {
+        others->held = read_pad, others->held_remote = read_wii_pad;
+        h.pad = [=](int k, Pad &p) { if (!others->pad(k, p)) read_pad(k, p); };
+        h.wii_pad = [=](int k, WiiPad &p) { if (!others->remote(k, p)) read_wii_pad(k, p); };
+    }
+    h.console = [](const char *t, u32 n) { LOG("[program] %.*s", (int)n, t); };
+    u64 held = 0, ticks = armGetSystemTick(), busy = 0, worst = 0, since = ticks, late = 0;
+    u64 painted = 0, waited = 0, chip = 0, painted_before = 0, waited_before = 0;
+    u64 last_wait = 0;  // for the reader, at the field's end
+    Spent before;
+    u32 drew = 0;
+    u32 note_until = 0, layout_until = 0;
+    Picture last{};
+    // The others are waited for: this console isn't stuck, and its player can go
+    if (others) others->waiting = [&, told = std::string(), gone = 0u, from = 0u](const std::string &w) mutable {
+        Renderer &r = *s.gx->render;
+        if (from != s.frames) from = s.frames, told.clear(), gone = 0;
+        s.gx_now();
+        if (w != told) told = w, write_note(r, w + " (Hold + and - to leave)"), note_until = s.frames + 1;
+        r.finish(), r.as_is = true, show(s, last), r.finish(), r.as_is = false;
+        pads::update(), gone = pads::leaving() ? gone + 1 : 0;
+        return gone < k_leaves && appletMainLoop();
+    };
+    h.present = [&](const Picture &p) {
+        last = p;
+        if (chosen.together) if (const std::string w = chosen.together->said(); !w.empty()) write_note(*s.gx->render, w), note_until = s.frames + 240;
+        if (g_link) if (const std::string w = g_link->said(); !w.empty()) write_note(*s.gx->render, w), note_until = s.frames + 240;
+        if (s.joy) if (const std::string w = s.joy->said(); !w.empty()) LOG("[gba] %s\n", w.c_str()), write_note(*s.gx->render, w), note_until = s.frames + 240;
+        if (!g_said_at.empty()) write_note(*s.gx->render, std::exchange(g_said_at, {})), note_until = s.frames + 120;
+        if (note_until && s.frames >= note_until) note_until = 0, s.gx->render->note(nullptr, 0, 0);
+        if (const u32 n = std::popcount(g_plan.mask(JoyPlan::HERE)); std::exchange(g_layout_changed, false) && n)
+            use_screens(*s.gx->render), write_name(*s.gx->render, screens::name(n, g_options.layout[n - 1])), layout_until = s.frames + 150;
+        if (layout_until && s.frames >= layout_until) {  // (kept once they've stopped at one)
+            layout_until = 0, s.gx->render->name(nullptr, 0, 0);
+            s.keeper.post([o = g_options, to = settings_file(front_host(), path)] { o.save(to); });
+        }
+        if (prof::from && s.frames == prof::from) prof::start();
+        const u64 t0 = armGetSystemTick(), read_by_now = g_spent.reader;
+        s.gx_now();
+        if (g_record && s.frames == g_record) s.gx->record((k_home + "/scene.gx").c_str());
+        if (s.gx->recording && s.frames == g_record + 8) {
+            fclose(s.gx->recording), s.gx->recording = nullptr;
+            if (FILE *f = fopen((k_home + "/scene.gx.show").c_str(), "wb")) fwrite(&p, sizeof p, 1, f), fclose(f);
+        }
+        Renderer &r = *s.gx->render;
+        last_wait += g_spent.reader - read_by_now;
+        if (look_where()) use_sizes(r), use_screens(r);
+        if (const u32 here = g_plan.mask(JoyPlan::HERE)) {
+            static std::vector<u32> px;
+            for (u32 k = 0, n = 0; k < 4; k++) if (here >> k & 1) { if (s.joy->picture(k, px)) r.advance(n, px.data()); n++; }
+        }
+        measure(s);
+        s.gx->flush(), show(s, p);
+        const u64 now = armGetSystemTick();
+        const u64 painting = r.painting;
+        if (const auto ms = [](u64 t) { return armTicksToNs(t) / 1e6; }; ms(now - ticks) > 60)  // (a stop that's felt: whose it was)
+            LOG("[slow] field %u: %.0f ms, %.0f of them for the painter, who painted for %.0f: graphics %.0f, of it textures %.0f; translating %.0f; waiting for the disc %.0f; %u programs so far\n", s.frames, ms(now - ticks), ms(r.waited - waited_before), ms(painting - painted_before),
+                ms(g_spent.graphics - before.graphics), ms(g_spent.textures - before.textures), ms(g_spent.translating - before.translating), ms(g_spent.disc - before.disc), r.programs.load());
+        waited_before = r.waited, painted_before = painting;
+        busy += t0 - ticks, worst = std::max(worst, t0 - ticks), late += armTicksToNs(t0 - ticks) > 16600000;
+        ticks = now;
+        const bool advances = g_plan.mask(JoyPlan::HERE);
+        if (!s.wii && (s.frames % 2 || advances)) pads::update();
+        if (advances) hand_on(), press_advances(s);
+        const bool leaving = pads::leaving();
+        if ((leaving && !held) || (g_link && g_link->menu())) {
+            if (others) others->stopped(true);
+            held = stop(s, p, chosen, others) ? k_leaves + 1 : 1, ticks = armGetSystemTick();
+            if (others) others->stopped(false);
+            if (!pads::leaving() && held <= k_leaves) held = 0;
+        } else held = leaving ? held + 1 : 0;
+        if (held > k_leaves || !appletMainLoop()) s.quit = true;
+        if (s.frames % 1800 == 300) tell_clocks();
+        if (s.frames % 300 == 0) {  // (what isn't graphics is the program's code; drawing is the part of graphics in OpenGL)
+            const Spent &p = g_spent;
+            const auto each = [](u64 t) { return armTicksToNs(t) / 300e6; };
+            LOG("[speed] field %u: %.1f a second, %.2f ms of work each (worst %.1f, %llu over 16.6): sending graphics %.2f, waiting for their reader %.2f (%.2f here; %.1f times told late), who took %.2f, of it drawing %.2f, of it textures %.2f (%u KB read); waiting for the painter %.2f, who paints %.2f; the graphics chip %.2f; %u vertices; translating %.2f (%u); %u draws, %u copies, %u reads back; %u programs, %u textures, %u MB of code, %u accesses in it not to memory, done %.0f times; showing at worst %.1f; sound dry %u times, %u dropped, waited for %.2f ms\n",
+                s.frames, 300e9 / armTicksToNs(ticks - since), each(busy), armTicksToNs(worst) / 1e6, (unsigned long long)late, each(p.walking), each(p.reader), each(last_wait), p.told_late / 300.0, each(p.graphics), each(p.drawing), each(p.textures), (u32)(p.hashed / 300 >> 10), each(r.waited - waited), each(painting - painted - std::min(painting - painted, g_showing.exchange(0))), (r.chip - chip) / 300e6, p.vertices / 300, each(p.translating), p.translated,
+                p.draws / 300, p.copies / 300, p.peeks / 300, r.programs.load(), r.textures, s.code.size >> 20, s.code.sites_away, p.away / 300.0, armTicksToNs(g_longest.exchange(0)) / 1e6, sound::dry.exchange(0), sound::full.exchange(0), each(p.mixing));
+            if (g_link) g_link->fps = (u32)(0.5 + 300e9 / armTicksToNs(ticks - since));
+            if (u32 n = 0; g_options.smaller) { const u32 q = r.size(&n); LOG("[size] %u.%02u times the console's, changed %u times so far\n", q / 4, q % 4 * 25, n); }
+            if (r.between || g_options.skip) LOG("[pictures] %u left out so far; %u in between, %u not; %.2f ms of thinking each\n", r.skipped, r.made_between.load(), r.refused_between.load(), armTicksToNs(r.thinking_between) / 1e6 / std::max(1u, r.made_between + r.refused_between));
+            if (s.joy) LOG("[gba] waited for %.2f ms each\n", each(p.joy));
+            if (others) LOG("[together] %s\n", others->log().c_str());
+            if (!p.draws && drew) LOG("[stuck]\n"), s.tell_state();  // (nothing was drawn in five seconds)
+            drew = p.draws;
+            last_wait = busy = worst = late = 0, waited = r.waited, painted = painting, chip = r.chip, since = ticks, g_spent = {};
+        }
+        before = g_spent;
+    };
+    // The screen shows sixty pictures a second and is waited for: that keeps the time. Not for a European program's fifty: they're held to their own
+    u64 due = 0, should = 0;
+    u32 left_out = 0;
+    double waited_for_them = 0;
+    h.present = [&, next = h.present](const Picture &p) {
+        // (what was waited for the others isn't this console being slow)
+        if (others) if (const u64 more = (others->waited - std::exchange(waited_for_them, others->waited)) * armGetSystemTickFreq()) should += more, due += more, ticks += more;
+        if (others && others->hurry()) return s.gx->render->unseen = true, next(p), void(s.gx->render->unseen = false);  // (too far behind them)
+        const u64 field = s.field_seconds() * armGetSystemTickFreq();
+        u64 now = armGetSystemTick();
+        // Late by more than a field, not counting the time of a load: what's drawn next may be left out
+        if (now > should + 4 * field) should = now;
+        should = std::min(should, now + 2 * field);
+        // (nothing waited for the screen if the last one was left out: the program would go faster than it should)
+        if (std::exchange(left_out, s.gx->render->skipped) != s.gx->render->skipped && now + field < should)
+            svcSleepThread(armTicksToNs(should - field - now)), ticks += armGetSystemTick() - now, now = armGetSystemTick();
+        should += field;
+        s.gx->render->late = now > should, s.gx->render->hurry = g_options.skip && now > should;
+        if (s.field_seconds() < 0.0175 || now > due + 4 * field) due = now;
+        else if (now < due) svcSleepThread(armTicksToNs(due - now)), ticks += armGetSystemTick() - now;  // (that's no work)
+        due += field;
+        next(p);
+    };
+    h.clock = others ? others->setup().clock : g_clock, h.ahead = ahead();
+    LOG("[time] %u\n", g_clock ? g_clock : (u32)time(nullptr));
+    s.host = h;
+    if (program) {
+        std::vector<u8> d;
+        if (FILE *f = fopen(path.c_str(), "rb")) {
+            fseek(f, 0, SEEK_END), d.resize(ftell(f)), rewind(f);
+            d.resize(fread(d.data(), 1, d.size(), f)), fclose(f);
+        }
+        s.boot_state();
+        if (!s.load_dol(d.data(), d.size())) return "This isn't a program for these consoles.";
+    } else if (!s.boot_disc()) return "The disc's program can't be loaded.";
+    if (!others) use_ports(s);  // (an Advance answers when it does: the others wouldn't see the same)
+    use_link(s), use_loudness(s);
+    if (!g_here) start_painter(s.gx->render), s.feeder->reader.background = true, s.gx->share.helper(!g_alone), s.chip_waits = g_alone;
+    s.gx->render->remember(programs);  // (that goes on while the code is translated)
+    const u64 t0 = armGetSystemTick();
+    use_filter(*s.gx->render);
+    s.translate_all();
+    use_screens(*s.gx->render);
+    LOG("[code] translated in %.2f s: %u bytes, %u of %u instructions left to C++\n", armTicksToNs(armGetSystemTick() - t0) / 1e9, s.code.size, s.code.rare_words, s.code.guest_words);
+    s.gx->render->note(nullptr, 0, 0);
+    sound::start(), appletSetMediaPlaybackState(true);  // (the screen isn't to dim for one who plays with an Advance or a telephone)
+    ticks = armGetSystemTick();
+    scribe::start();
+    while (!s.quit) s.run_frame();
+    scribe::stop();
+    cores::stop(), appletSetMediaPlaybackState(false), sound::stop(), sound::advances = nullptr, prof::stop(s.code);
+    s.gx_now(), stop_painter(s.gx->render), s.gx->render->share(nullptr), pads::linked = nullptr, g_link.reset();
+    g_system = nullptr;
+    Renderer *r = s.gx->render;
+    delete &s, memory::code = nullptr;  // (the memory cards are written)
+    chosen.together.reset();
+    if (!g_display) delete r;  // (deko3d gives the screen back)
+    return "";
+}
+
+// (tests: N-W:with, among the keys. N others come to this console's room, or, with 0, it goes to theirs; W: 1 console to console, 2 by the network)
+static bool go_together(Chosen &c) {
+    std::string why;
+    const auto d = open_disc(c.path, k_home + "/common.key", why);
+    if (!d) return false;
+    Together::Game g{c.title, disc_sum(*d), k_home + "/saves/" + d->id, d->wii};
+    mkdir(g.saves.c_str(), 0777), c.together.reset(new_together(g));
+    const s64 now = g_clock ? g_clock : (s64)time(nullptr) + ahead();
+    const u64 until = armGetSystemTick() + 60 * armGetSystemTickFreq();
+    return c.together && together_by_itself(*c.together, g_others, g_way, {now, g_options.wide(d->wii), !d->wii && g_options.shape == Options::MORE}, [&](const std::string &w) {
+        if (!w.empty()) LOG("[together] %s\n", w.c_str());
+        return appletMainLoop() && armGetSystemTick() < until;
+    }, g_lan ? Together::CABLE : Together::ALIKE);
+}
+
+// (a program named after ours, as nxlink --args or a forwarder gives it, starts at once: a file, or one of the games' folder)
+// Where nothing passes them (an emulator), tests write them in test.txt: a word, and the rest
+static char g_test[4096], *g_test_args[3];
+int main(int argc, char **argv) {
+    const std::string came = moved::bring("sdmc:/" BEFORE, k_home);
+    for (const char *d : {"", "/games", "/saves", "/settings", "/cache", "/pictures", "/gba"}) mkdir((k_home + d).c_str(), 0777);
+    scribe::file = fopen((k_home + "/log.txt").c_str(), "w");
+    std::set_terminate(unexpected);
+    LOG("Cachalote %s\n", VERSION);
+    if (!came.empty()) LOG("[moved] %s\n", came.c_str());
+    if (FILE *f = argc < 2 ? fopen((k_home + "/test.txt").c_str(), "r") : nullptr) {
+        if (fgets(g_test, sizeof g_test, f)) {
+            g_test[strcspn(g_test, "\r\n")] = 0;
+            g_test_args[0] = argc ? argv[0] : g_test + strlen(g_test), g_test_args[1] = g_test, argc = 2, argv = g_test_args;
+            if (char *const s = strchr(g_test, ' ')) *s = 0, g_test_args[argc++] = s + 1;
+        }
+        fclose(f);
+    }
+    nvInitialize();  // (one is kept from here to the end, however many times the screen is opened)
+    pads::start();
+    std::string why;
+    const char *const no = start_memory(argc < 3 || !strstr(argv[2], ":masks"), argc < 3 || !strstr(argv[2], ":small"));  // (tests: the other ways)
+    Chosen c;
+    bool left = false;
+    if (no) why = no;
+    else {
+        appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
+        std::string name = argc > 1 ? argv[1] : "";
+        if (name == "front") g_script.read(argc > 2 ? argv[2] : ""), argc = 1, name = "";
+        theme::load(k_home + "/theme.txt", "sdmc:/3ds-nx/theme.txt"), filters::open({k_home + "/filters", "sdmc:/3ds-nx/filters"}), around::open(k_home + "/pictures");
+        if (name.empty()) c = choose(), left = !c.path.empty();
+        else c.path = name[0] == '/' || name.find(':') != name.npos ? name : k_home + "/games/" + name, c.title = short_name(c.path);
+        if (!c.path.empty()) {
+            g_options = options_of(front_host(), c.path);
+            if (argc > 2) read_presses(argv[2]);
+            if (g_kind >= 0) g_options.controls.kind[0] = g_kind;
+            else if (!g_presses.empty() && g_options.controls.kind[0] != controls::ADVANCE) g_options.controls.kind[0] = controls::GAMECUBE;  // (what they press is its)
+            why = name == "scenes" ? play_scenes() : g_others >= 0 && !go_together(c) ? "The others weren't found." : play(c);
+            c.together.reset();  // (before the network it's on)
+        }
+        pads::sensors(false), stop_gl();
+    }
+    if (g_jit_on) jitClose(&g_jit);
+    memory::close_code(), memory::close();
+    if (!why.empty()) LOG("%s: %s\n", c.path.c_str(), why.c_str()), tell(why);
+    // One program for each start, its memory and its code go with the process: after one that was chosen in the list, the list again
+    if (left && appletMainLoop() && envHasNextLoad() && argc > 0 && argv[0][0]) envSetNextLoad(argv[0], (std::string("\"") + argv[0] + "\"").c_str());
+    switch_sockets_close(), nvExit();
+    if (scribe::file) fclose(scribe::file);
+    return 0;
+}

@@ -1,0 +1,235 @@
+// The console around the processor: its memory, its time and its registers. One System is one console running one program.
+#pragma once
+#include <functional>
+#include <atomic>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "../disc/disc.h"
+#include "worker.h"
+#include "../ppc/translate.h"
+
+struct Gx;
+struct Feeder;
+struct Joy;
+
+// the processor interface's interrupts (PI_INTSR, PI_INTMR)
+enum : u32 {
+    INT_ERROR = 1 << 0, INT_RSW = 1 << 1, INT_DI = 1 << 2, INT_SI = 1 << 3, INT_EXI = 1 << 4, INT_AI = 1 << 5, INT_DSP = 1 << 6, INT_MEM = 1 << 7,
+    INT_VI = 1 << 8, INT_PE_TOKEN = 1 << 9, INT_PE_FINISH = 1 << 10, INT_CP = 1 << 11, INT_IPC = 1 << 14,
+};
+
+struct Pad {  // a standard controller, as the serial interface sends it
+    enum : u16 { LEFT = 1, RIGHT = 2, DOWN = 4, UP = 8, Z = 0x10, R = 0x20, L = 0x40, A = 0x100, B = 0x200, X = 0x400, Y = 0x800, START = 0x1000 };
+    bool connected = false;
+    u16 buttons = 0;
+    u8 x = 128, y = 128, cx = 128, cy = 128, l = 0, r = 0;
+};
+
+struct WiiPad {  // a Wii Remote, and what's plugged into it
+    enum : u16 { LEFT = 0x100, RIGHT = 0x200, DOWN = 0x400, UP = 0x800, PLUS = 0x1000, TWO = 1, ONE = 2, B = 4, A = 8, MINUS = 0x10, HOME = 0x80 };
+    enum : u16 { C_RIGHT = 0x8000, C_DOWN = 0x4000, C_L = 0x2000, C_MINUS = 0x1000, C_HOME = 0x800, C_PLUS = 0x400, C_R = 0x200, C_ZL = 0x80, C_B = 0x40, C_Y = 0x20, C_A = 0x10, C_X = 8, C_ZR = 4, C_LEFT = 2, C_UP = 1 };
+    enum Plugged : u8 { NONE, NUNCHUK, CLASSIC };
+    bool connected = false, pointing = false, c = false, z = false;
+    Plugged plugged = NONE;
+    u16 buttons = 0, classic = 0;                   // classic: a Classic Controller's
+    float point_x = 0, point_y = 0;                 // where it points: -1 to 1 over the screen, up is more
+    float lean_x = 0, lean_z = 1;                   // which way is up for it: to its left, and its top
+    float stick_x = 0, stick_y = 0;                 // the Nunchuk's, or the Classic Controller's left one
+    float right_x = 0, right_y = 0;                 // and its right one
+    float force[3]{0, 0, 1}, nunchuk_force[3]{0, 0, 1};  // in g, to the left, back and up: at rest, face up
+};
+
+struct Picture {  // what the video interface shows
+    u32 addr = 0, stride = 0, width = 0, height = 0;  // in the external frame buffer: YUYV, stride in bytes
+    bool on = false;
+};
+
+// what a platform gives: the PC's runner (pc/) or the console's program (switch/)
+struct Host {
+    std::function<void(const Picture &)> present;            // once a field
+    std::function<void(const s16 *stereo, u32 frames, u32 rate)> sound;
+    std::function<void(int port, Pad &)> pad;
+    std::function<void(int number, WiiPad &)> wii_pad;
+    std::function<void(const char *text, u32 n)> console;    // what programs write to the serial console
+    s64 clock = 0;                                           // the time it starts at, in seconds since 1970; 0: now's
+    s64 ahead = 0;                                           // and what the clock on the wall is ahead of Greenwich's, for now's
+    std::string saves;                                       // a folder for memory cards, settings and the Wii's memory; none: nothing kept
+};
+
+struct System;
+// The same program on several consoles, step by step alike (net/together.h). What isn't the same on all of them, whoever asks for it, goes by here
+struct Same {
+    virtual ~Same() = default;
+    virtual void field(System &s) = 0;           // a field begins: its controllers, Host::pad's and Host::wii_pad's. It may wait for the others
+    virtual u32 peek(System &s, u32 at) = 0;     // a pixel read back: each console's chip draws it its own way
+};
+
+struct System {
+    explicit System(bool wii);
+    ~System();
+    Cpu cpu{};
+    Code code;
+    const bool wii;
+    u8 *mem = nullptr;     // Cpu::mem
+    u8 *aram = nullptr;    // the GameCube's 16 MB of audio memory
+    Gx *gx = nullptr;
+    Feeder *feeder = nullptr;
+    Gx &gx_now();          // with all that was sent to it read: it may be another core's until then
+    Disc *disc = nullptr;
+    Host host;
+    bool reference = false;  // instructions one by one (ppc_step), not translated: the PC's way, and the check's
+    bool quit = false;
+    Same *same = nullptr;    // (set before it starts)
+    bool settled() const;    // nobody else is writing in memory now, and all consoles would say the same
+
+    // ---- time, in processor cycles
+    u32 hz() const { return wii ? 729000000 : 486000000; }
+    u64 time() const { return cpu.now + (cpu.slice - cpu.cycles); }
+    enum Event { E_VIDEO, E_BEAM, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, EVENTS };
+    static constexpr u64 NEVER = ~0ull;
+    u64 at[EVENTS];
+    void schedule(Event e, u64 in);  // cycles from now
+    void run_until(u64 t);
+    void tell_state();
+    void run_frame();                // to the next field
+
+    // ---- programs
+    bool load_dol(const u8 *file, size_t size);  // a DOL or an ELF file
+    bool boot_disc();
+    void boot_state();                           // what the system's start leaves behind in low memory
+    void translate_all();                        // the program's text, before it runs
+
+    // ---- the processor's side
+    void exception(u32 vector);
+    void update_interrupts();
+    void irq(u32 bit, bool on);
+    u32 read(u32 addr, u32 size);
+    void write(u32 addr, u64 v, u32 size);
+    void code_changed(u32 addr);
+    void end_slice();
+    void end_slice_at(u64 t);  // no later than then
+
+    u8 *ram(u32 addr) const { return mem + (addr & PHYS); }
+    // As the chips beside the processor have it: the GameCube's have 26 lines for it, and programs leave anything above those
+    u32 bus(u32 addr) const { return addr & (wii ? 0x1FFFFFFF : 0x03FFFFFF); }
+    bool is_ram(u32 addr, u32 n = 1) const {
+        const u32 p = addr & PHYS;
+        return p + n <= 0x01800000 || (wii && p >= 0x10000000 && p + n <= 0x14000000);
+    }
+
+    struct Range { u32 lo, hi; };
+    std::vector<Range> text;
+    u32 entry = 0;
+    u32 frames = 0;
+    FILE *trace = nullptr;  // with the reference: every call, indented by the stack's depth
+    bool idle = false;  // the last slice was given up by a loop waiting for something
+    bool chip_waits = true;  // false: if the program has something else to do, it's told of the end of drawing when that was read, a bit late
+
+    // ---- the units
+    u32 pi_cause = 0x10000, pi_mask = 0, fifo_base = 0, fifo_end = 0, fifo_write = 0;
+    std::vector<u8> pipe;             // what the processor wrote to the graphics FIFO in this slice
+    void flush_pipe();
+    void cp_run();
+    void cp_interrupts();
+    u16 cp[0x40]{};                   // the command processor's registers
+    u32 cp32(u32 r) const { return cp[r / 2] | cp[r / 2 + 1] << 16; }
+    void set_cp32(u32 r, u32 v) { cp[r / 2] = v, cp[r / 2 + 1] = v >> 16; }
+    bool cp_at_break = false;
+    u16 pe[0x20]{};
+    void pe_event(bool finish, u32 token);
+    // What the graphics chip will tell, in its order: when it gets there it has worked `cost` cycles more, after what it was doing
+    struct PeEvent { u64 at; bool finish; u32 token; u64 job, cost; };  // job: the reader's, which has it
+    std::deque<PeEvent> pe_waiting;
+    u64 pe_busy = 0;  // until then
+    u64 pe_late = 0;  // how long the first of them is late
+    bool cut = false; // the slice was ended by us
+    void pe_later(bool finish, u32 token, u64 cost);
+    void pe_told();
+
+    u16 vi[0x40]{};
+    u32 vi_line = 1;
+    u64 vi_line_at = 0;
+    void video_event();
+    void beam_event(bool second);
+    u32 vi_lines() const;
+    u64 vi_line_time() const;
+    double field_seconds() const;  // how long a field takes: 1/50 or 1/60
+    u64 frame_time() const { return vi_lines() * vi_line_time(); }
+
+    u32 si[0x40]{};
+    Pad pads[4];
+    std::unique_ptr<Joy> joy;  // Game Boy Advances on some of the ports, if there are
+    bool wide = true;          // a Wii's television is 16:9: its settings say so, and programs look there once, as they start
+    bool widen = false;        // a GameCube's scenes are drawn wider: the program isn't to leave out what's at the sides
+    void widen_program();
+    void set_widen(bool on);   // at any time: the player chose another shape
+    std::vector<u32> measured; // the objects that say what's seen, those there were lately
+    int joy_port = -1;         // the one that is being asked something
+    u64 joy_late = 0;          // how long its answer has been waited for with the program going on
+    u64 joy_time(u64 t) const { return ((t / hz()) << 24) + ((t % hz()) << 24) / hz(); }  // in an Advance's cycles
+    void serial_poll();
+    void serial_done();
+    void serial_transfer();
+    void si_interrupts();
+
+    struct Exi { u32 csr = 0, mar = 0, len = 0, cr = 0, data = 0; } exi[3];
+    std::unique_ptr<struct Lan> lan;  // the network adapter, if it has one: lan.h
+    void lan_on(struct Wire &w);
+    u32 exi_command = 0, exi_pos = 0;  // the clock, settings and console chip on channel 0
+    u8 sram[64]{};
+    std::string exi_text;
+    void exi_transfer(u32 ch);
+    void exi_select(u32 ch, u32 old);
+    void exi_interrupts();
+    u32 exi_rom(u32 v, u32 bytes, bool write);
+    struct Card {
+        std::vector<u8> data;  // empty: no card
+        std::string path;
+        u8 command = 0, status = 0x41;
+        u32 pos = 0, addr = 0;
+        bool interrupt = false, dirty = false;
+        u32 quiet = 0;  // fields since the last write
+    } cards[2];
+    u8 card_byte(Card &c, u8 v);
+    void card_open(u32 n);
+    void card_save(u32 n);
+
+    u32 di[10]{};
+    void disc_command();
+    void di_interrupts();
+    u32 stream_on = 0;
+
+    u32 ai_control = 0, ai_volume = 0, ai_count = 0, ai_when = 0;
+    u64 ai_since = 0;
+    u32 ai_samples() const;
+    void ai_schedule();
+
+    u16 dsp_control = 0, dma_length = 0, ar_mode = 1, ar_size = 0, ar_refresh = 156;
+    u32 dma_start = 0, dma_at = 0, dma_left = 0, ar_mem = 0, ar_addr = 0, ar_count = 0;
+    void audio_event();
+    void dsp_interrupts();
+    void aram_dma();
+    struct Dsp;
+    Dsp *dsp;  // the sound processor, at a high level (hw/dsp.cpp)
+    u32 mem_regs[0x40]{};
+    u32 di_break = 0;
+
+    u64 dec_at = NEVER;   // when the decrementer passes 0
+    u32 dec_value = 0;
+    u64 dec_since = 0;
+    bool dec_pending = false;
+
+    struct Ipc;
+    Worker worker, keeper;  // one reads the disc, the other writes what's kept
+    Worker mixer;           // the sound processor's work (Dsp::mixed)
+    u64 disc_job = 0;
+    std::atomic<bool> card_not_written[2]{};  // the last time: once more
+    std::atomic<bool> disc_failed = false;
+    float remotes_loud = 0.6f;  // the remotes' speakers, beside the television's; 0: silent
+    Ipc *ipc = nullptr;   // the Wii's second processor and its system, at a high level (hw/ios.cpp)
+};
+
+System &system_of(Cpu &c);  // (Cpu is System's first member)

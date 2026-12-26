@@ -1,0 +1,108 @@
+// What controls.cpp makes of what's held: buttons, the four ways a remote can be, where moving it points, and the settings in a file.
+// g++ -std=c++20 -O1 tests/controls.cpp src/input/controls.cpp && ./a.out
+#include <cmath>
+#include <cstdio>
+
+#include "../src/input/controls.h"
+
+using namespace controls;
+extern const bool k_gba = true;
+static int bad, all;
+static void is(bool ok, const char *what) { all++, bad += !ok; if (!ok) printf("BAD: %s\n", what); }
+static bool near(float a, float b, float by = 0.06f) { return std::fabs(a - b) < by; }
+static bool at(const float *v, float x, float y, float z) { return near(v[0], x) && near(v[1], y) && near(v[2], z); }
+
+int main() {
+    Settings s;
+    Hand h;
+    h.here = true;
+    {  // a full controller as a GameCube's
+        Player p;
+        Pad to;
+        h.buttons = A | PLUS | R | ZL, h.stick[0][0] = 1, h.stick[1][1] = -1;
+        p.gamecube(s, h, to);
+        is(to.connected && to.buttons == (Pad::A | Pad::START | Pad::Z | Pad::L) && to.l == 255 && !to.r, "a GameCube controller's buttons");
+        is(to.x == 228 && to.y == 128 && to.cy == 28, "its sticks");
+        h.single = true, h.buttons = A | L | R | L3, p.gamecube(s, h, to), h.single = false;
+        is(to.buttons == (Pad::A | Pad::L | Pad::R | Pad::Z), "a single Joy-Con as one");
+        s.stick[GAMECUBE][1] = NO_STICK, s.map[GAMECUBE][0][8] = RS_UP, h.stick[1][1] = 1, p.gamecube(s, h, to);
+        is(to.cy == 128 && to.buttons & Pad::UP, "a stick as buttons");
+        s = {}, h = {}, h.here = true;
+    }
+    const auto run = [&](Player &p, Kind k, WiiPad &to, int n = 1) { while (n--) p.wii(s, k, h, to); };
+    WiiPad to;
+    {  // held up in front of the eyes at 60 degrees: that's level
+        Player p;
+        h.motion.here = true, h.motion.down[1] = -std::sin(1.047f), h.motion.down[2] = -std::cos(1.047f);
+        run(p, NUNCHUK, to, 100);
+        is(to.plugged == WiiPad::NUNCHUK && at(to.force, 0, 0, 1), "a controller held up is level");
+        h.motion.down[1] = -1, h.motion.down[2] = 0, run(p, NUNCHUK, to, 100);
+        is(at(to.force, 0, -0.5f, 0.866f), "its front raised by 30 degrees more: less on the back");
+        h.buttons = R3, run(p, NUNCHUK, to, 1), h.buttons = 0, run(p, NUNCHUK, to, 1);
+        is(at(to.force, 0, 0, 1), "to the middle: this is level");
+        Player q;
+        h.points = true, h.motion.down[1] = 0, h.motion.down[0] = 1, run(q, REMOTE, to, 100);
+        is(at(to.force, 1, 0, 0), "a remote on its right side: its left is up");
+        is(near(to.lean_x, 1) && near(to.lean_z, 0) && to.plugged == WiiPad::NONE, "and what it sees is turned");
+        h.points = false, h.motion.down[0] = 0, h.motion.down[2] = -1;
+        Player w;
+        run(w, SIDEWAYS, to, 100), is(at(to.force, 0, 0, 1) && !to.pointing, "sideways, level");
+        h.motion.down[0] = 0.5f, h.motion.down[2] = -0.866f, run(w, SIDEWAYS, to, 100);
+        is(at(to.force, 0, -0.5f, 0.866f), "sideways, turned to the right as a wheel is: its front (to the left) is up");
+        s.motion = 0, run(w, SIDEWAYS, to, 1), is(at(to.force, 0, 0, 1), "no motion"), s.motion = 2;
+        h = {}, h.here = true, h.buttons = UP | A, run(w, SIDEWAYS, to, 1);
+        is(to.buttons == (WiiPad::RIGHT | WiiPad::TWO), "sideways, up is the remote's right");
+        h.buttons = L, run(w, SIDEWAYS, to, 6), is(std::fabs(to.force[1]) > 2, "a button that shakes it");
+        h.buttons = 0;
+    }
+    {  // pointing by moving: half a second at 30 degrees a second to the right, flat and upright
+        for (int up = 0; up < 2; up++) {
+            Player p;
+            h = {}, h.here = h.turns = h.motion.here = true, h.motion.down[1] = up ? -1 : 0, h.motion.down[2] = up ? 0 : -1;
+            h.motion.turn[up ? 1 : 2] = -30 / 360.0f, run(p, REMOTE, to, 40);
+            is(near(to.point_x, 0.8f) && near(to.point_y, 0), up ? "pointing to the right, a console upright" : "pointing to the right, flat");
+            h.motion.turn[up ? 1 : 2] = 0, h.motion.turn[0] = 30 / 360.0f, run(p, REMOTE, to, 25);
+            is(near(to.point_x, 0.8f) && near(to.point_y, 0.5f), "and up");
+            h.turns = false, run(p, REMOTE, to, 25), is(near(to.point_y, 0.5f), "only if it's asked for");
+            h.touching = true, h.touch[0] = -0.3f, h.touch[1] = 0.1f, run(p, REMOTE, to), h.touching = false, run(p, REMOTE, to);
+            is(near(to.point_x, -0.3f) && near(to.point_y, 0.1f), "a touch, and it stays there");
+        }
+        Player p;
+        h = {}, h.here = true, h.stick[1][0] = 1, run(p, NUNCHUK, to, 20), is(near(to.point_x, 0.5f), "the right stick points too");
+        h = {}, h.here = h.motion.here = true, run(p, NUNCHUK, to, 60), h.motion.down[0] = 2.5f, p.held(h, 0.01f), is(h.buttons & SHAKE, "shaken");
+        h = {}, h.here = h.motion.here = h.left.here = true, h.left.down[1] = 1, h.left.down[2] = 0;
+        run(p, NUNCHUK, to, 1), is(at(to.nunchuk_force, 0, -1 * -1.0f * -1, 0) || at(to.nunchuk_force, 0, 1, 0), "the left Joy-Con is the Nunchuk's");
+    }
+    {  // a Classic Controller, and two consoles for one player
+        Player p;
+        h = {}, h.here = true, h.buttons = B | ZR | MINUS, h.stick[0][1] = 1;
+        Hand o;
+        o.here = true, o.buttons = X, o.stick[1][0] = -1, h.add(o), run(p, CLASSIC, to);
+        is(to.plugged == WiiPad::CLASSIC && to.classic == (WiiPad::C_B | WiiPad::C_ZR | WiiPad::C_MINUS | WiiPad::C_X) && !to.buttons && to.stick_y == 1 && to.right_x == -1, "a Classic Controller");
+        run(p, GAMECUBE, to), is(!to.connected, "with a GameCube controller there's no remote");
+    }
+    {  // an Advance's keys, and the button that hands them on
+        Player p;
+        h = {}, h.here = true, h.buttons = A | PLUS | ZR, h.stick[0][0] = -1;
+        const u32 k = p.advance(s, h);
+        is((k & 1) && (k & 8) && (k & 32) && !(k & 16), "an Advance's keys");
+        h.buttons = L3, is(p.wants_next(s, GAMECUBE, h) && p.wants_next(s, ADVANCE, h), "the next screen, by the stick");
+        h.buttons = A, is(!p.wants_next(s, GAMECUBE, h), "not by another");
+        Settings t;
+        for (int n = 0; n < 12; n++) { t.step(1, true, 1); is(t.of(1, true) != ADVANCE && t.of(1, true) != AWAY, "no Advances in a Wii's game"); }
+    }
+    {  // the file
+        is(write(s).empty(), "as it comes, nothing is written");
+        s.kind[1] = CLASSIC, s.motion_points = true, s.speed = 150, s.map[NUNCHUK][0][11] = SHAKE | X, s.map[SIDEWAYS][1][3] = 0, s.stick[GAMECUBE][0] = RIGHT_STICK, s.linked = 2;
+        const auto v = write(s);
+        Settings t;
+        for (auto &[k, w] : v) is(read(t, k, w), k.c_str());
+        is(v.size() == 7 && write(t) == v && !memcmp(t.map, s.map, sizeof s.map), "the settings come back from a file");
+        t = {}, is(t.next_layout == R3 && read(t, "screens.next", "ZL R3") && t.next_layout == (ZL | R3) && together(t.next_layout) == "ZL + R3", "several for the next layout");
+        is(write(t).size() == 1 && write(t)[0].second == "ZL R3" && read(t, "screens.next", "none") && !t.next_layout, "written, and none");
+        is(!read(t, "screens.next", "+ -") && !read(t, "screens.next", "+") && !read(t, "screens.next", "RS-up") && read(t, "screens.next", "A -"), "not what opens the settings");
+        is(!read(t, "nunchuk.shake", "Q") && !read(t, "what", "1") && !read(t, "player9", "classic"), "what makes no sense isn't taken");
+    }
+    printf("%d of %d right\n", all - bad, all);
+    return bad != 0;
+}

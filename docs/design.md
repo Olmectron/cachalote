@@ -1,0 +1,368 @@
+# How it's made
+
+## The program: PowerPC to AArch64, before it runs
+
+PowerPC instructions are four bytes each, always aligned, and the programs' files say which parts are code. So nothing has to be searched
+for: `translate()` goes over every word of the text sections once and makes AArch64 code from it. A big Wii program, 1.35 million
+instructions, takes a few seconds and 26 MB. What isn't there yet at that moment, code loaded later from the disc, is translated with
+`translate_from()` when something first jumps to it. When a program writes over code (it tells the processor's cache), that code is
+forgotten.
+
+- **Two versions of each instruction.** `ppc_step` (`src/ppc/step.cpp`) does one instruction in C++. It's the reference the translator is
+  checked against, and does the rare ones for it: about 0.2 % of a program's instructions are left to it.
+- **Registers.** The most used guest registers live in host registers, always the same ones: r0, r1, r3 to r13, r26 to r31, CTR and
+  f0 to f25. The others are in `Cpu`. Nothing is moved around at calls.
+- **Memory.** The console's physical memory is one block of the host's, so an address needs only a mask and an addition. Hardware's
+  registers have bit 27 of their address set: one test tells them from memory, on every access whose base register may hold one. The
+  stack's and the small data areas' registers (r1, r2, r13) never do, and aren't tested. That's an assumption about programs, not a rule of
+  the processor.
+- **Memory at each of its addresses** (`Code::faults`: the Switch 1, and the PC's tests on AArch64). There the block is 4 GB of addresses with the
+  memory mapped wherever the console has it, so an access is one instruction, with no mask and no test. One that isn't to memory stops the
+  processor, the fault is taken (`switch/memory.cpp`), and that access is written over with a branch to the way that asks C++ (`code_fault`): each
+  stops once. Some 150 of a program's do. It takes the program's own handle, which the homebrew loader gives; without it, or on the Switch 2, it's
+  the way above. `NOFAULTS=1` on the PC and `:masks` among the console's keys ask for that one.
+- **Big pages.** That memory and the made code are aligned as the processor's pages of 2 MB are. A program's code is some 20 MB that run all over,
+  and libnx puts it at any address, by pages of 4 KB: the processor's own list of pages is too short for that (`:small` among the keys: as it was).
+- **The graphics FIFO** is written to in rows. Where the next byte goes is read once for a row and put back at its end, and the slow paths between
+  see it up to date: on the Switch 1 a write went from 6.1 cycles to 1.75. A write 0x8000 below a register nothing is known of is taken for one
+  after a look at the register (0xCC010000 made in another block).
+- **The time base** is told from the cycles so far, with no call: programs look at it at each interrupt.
+- **Jumps.** Direct ones are direct. Others go through a table of pages, 1024 instructions each, that gives the code of any address.
+- **Flags** are kept as "the comparison that made them" until something needs them; most are used by the next branch and never written.
+- **Paired singles** go in the two halves of a host vector as doubles. Results are rounded to single where the console does. Going back and forth
+  between the two precisions was much of the work of a small processor, so inside a unit each register also has a form: doubles, one single,
+  or two. An operation whose sources are singles, and whose result is rounded anyway, is done in singles where that gives the same bits.
+- **Numbers too small for a normal float** are 0 as an operation's result: every program's system turns that mode on, and some count on it (a game
+  asked whether a length's square was 0 before dividing by the length; with 7e-41 there it went on with an infinite speed, and a ray of its physics
+  never ended). The host has the same mode, but its conversions between the two precisions lose such numbers as well, and programs copy data of any
+  kind with these registers: small integers look just like that. So what may have come from memory (`may`) and will be stored as it is (`moved`)
+  is converted with its fraction put aside. Followed through a whole unit, that's a few instructions in about 32,000 places a field.
+- **Calls** leave their return address in a small ring beside the guest's own. A return looks there first and jumps straight to where the call
+  was made, which the processor predicts; if the address isn't the same, by the table.
+- **What's rare is out of the way**: accesses to hardware, slices that end and the like are written after the unit, so that what usually runs is
+  together in the caches.
+
+Time goes by one cycle for each instruction. Code runs in slices that end when the next thing is due (a line of the picture, a sound buffer,
+an answer from the disc), and loops that only wait are skipped to that moment.
+
+## The hardware
+
+Not emulated below what programs can see:
+
+| Part | Where | How |
+|---|---|---|
+| graphics | `src/gx` | the command stream is read as the chip does; each set of texture stages becomes a program for the host's (`shaders.cpp`) |
+| sound | `src/hw/dsp.cpp`, `ax_sound.cpp`, `own_sound.cpp` | the sound programs aren't run: what the two known families do is done in C++ |
+| disc | `src/disc` | read straight from the image, Wii partitions decrypted, RVZ unpacked with an own Zstandard decoder (`zstd.cpp`) |
+| cards, clock | `src/hw/system.cpp` | the serial chips' commands, a card's image kept in a file |
+| the Wii's second processor | `src/hw/ios.cpp`, `nand.cpp` | requests to its system are answered; its files are in memory and in `wii.nand` |
+| remotes | `src/hw/bluetooth.cpp`, `remote.cpp` | the Bluetooth chip's commands, L2CAP's channels, and a remote behind them that sends its reports |
+
+A few things programs insist on, learnt the slow way:
+
+- the end of free memory is in two places at 0x3110 and 0x3128 on the Wii: the first must be below the disc's file table, the second must
+  agree with where the second processor's memory starts, or a game lacks a few hundred kilobytes
+- the pixel engine's control register reads back without its event bits: a program that reads and writes it would clear events it hasn't seen
+- a program may give the graphics chip addresses with bits the console doesn't have (a GameCube's has 26): they're left out, all by one function (`System::bus`). One that
+  did had its letters' texture looked for where there's nothing
+- a remote says whether its speaker is on in the report of its state. A program that doesn't see it there never sends it a sound
+- and it reports 200 times a second. The libraries count what comes in each hundredth of a second: with one instead of two the signal is a bad one, and
+  the speaker gets nothing
+- a remote must be in the console's settings file *and* its key in the Bluetooth chip, or the program hangs up on it
+- a memory card's reads wait four bytes, not 128 as one may read
+- a disc's second header may carry arguments for the program. One with them takes the memory from the arguments up as its own: the disc's file
+  table must lie above that header, never below, or it's wiped
+- a new memory card is made as the console's menu formats it (`card_format`), or every program begins by calling it corrupt
+- a European console leaves its screen on in PAL when a program starts, telling of each field, and the program believes that rather than the
+  value at 0xCC. The settings chip says "sixty fields if you can": programs that ask it go on at sixty by themselves
+- a program may pass the time between pictures working: "do stir the random numbers while the field is the same". The translator knows that loop
+  (`busy_wait`): something called again and again until a place in memory, read just before, changes. It goes round once between two events
+- Nor are those in several blocks that leave everything as it was (`still_loop`): "now = count(); while (now - old < 1)", with what's called as simple
+  as that, and the stack's words written before they're read. A Wii game did it 900,000 times a field: 23 s for its first 800 fields became 8.
+- flat pictures are often drawn exactly at the near end of the view: a rounding error must not cut them
+
+### Game Boy Advances on the controller ports
+
+`hw/joy.h`. Which port has what is a plan (`JoyPlan`: nothing, one run here, another console's), and it can be another in the middle of a game: what isn't in the new one
+is unplugged, and the program sees that as it would on the console.
+
+**Built in** (`joy_gba.cpp`): up to four of Toronja Loader's Advances run here, by the same thread that answers the ports. Their pictures go to the renderer as they are
+(`Renderer::advance`) and it puts them beside the program's at the places `front/screens` gives (`Renderer::beside`): 21 ways in all for one to four of them, each a list of
+rectangles of a 1920x1080 screen, tried by `tests/options.cpp` to be inside and apart. A controller has one of its player's screens at a time (`press_advances` in
+the console's main.cpp). With equal cartridges in two of them, each has a file of its own for what it saves.
+
+**Other consoles'.** An Advance answers to three questions (what it is, read a word, write a word) at once, and a game may ask hundreds of times a field: over a
+network that can't be. So each player's Advance runs here too, unseen, by Toronja Loader's code (`GBA=<its source> bash switch/build.sh`), and only the
+buttons travel. That is all behind a `JoyLink`; here is the rest:
+
+- the link has a thread of its own (on the Switch 1, on the painter's core, before it). It's told to go on every 32 lines and at each field, and the
+  program waits for it only when a question's time is over: 5 us a bit, the question's and the answer's. If the answer isn't there and the program
+  is busy, it goes on for up to 1 ms more, as with the end of drawing; and the Advance may be a field behind, not more
+- they come from console to console unless the game's settings say by the network, as Toronja Loader's Advance looks for them: only one way is looked at
+- while nobody is there, looking for them can take what it takes: fields it couldn't attend to are left out. With somebody there they aren't
+- the ports' own question, once a field or more, is the controllers', and an Advance doesn't answer it. It waits while another is on its way
+- a program sent to an Advance with no cartridge is in cipher, and its key is made by a sound program of the library's, known by the 0xABBA of its
+  first mail (`Dsp::joy_key`, whose comment says how both words are made). A game that does it was tried on a Switch 1:
+  33440 bytes, sent three times to a player that came and went, and it started each time
+- that player on the Switch 1: 0.9 ms a field waiting for the answers, 2.0 at most, in 16 minutes. When the player goes, the game itself says that
+  the Advance was removed and shows its title again
+- nobody touches the console's own controllers then, and its screen dimmed: it's told that something is being played, while a program runs
+- a player's cartridge that isn't here (`/cachalote/roms`, or the card's own `/roms/gba`, `/roms/gbc`, `/roms/gb`) comes from their console by
+  itself, and is kept in memory only: 16 MB took a few seconds by the network, at 60 fields a second meanwhile
+- `tests/joy.sh` asks a make-believe Advance by the registers.
+  `tests/joylink.sh` does it with the real one at the other end, another program on the same PC: a program sent and 15595 answers, none wrong,
+  and none wrong with 5 datagrams in a hundred lost. `tests/cable` is a GameCube program that does the same by libogc: on the PC (`--gba`), and on a
+  Switch 1 with a player on a PC of its network, 21 questions a field at 60 fields a second
+- on the Switch 1, the same fight with a player's real cartridge running unseen here: 18.1 ms of work and 55 fields a second, against 16.6 to
+  17.1 and 58 to 59 without it. The wait for it is half a millisecond a field; the rest is most likely the core it shares with the painter. This
+  side never waits for the player: it goes on with the last buttons that came
+
+## On the console: where the time goes
+
+Measured on a Switch 2 in a race of 450 draws and 67000 vertices a field; the first version took 29 ms, 22 of them for graphics.
+
+- **Vertices** are read by columns: one part of all of a primitive's vertices at a time, by a function made for its format, count and kind of
+  index (`Plan`, `Column` in gx.h). A plan is kept until the program changes the format.
+- **OpenGL** gets vertices, indexes and uniforms through rings that stay mapped (`Stream`), and is told only what changed. A texture unit is
+  looked at again only when its registers, the textures' time or the frame buffer's copies changed. Now 8 ms for graphics.
+- **Programs.** The driver makes what the chip runs at the first draw, some 30 ms each. `programs.bin` in the game's folder has the keys of
+  all that were needed; at the start each draws a triangle of no size. The driver's own cache on the card was slower than making them again.
+- **Storage.** The disc is read on one thread and saves are written on another (`Worker`), 128 KB at a time so that who reads needn't wait for all of it. What a Wii
+  program leaves in `/tmp` isn't kept, as the console empties that folder: one left 36 MB there, all of it was written after each fight, and the log, then written by the
+  program's thread, stopped the picture for 11 s. The log has a thread of its own too (`scribe`). The program is told that a reading is done after a
+  drive's time, and waits only if it isn't. On the PC both are done at once, so tests are the same each time.
+- Tried without any gain: OpenGL's threaded mode, and the program on another core than the driver's threads.
+- Horizon lets a program read `cntpct_el0`, not `cntvct_el0`: the latter is a fault.
+- **What the program's core does besides the program.** In a story's scene of 1200 to 1300 draws, with an Advance: 17.6 to 18.8 ms of work before,
+  15 to 16.4 now, and 60 fields a second in place of 53 to 57. It was the FIFO in rows and the time base (translate.cpp), the threads' signals, the
+  wait for the Advance, one copy less of the commands (`Feeder`), and the mix of the maker's own sound, four samples at a time with the same result
+- The same again, for a fight of 110000 vertices a field in a big stage: 15.6 to 17.5 ms of work before, 50 to 57 fields a second; now 13.4 to 15.7,
+  and 60. Memory at each of its addresses gave about 1 ms, the big pages 0.8, and the rest is less at each of three places:
+  - AX's lists are mixed on the painter's core (`System::mixer`), and the program is told a quarter of a millisecond later, sooner than the sound
+    processor would
+  - the lists of drawing: a long one already walked is known by its two ends and its cost is remembered (`Feeder::List`); and as they come in the same
+    order field after field, those two places ahead are fetched before they're needed (`Feeder::foresee`)
+  - the CR as a whole and the special registers that are only kept are done in translated code, not by C++; and the ways out save registers by pairs
+- A thread is woken only if it sleeps, and with the mutex free: each time is a call to the system, and who wakes wants the mutex (`Worker`).
+- Measured and left as it is: a store of 8 bytes and a load of 4 of them, or the other way round (numbers turned to integers and back go by the
+  stack), don't stop a Cortex-A57. Loads after them that seem slow wait for the arithmetic before.
+
+- **OpenGL has a thread of its own.** render.cpp, with the program, reads registers and memory and writes packets: vertices, uniforms, the
+  textures' bytes, what to bind, draw, copy and show. paint.cpp does what they say. A packet has all it needs, so nothing is shared, and the
+  only thing that comes back is a pixel a program asks for. One picture may wait while the next is made. On the PC packets are painted at
+  once, or with `--apart` as on the console: the pictures are the same.
+
+- **The commands are read on a third core** (`Feeder`). Where the program runs they're only walked over, to find the ends of drawing and the
+  tokens the program waits for; it's told of them when they've been read, as the chip, too, is behind the processor. Programs don't touch
+  vertices or textures before that, so nothing needs to be copied but the commands, once. What does need the reader to be done (a pixel read
+  back, the end of a field) waits for it: `gx_now()`.
+- **Vertices are read by two cores** (`Share`). The reader writes down each primitive's, with the place it goes to; a helper on the painter's core
+  takes them eight at a time, and so does the reader when it needs them all: before a packet is sent, and before the program is told of the end
+  of drawing. In a fight of 50000 vertices the reader went from 8 ms a field to 6.5
+- **The program doesn't wait for the reader if it has something to do.** Told of the end of drawing a bit later than the chip would (up to 4 ms),
+  it goes on meanwhile. Only one that does nothing but wait is kept waiting. With both, that fight's wait went from 2.7 ms to 0.03, its work from
+  17 ms to 15, and 58 to 59 fields a second to 60.0
+
+  To tell of a token only what was sent until then must have been read, not all.
+- **Textures** may change without a word, so those a picture uses are looked at in each. One that was the same 36 times in a row is looked at
+  by quarters, in strips, a different one each time.
+
+So on the console: the program on one core, reading its commands on another, painting on a third with the disc and the saves. The Switch 1 went
+from 33-37 fields a second to 51-57 in the race, and from 30-32 to 57-60 in a light fight, with this and a lighter translation.
+
+## deko3d on the Switch 1
+
+OpenGL's driver took 11 to 14 ms of the painter's core for each field. `paint_dk.cpp` does the same packets by deko3d, in about 3.
+
+- Three sets of commands and memory go round, each used again when the chip's fence says it's done. Vertices and uniforms are written straight to
+  memory the chip reads. Textures come from blocks of 32 MB, and what's dropped is only free after that same fence.
+- **Shaders** are the same text as OpenGL's, with a few names each painter defines. The console compiles them with uam, itself Mesa's compiler; it's
+  built into one object with all of its names hidden, as switch-mesa has the same ones. Vertex and fragment parts are kept by
+  their text's hash in `shaders.bin`, beside `programs.bin`; the file starts over when the compiler changes. Each is compiled until two in a row
+  are the same: a rare bad one, given to the chip, would stop the console.
+- The new ones of a packet are compiled together, before it's painted, by three threads (`Makers`): the painter's, and two on the cores of who waits for
+  it meanwhile. 279 parts of three games took 6.8 s with one thread, and 39 s with three: they spent it giving `malloc`'s only lock to each other. With small
+  memory of their own (`switch/small.cpp`) it's 4.4 s with one and 1.7 s with three, and what comes out is the PC's to the last bit (`tests/uamtest.cpp`).
+- A draw never gives deko3d a base for its indexes: it would stay for the draws after it. The vertices are bound where they start instead.
+- Eleven recorded scenes were drawn by both on the console. Ten are the same to the last bit. The eleventh has a draw whose matrices were not in
+  memory yet when the recording began, all its vertices on one line: rounding decides what's seen, and the PC's is a third picture.
+- **A constant alpha** in the frame buffer took a second pass of the draw, as its own alpha is for the blending. What isn't blended has no other use for its own, and gets
+  the constant with the color: one pass. Nearly all of a race's solid things are like that. At three times the console's size its chip went from 19.5 ms to 14.4, and it from 50
+  fields a second to 60. Seventeen scenes are the same to the last bit
+- Tried without any gain: **depth first**. What hides what's behind it was drawn twice, first only its depth, as the chip then doesn't work out what would be covered. Three
+  scenes at three times the size, 130 to 157 of each picture's draws twice: 2% less in one, 3% more in two
+- `1-1:gl` among the keys draws with OpenGL.
+
+A window that has been used can't get libnx's text console again: the system cuts it off after some five pictures. So why a program can't go on is
+told by the system's own dialog.
+
+A European program has fifty fields a second and the screen sixty pictures: `present` holds such a program to its own pace, on the clock.
+
+Tests on the console take the same input as the PC's: `nxlink ... --args "FILE FROM-TO:BUTTON,..."`, in fields.
+
+### Pictures in between, and pictures left out
+
+Both are options, off unless chosen, and both work on packets.
+
+- **In between** (`between.h`), for programs at thirty a second. When a picture is done, it's painted once more from its own packets with each
+  matrix halfway from the one before, and that one is what's shown for the first of its two fields. Each draw must be paired with one
+  of the picture before: the same program, textures, layout and sizes. Among equals, first those that haven't moved at all, as some programs change the order they draw
+  in; then the one in the same turn, unless another is far nearer. A matrix halfway is the mean of both, with its columns at their proper length.
+  Vertices a program moves by itself are halved too, if none of them went far. What turned more than sixty degrees or moved more than half its distance stays;
+  with less than six tenths of the picture paired there's none in between (the view changed). Needs a picture that's cleared at its end, and six before
+  it at the same pace. In four recorded scenes 96 to 100 of each hundred indexes were paired. It's the chip's work twice: once the program is late for it there
+  are none for two seconds, then four, up to sixteen
+- **Left out**: the field's time is compared with when it should have been. Late by more than one, the next picture's draws aren't read at all, and what was on the screen
+  stays there. Never two in a row, and only once eight pictures went the same way (the same copies of the frame buffer, all cleared). Being early counts as
+  well: painting goes on beside the program, so what's early now is late after, and the program would run at 68. A race at four times the size, on the
+  first console: 30 fields a second, 50 to 57 with half of the pictures left out
+
+### The scene's size, and how it's shown
+
+- **Smaller while it's heavy** (`sizer.h`), an option. The frame buffer is made for the size chosen, and a smaller scene is its first part: nothing is made again. The size
+  goes in steps of a quarter of the console's pixel, and changes only where a program copies its picture to be shown and clears it all: what's drawn next starts from
+  nothing. A copy is made at the size of its moment and keeps it; programs read copies from 0 to 1, so the ones of before still serve. deko3d
+  says when the chip began and ended each part, and that's compared with the time between pictures, 130 ms at a time, without the pictures that were already on their
+  way when the size changed. At 94% of the time or more it goes down, up to three steps; up when the next one would take 86% or less for two seconds, and each
+  step up that didn't last makes it wait twice as long. How much of the work goes with the size is learned from each change: some of it doesn't.
+  A program that's late by itself has the chip waiting, and stays large. `tests/sizer.cpp` tries it all with a chip made up there. On a Switch 1 a race at four times
+  the size goes down to 2.75 in some seconds and stays at 60, with six or seven changes in 65 seconds
+- A picture larger than its place on the screen, by a fifth or more, is shown as the **mean** of what falls in each of the screen's pixels: three or four times the console's size
+  smooth edges this way
+- **Textures at a slant**: what the program asks for, one, two or four samples, or four or sixteen if the user wants more. Only textures that are smooth when they're
+  far, never copies of the frame buffer. Sixteen cost that race 0.6 to 1.2 ms of the chip
+- `sharper.glsl`, among the filters, is for the opposite: it makes the picture larger along its edges, from the twelve pixels around, by the ways their brightness changes.
+  What limits it is reading them: 6.6 ms with sixteen in every place, 3.7 with twelve, and only four where those are alike (2 in a menu)
+
+- **Copies of the frame buffer** exist only as the chip's: memory isn't written. A texture is one if it's at the address of a copy, of its size, and a few lines of the memory
+  they cover are as they were then. Only those they cover: 32 bytes are 8 lines of a texture of four bits and 4 of the others, and with twice as many a line of
+  text was lost when the memory after it changed. Small ones are kept as long as that's so: a program makes a text once, and may show it a minute later
+- **Handheld and docked** have a size each. The console's own screen is 720 lines, and deko3d on the Switch 1 shows just those there. "Auto" is 2x docked and 1x in the
+  hands. Which of the two is in use is looked at each field, and the frame buffer is made again when it changes
+- `readings.h` draws what's measured, in the words Toronja Loader uses; the renderer puts it over the shown picture's corner.
+  How busy a core is can be asked only on that core: a thread goes to each of the other two, twice a second (`cores`)
+
+### The picture's shape
+
+A Wii's settings say what its television is, and its programs draw for that one: at 16:9 most show more of the scene. The picture is then given all of the
+screen. (It was told 16:9 from the start, and shown at 4:3: everything was thin.) They look at that setting once, as they start (one was tried with
+it changed in its memory at field 100 and at 1500, and went on as before), so another shape waits for the next start.
+
+A GameCube has no such setting. With "more at the sides", `wide.h` changes the packets before they're painted, so the program knows nothing:
+
+- a perspective scene drawn over most of the picture is squeezed to three quarters across, and what was outside comes in at both sides. What's drawn flat (the
+  score, the letters) and what has a small place of its own (a map, a portrait) goes to the middle, with its own form
+- what's flat from edge to edge (a fade, a background), and what draws a copy of the picture back, fills it all. What waits flat outside of the
+  picture isn't seen there either: it would be, now. What's drawn aside to become a texture is as it was
+- a picture with no scene at all, as a menu, is shown at 4:3 with dark at its sides
+- a program with a wide picture of its own draws as one: then nothing changes
+
+What the program leaves out by itself, as it isn't in a 4:3 scene, would be missing at the sides. One function measures that in the library most of the maker's own games
+share; it's found by what it does when the program is loaded (`System::widen_program`), and its shape is read by an instruction of our own (`sys_shape`), a third wider when
+that's what's chosen. The player can then change the shape with the program going on, and no code is made again. Some measure once, as a scene begins: the two
+planes at the sides are moved in the objects that have them (`set_widen`), if they're the ones that angle and shape give. In a race that's 4% more
+vertices, and nothing appears late at the edges. Programs with other means keep their own.
+
+## The menus and what discs show of themselves
+
+All in `src/front`, the same on the PC and the console: a `FrontHost` gives it the buttons, the touch and the sound.
+
+- `banner.h` reads a disc's banner. A GameCube's (`opening.bnr`) is a picture of 96x32 and some lines, one set for each language in a European one. A
+  Wii's (`opening.bnr` too, another thing) has three archives: the channel's layout, its icon's, and a sound
+- `layout.h` plays those layouts: panes in a tree, pictures, text, materials with their combiners, and the animations that move all of it (once the one
+  it starts with, then the other again and again). It draws none of it itself: it writes the graphics chip's commands and gives them to `Gx`, as a
+  program would, so both painters draw it. Not done, as no disc at hand has them: indirect textures and the frames of windows
+- `stage.h` is the screen without a program: a `System` that never runs has the memory for the textures; a layout is drawn and copied as a program's
+  picture is, and over it goes a picture of 1280x720 with alpha, made by the processor, where the menus are. That one is sent only when it changed
+- `canvas.h`, `theme.h`, `list.h` and `settings.h` draw the menus as Toronja Loader has them. The four colours of a theme are the user's; those of the
+  letters are worked out from them, so that they can always be read
+- `moved.h` brings what the program's folder had under its other name, by renaming: all at once, or one by one if both folders are there. The paths written
+  in the settings are changed with it
+- `games.h` looks for the games and asks each disc for its name and picture on another thread. What it gets is kept in `cache`, a file for each. A Wii's
+  icon moves: it's drawn once by the chip at six moments of its first six seconds, and the one with the most in it stays
+
+- `filters.h` has the picture filters: a function of GLSL for each, in files that serve Toronja Loader as well. `tools/filtercost.py` counts what each one asks of the Switch 1's
+  chip, by its shader compiler: those with a warning in the menus come from there. While one is shown, its time is measured too. The painter puts what they can use before
+  them (`filter_shader`) and draws the shown picture with that instead of its plain program. The picture before is the other of the two copies a program
+  shows in turns, so nothing is kept for it
+
+- `around.h` reads the picture that goes around the game's and finds its hole. The renderer then puts what's shown there (`Renderer::around`), whatever place
+  it's asked for, and draws the rest only where it's seen (`beside`): with a solid picture that costs what the black bars did
+
+One renderer draws the menus and another, at the size chosen, the program. The memory is the same, cleared in between. When a program chosen in the list
+ends, the homebrew loader is asked to start this one again: its memory and the made code go with the process.
+
+`cachalote --front FONT --keys ... --shots ... FOLDER` goes through the menus on a PC, with buttons and touches at given pictures; with `--play`, it's the menu
+over a recorded picture. On the console, the arguments `front` and the same list of keys do it, and the log has the longest picture of each second.
+
+## Controllers
+
+- `src/input/controls` knows nothing of the Switch: it turns what's held (buttons, sticks, a touch, the sensors as the player sees them) into the
+  program's controller, by the player's settings. `tests/controls.cpp` tries it. `switch/pads` finds what's held, `src/input/options` are a game's settings and their file
+- the button for the next layout of the screens is the program's own: while all of it is held, it's taken out of what the game and the Advances get. The layout
+  is written to the game's settings when its name goes, not at each press
+- the remote's accelerometer is the Switch's, turned to how a remote is held; its camera sees two points where the sensor bar would be, turned as the remote is. A
+  touch puts them so that the program works out that place on the screen. By motion, fifteen degrees go from the middle to the edge
+- what's plugged into a remote speaks in cipher if the program asks: it writes a key, and what's sent must be undone with two tables made from it. The
+  maker's library keeps key and tables together in its memory, before sending the key; they're read there
+- the remote's speaker: reports of 20 bytes, samples of four bits each a step from the one before, some 6000 a second by its registers. The library's mixer makes that
+  sound itself: each voice has a volume for each remote (`ax_sound.cpp`). What comes is mixed with the rest at 0.6 of its level (`Ipc::speakers`)
+- `src/input/link` is Toronja Link's other end: the picture at 640 by 480, as JPEG, some 26 a second; the sound; and what's held there, which joins a player's. The
+  painter draws the picture once more at that size and hands it over when the chip is done with it, pictures later, so nothing waits. `tests/linktest.py` is a pretend one
+
+## Code that changes
+
+Programs load modules over other modules, and say so with `icbi`, a line of 32 bytes at a time. Each unit of translated code keeps the words
+it was made from. If one line of them is different, the whole unit goes: a block goes on from a line that's the same into one that isn't, and
+blocks of a unit jump to each other without asking. (Forgetting the lines alone left old code behind: a program stopped once in some runs.)
+
+## One game on several consoles
+
+`src/net/together.h`. The machine is the same each time (see Checking), so consoles that begin alike and are given the same controllers see the same:
+only those travel, a few bytes a field. For that nothing a program sees may be this console's own. What was: when the end of a picture's drawing is
+told (by the reader's pace: now by a count), pixels read back from the frame buffer (each chip and size draws its own: all are given the room's, those
+of the last field that had any), the clock, the picture's shape, the memory cards and the Wii's storage (they're sent before the start), and the Game
+Boy Advances (there are none then). How it's drawn (size, filter, painter) isn't seen, and each has its own.
+
+- **The room's console decides.** Each field it takes its own controllers and the last that came of each guest's, uses them and sends them: its word is
+  final. It never waits for a guest's hand, so a late datagram is a late button and not a stop. It does wait when a guest is more than three fields and
+  the way there and back behind
+- **A guest** sends what's held on it and a sum of what it sees, and waits for the field's word. If for two seconds all of them came more than 1.4
+  fields early, it leaves a picture out, and with it a wait for the screen: so two screens that aren't at quite the same rate stay together
+- **The sum** is of the processor's registers and 1/128 of the memory (1/512 of the Wii's second), another part each field, when nothing is on its way
+  from the disc. A guest with another one is told, and goes on alone: the log says which field, and which of the two it was
+- **What must be alike** besides the disc is this program: the build scripts sum the sources that count (`k_build`). A Switch 1 and a Switch 2 of the
+  same sources can play together; the translation is the same on both
+- **The link** is Toronja Loader's (`port/gba/net.h`): messages in order, and none lost. Its own thread looks after it, so a console that's loading or
+  has a menu open is still there
+- `tests/together.sh`: up to four copies of the PC's runner (`--together`, each with its `GBX_ADDR`), and the same `--hash` in all. `--spoil N` changes a bit in one of them.
+  `tests/lan/peek.c` goes on by pixels it reads back: alone, two sizes of picture part at once; together they stay alike. The Switch program was also
+  run in an emulator with a copy on the PC as its other console, a script handing over their datagrams.
+  `N-W:with` among the console's keys goes without the menus: N others come (0: it goes to theirs), W 1 console to console, 2 by the network
+
+**The network adapter** (`src/hw/lan.h`) is for LAN modes: there each console runs its own game, and Ethernet frames are the messages. It's the chip's
+registers and its ring of pages, fifteen of 256 bytes, on the first expansion channel, looked at a thousand times a second. `LAN=1` tells what goes
+through it. `tests/lan` is a GameCube program by libogc: one asks by broadcast who's there, the other answers, 400 datagrams come at once (what's missing
+then is what the program had no place for: the chip got all), and 64 KB go and come back, none wrong, with 3 datagrams in a hundred lost too.
+
+## Checking
+
+- `tests/many.sh` makes random runs of fourteen instructions, does them with the reference and with the translation, and compares every
+  register, the memory and what the hardware saw. Runs that break the assumption on r1, r2 and r13 are left out, and counted.
+- The Switch 1's program runs in yuzu too, made code and deko3d included, with one core emulated at a time. No arguments get there: `test.txt` in the
+  program's folder has them (`game.rvz 350-354:a,...`). Two things to keep for it: no `return` in the middle of a shader's `main`, and nothing static
+  aligned to more than a page. What the graphics chip has used isn't given back to the program (`ChipMemory`): it can't be a thread's stack at once
+- `tests/controls.cpp` and `tests/between.cpp` try the controllers and the pictures in between with what's made up there.
+- `tests/zstdtest.cpp` compares the decoder with the system's library.
+- `tools/examples.sh` runs a folder of example programs and leaves a picture of each.
+- The runner (`pc/main.cpp`) takes buttons by field (`--keys`), so a run can be repeated: its clock is fixed and two runs leave the same
+  memory (`--hash`). Under qemu there is no OpenGL: `--record` keeps what the program draws, and the PC's build draws it (`--play`).
+- Runs are the same each time but for the clock, where programs take their chance from: `--clock N` on the PC, `N-0:clock` among the keys on the
+  console. The console writes the clock it started at in its log, so a run that went wrong there can be repeated on the PC. `N-N:rec` writes a
+  scene for `--play` (memory is kept as it was at its start: what the program changes later isn't in it), and `0-0:here` leaves the painter
+  without its thread.
+- `scenes` in place of a file, on the console, draws all that's in `sdmc:/cachalote/scenes` (`*.gx` and their `.show`; a Wii's start with w)
+  and keeps each picture beside it, `.dk` or `.gl`: width, height, and the pixels. `tests/dktexts.sh` tries a scene's shaders with uam on the PC.
+- A program that stops drawing for five seconds, or jumps to where there's no code, leaves its state in the log.
+- Looking inside: `--trace` writes a field's calls, `STATE=1` where the program's threads are, and `IOS`, `BT`, `AX`, `DSP`, `DI`, `CARD`, `PE`
+  and `DRAWS` tell what goes through each part.

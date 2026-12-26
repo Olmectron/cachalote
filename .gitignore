@@ -1,0 +1,16 @@
+build/
+*.o
+*.nro
+*.elf
+*.dol
+*.iso
+*.gcm
+*.rvz
+*.wbfs
+__pycache__/
+*.core
+*.png
+*.jpg
+*.bmp
+*.gx
+!switch/icon.jpg

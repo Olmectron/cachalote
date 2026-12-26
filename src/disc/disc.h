@@ -1,0 +1,29 @@
+// Discs: an image file read as the drive would, whatever its format; and what's on a disc.
+#pragma once
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "../common.h"
+
+struct Disc {
+    virtual ~Disc() = default;
+    virtual bool read(u64 at, void *to, u32 n) = 0;  // past the end or never written: zeros. False: the file can't be read
+    // what the program sees: the disc itself on the GameCube, the game partition's decrypted data on the Wii
+    bool wii = false;
+    char id[7]{};
+    std::string title;
+
+    struct File { std::string path; u64 at; u32 size; };
+    std::vector<File> files();  // its file table
+};
+
+// Opens an image: ISO/GCM, CISO, WBFS, RVZ (its Wii discs' data isn't encrypted). A Wii disc's data is encrypted with keys the user has to supply from their own console:
+// `common_key` is a 16-byte file. `why`: what went wrong, for people.
+std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &common_key, std::string &why);
+
+// What tells a disc from another: a sum of its header and its main program
+u64 disc_sum(Disc &d);
+
+// AES-128 in CBC mode, decrypting, for Wii partitions
+void aes_decrypt(const u8 key[16], u8 iv[16], const u8 *from, u8 *to, u32 n);

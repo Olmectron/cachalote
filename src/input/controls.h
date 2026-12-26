@@ -1,0 +1,88 @@
+// From what a player holds to the controller the program sees: which one it is, each of its buttons' own buttons, its motion and where it
+// points. Nothing here is a platform's: that gives a Hand for each player.
+#pragma once
+#include <string>
+#include <vector>
+
+#include "../hw/system.h"
+
+namespace controls {
+// ---- what's held: a full controller's buttons. A single Joy-Con held sideways gives those at the same places (its right one is A), its L and
+// R (SL, SR), + (its own of the two), L3 and the left stick
+enum : u32 {
+    A = 1, B = 2, X = 4, Y = 8, UP = 0x10, DOWN = 0x20, LEFT = 0x40, RIGHT = 0x80, L = 0x100, R = 0x200, PLUS = 0x400, MINUS = 0x800, ZL = 0x1000, ZR = 0x2000, L3 = 0x4000, R3 = 0x8000,
+    LS_UP = 1 << 16, LS_DOWN = 1 << 17, LS_LEFT = 1 << 18, LS_RIGHT = 1 << 19, RS_UP = 1 << 20, RS_DOWN = 1 << 21, RS_LEFT = 1 << 22, RS_RIGHT = 1 << 23,
+    SHAKE = 1 << 24, TOUCH = 1 << 25  // it's shaken, the screen is touched
+};
+constexpr u32 BUTTONS = 26;
+struct Motion {
+    bool here = false;
+    float down[3]{0, 0, -1};  // in g, right, forward and up as its player holds it: at rest, where down is
+    float turn[3]{};          // turns a second around the same three
+};
+struct Hand {
+    bool here = false, single = false;  // single: one Joy-Con, sideways
+    bool points = false;                // it's held as a remote is (a Joy-Con upright), not up in front of the eyes
+    u32 buttons = 0;                    // the first sixteen: the rest are found here
+    float stick[2][2]{};                // left, right: -1 to 1, up is more
+    Motion motion, left;                // left: the other hand's, of a pair of Joy-Cons
+    bool turns = false;                 // moving it moves where it points
+    bool touching = false;
+    float touch[2]{};                   // on the picture: -1 to 1, up is more
+    void add(const Hand &o);            // another one that's the same player's
+};
+
+// ---- what the program sees
+// (ADVANCE: a Game Boy Advance this console runs and shows, on that controller port; AWAY: another console's)
+enum Kind : u8 { GAMECUBE, NUNCHUK, REMOTE, SIDEWAYS, CLASSIC, ADVANCE, AWAY, NOTHING, KINDS };
+extern const char *const k_kinds[KINDS], *const k_kind_keys[KINDS];  // to read, and in a file
+struct Action {
+    const char *name, *key;
+    u32 full, single;  // the buttons it has unless the player says otherwise, any of them
+};
+constexpr u32 ACTIONS = 20;
+struct Actions { const Action *list; u32 count; };
+Actions actions(Kind k);
+enum StickUse : u8 { LEFT_STICK, RIGHT_STICK, NO_STICK };
+extern const char *const k_sticks[3];
+struct StickOf { const char *name, *key; u8 full; };  // what a stick of the console's does
+struct Sticks { const StickOf *list; u32 count; };    // (two at most)
+Sticks sticks(Kind k);
+
+struct Settings {
+    u8 kind[4] = {NUNCHUK, NUNCHUK, NUNCHUK, NUNCHUK};  // as they were chosen, for whichever console: `of` says what they are for one
+    Kind of(u32 k, bool wii) const;
+    void step(u32 k, bool wii, int by);                 // the next one there is
+    bool touch_points = true, motion_points = false;
+    bool link_touch = true, link_motion = false;  // the same, on Toronja Link's console
+    u32 speed = 100;               // of pointing by moving and by the stick, %
+    u8 motion = 2;                 // 0: none, 1: only shaking, 2: all
+    u8 own = 0, linked = 0;        // whose the console's own controls are, and Toronja Link's
+    bool upright = false;          // a single Joy-Con is held as a remote is
+    u32 next_layout = R3;          // held together, by any player: the next way to lay the screens. 0: none
+    u32 map[KINDS][2][ACTIONS];    // by kind, for a full controller and a single Joy-Con
+    u8 stick[KINDS][2];
+    Settings();
+    void usual(Kind k);            // that kind's buttons, as they come
+};
+std::string names(u32 buttons);    // "ZR or B"
+std::string together(u32 buttons); // "ZR + B"
+bool can_be_held(u32 buttons);     // a button or several for the program itself: not + and -, which open its settings
+std::vector<std::pair<std::string, std::string>> write(const Settings &s);  // only what isn't as it comes
+bool read(Settings &s, const std::string &key, const std::string &value);
+
+// ---- one player, as time goes
+struct Player {
+    float point[2]{};
+    float low[3]{0, 0, -1}, low_left[3]{0, 0, -1};  // where down is, without the shaking
+    float level = 0;                                // how far up its front is, at rest
+    u32 settling = 30, shaken = 0, pushes = 0;      // hundredths of a second
+    bool recentred = false, felt = false;
+    u32 held(Hand &h, float dt);                    // the buttons, with those that are found here
+    void motion(const Settings &s, const Hand &h, float dt);
+    void gamecube(const Settings &s, Hand h, Pad &to);
+    u32 advance(const Settings &s, Hand h);                   // the keys an Advance has pressed, in its own order
+    bool wants_next(const Settings &s, Kind k, Hand h);       // the button that hands these controls on to the next screen
+    void wii(const Settings &s, Kind k, Hand h, WiiPad &to);  // a hundred times a second
+};
+}  // namespace controls

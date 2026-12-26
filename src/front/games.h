@@ -1,0 +1,49 @@
+// The games there are: files in some folders, what their discs say of themselves, and a picture of each, kept so that it's read only once.
+#pragma once
+#include <atomic>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "banner.h"
+#include "layout.h"
+#include "list.h"
+#include "stage.h"
+
+struct Game {
+    std::string path, file;     // file: its name, without the folder nor what a first part's name ends in
+    u64 size = 0;               // of all its parts
+    enum { UNKNOWN, KNOWN, BAD } state = UNKNOWN;
+    bool wii = false, program = false;
+    std::string id, name, maker, about, why;
+    std::vector<u32> picture;   // list::PIC_W x PIC_H
+};
+bool is_game(const std::string &file);
+std::string short_name(const std::string &path);  // Game::file
+
+struct Games {
+    std::string home;           // the program's folder: games, cache, folders.txt and common.key are there
+    std::vector<Game> all;      // by name
+    ~Games() { stop(); }
+    void look();                // in games, the folders of folders.txt, and those one deep in them
+    void read(const u16 *font); // begins to read what they say, on another thread
+    void stop();
+    // What was read since the last time goes into `all`. A Wii's picture is drawn here, on the stage. True: something is new
+    bool take(const Stage &stage);
+    bool reading() const { return !done; }
+    std::vector<std::string> folders() const;
+    void add_folder(const std::string &path) const;
+
+private:
+    struct Found { Game g; std::unique_ptr<WiiLayout> icon; };
+    std::thread thread;
+    std::mutex mutex;
+    std::deque<Found> found;
+    std::atomic<bool> stopping = false, done = true;
+    std::string kept(const Game &g) const;
+    bool load(Game &g) const;
+    void save(const Game &g) const;
+};

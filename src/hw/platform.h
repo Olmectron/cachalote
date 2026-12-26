@@ -1,0 +1,13 @@
+// What each platform gives besides Host: memory, and memory to run code from.
+#pragma once
+#include "../ppc/translate.h"
+
+// The physical memory of the console, zeroed: 0x20004000 bytes, its unused parts too (they cost nothing until touched)
+u8 *plat_memory();
+void plat_worker_starts();  // on the thread of hw/worker.h, first thing: where it should run
+void plat_joy_starts();      // on the one that runs the Game Boy Advances (hw/joy.h)
+void plat_share_starts();    // and on the one that helps it with the vertices (gx/share.h)
+void plat_pause();           // a moment, for what is about to be done by another core
+void plat_reader_starts();  // and on the one that reads the graphics commands (gx/feeder.h)
+void plat_link_starts(bool ears);  // and on those that send the picture to another console and hear it (input/link.h)
+void plat_code_memory(Code &k);  // code_init with memory that can hold a program's translation
