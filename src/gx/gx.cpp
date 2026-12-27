@@ -186,8 +186,12 @@ void Gx::load_bp(u32 w) {
         case 0x45:
             flush(), bp[r] = v;
             tellings += v >> 1 & 1;
+            if (render && v & 2) render->all_drawn(*this);
             return;  // (who asked is told by the Feeder, when all until here was read)
-        case 0x47: case 0x48: flush(), tellings++; return;
+        case 0x47: case 0x48:
+            flush(), tellings++;
+            if (render) render->all_drawn(*this);
+            return;
         case 0x52:
             flush(), bp[r] = v;
             if (render) { const u64 t0 = ticks_now(); render->copy(*this), g_spent.drawing += ticks_now() - t0, g_spent.copies++, g_spent.pictures += bp[0x52] >> 14 & 1; }
@@ -361,7 +365,6 @@ template <class T> T *Gx::room(Pile<T> &to, size_t n) {
 }
 
 void Gx::primitive(u32 cmd, const u8 *p, u32 count) {
-    if (render && render->skipping) return;
     const Plan &r = plan(cmd & 7);
     const u32 kind = cmd >> 3 & 7, want = kind < 5 ? 0 : kind < 7 ? 1 : 2;
     vertices += count, g_spent.vertices += count;

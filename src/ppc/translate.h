@@ -20,6 +20,7 @@ struct Code {
     struct Unit { u32 lo, hi; u32 host, host_size; std::vector<u32> words; };  // words: the PowerPC code it was made from
     std::vector<Unit> units;
     std::unordered_map<u32, std::vector<u32>> in_page;  // which of them have words in each page of the memory: programs say what changed a line at a time
+    std::unordered_map<u32, u32> patched;  // in which pages code that had been translated was changed, and how many times
     u32 guest_words = 0, rare_words = 0;  // instructions translated, those of them left to ppc_rare
     // Whether the host's memory from Cpu::mem on is as programs see theirs, 4 GB with the memory at each of its addresses and nothing where
     // the hardware is. (The platform says so before code_init, and gives faults in the code to code_fault.) Then an access is one instruction.

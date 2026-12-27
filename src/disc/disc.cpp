@@ -238,9 +238,9 @@ std::vector<Disc::File> Disc::files() {
 
 std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &common_key, std::string &why) {
     Image f;
-    u8 magic[4];
+    u8 magic[8];
     if (!f.open(path)) return why = "The file can't be opened.", nullptr;
-    f.read(0, magic, 4);
+    f.read(0, magic, 8);
     bool packed = false;
     std::unique_ptr<Disc> d;
     if (!memcmp(magic, "CISO", 4) || !memcmp(magic, "WBFS", 4)) {
@@ -251,6 +251,8 @@ std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &comm
     } else if (!memcmp(magic, "RVZ\1", 4) || !memcmp(magic, "WIA\1", 4)) {
         if (!(d = open_rvz(path, why))) return nullptr;
         packed = true;
+    } else if (be32(magic) == 32 && !memcmp(magic + 4, "Is\0", 4)) {
+        if (!(d = open_wad(path, common_key, why))) return nullptr;
     } else if (!memcmp(magic, "\1\xC0\x0B\xB1", 4)) return why = "GCZ images aren't read: turn it into an RVZ or an ISO first.", nullptr;
     else {
         auto p = std::make_unique<Plain>();
@@ -261,7 +263,7 @@ std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &comm
     d->read(0, h, sizeof h);
     const bool wii = be32(h + 0x18) == 0x5D1C9EA3, gc = be32(h + 0x1C) == 0xC2339F3D;
     if (!wii && !gc) return why = "This isn't a GameCube or Wii disc image.", nullptr;
-    if (wii && !(d = open_wii(std::move(d), packed, common_key, why))) return nullptr;
+    if (wii && !d->installed && !(d = open_wii(std::move(d), packed, common_key, why))) return nullptr;
     d->wii = wii;
     memcpy(d->id, h, 6), d->number = h[6], d->path = path;
     d->title.assign((const char *)h + 0x20, strnlen((const char *)h + 0x20, 0x40));

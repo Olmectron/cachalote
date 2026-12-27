@@ -63,8 +63,11 @@ struct Host {
     s64 clock = 0;                                           // the time it starts at, in seconds since 1970; 0: now's
     s64 ahead = 0;                                           // and what the clock on the wall is ahead of Greenwich's, for now's
     std::vector<Mii> miis;                                   // the console's, for the programs that ask for them; none: some of our own
+    const u16 *letters = nullptr;                            // 16x16, a bit a point, from 0 on: what the console's own are made with (rom_font.cpp)
     std::string saves;                                       // a folder for memory cards, settings and the Wii's memory; none: nothing kept
 };
+
+std::vector<u8> rom_font(const u16 *letters);
 
 struct System;
 // The same program on several consoles, step by step alike (net/together.h). What isn't the same on all of them, whoever asks for it, goes by here
@@ -94,7 +97,7 @@ struct System {
     bool cover_open() const { return di[1] & 1; }
     Host host;
     bool reference = false;  // instructions one by one (ppc_step), not translated: the PC's way, and the check's
-    bool quit = false, again = false;  // the program is over; it asked to be started again
+    bool quit = false, again = false, lost = false;  // the program is over; it asked to be started again; it ended up where there's no program
     Same *same = nullptr;    // (set before it starts)
     bool settled() const;    // nobody else is writing in memory now, and all consoles would say the same
 
@@ -137,7 +140,10 @@ struct System {
     struct Range { u32 lo, hi; };
     std::vector<Range> text;
     bool text_gone = false;  // it isn't what it was: another program may start
+    u32 nowhere = 0;         // how many times it went on where there's no memory
     bool another_program();  // of the disc's, at its start
+    std::vector<std::pair<u64, u32>> starts;  // of each of the disc's programs: its place there, and where it starts
+    const Disc *starts_of = nullptr;
     u32 entry = 0;
     u32 frames = 0;
     FILE *trace = nullptr;  // with the reference: every call, indented by the stack's depth
@@ -199,6 +205,8 @@ struct System {
     u32 exi_command = 0, exi_pos = 0;  // the clock, settings and console chip on channel 0
     u8 sram[64]{};
     std::string exi_text;
+    std::vector<u8> letters;  // the chip's, once asked for
+    bool reads_copies = false;  // the program reads the frame buffer's copies itself: they're written to the memory too (gx/render.cpp)
     void exi_transfer(u32 ch);
     void exi_select(u32 ch, u32 old);
     void exi_interrupts();

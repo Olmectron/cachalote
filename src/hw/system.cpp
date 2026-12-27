@@ -129,6 +129,8 @@ void System::run_until(u64 t) {
                 if (inst == 0x48000000 && !(cpu.irq & cpu.msr)) { cpu.cycles = -1; break; }  // (waits for an interrupt)
                 cpu.cycles--;
                 const u32 from = cpu.pc;
+                // (a loader that ends by clearing the memory it's in, itself too, goes on: the processor has read those lines before)
+                if (inst >> 26 == 31 && (inst >> 1 & 1023) == 1014 && std::abs((s32)((inst >> 16 & 31 ? cpu.gpr[inst >> 16 & 31] : 0) + cpu.gpr[inst >> 11 & 31] - from)) < 64) { cpu.pc += 4; continue; }
                 ppc_step(cpu, inst);
                 if (trace && inst & 1 && cpu.pc != from + 4 && (inst >> 26 == 18 || inst >> 26 == 16 || inst >> 26 == 19))
                     fprintf(trace, "%08x: %08x to %08x (%x, %x, %x, %x)\n", cpu.gpr[1], from, cpu.pc, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], cpu.gpr[6]);
@@ -136,8 +138,9 @@ void System::run_until(u64 t) {
                 continue;
             }
             const u64 t0 = code_at(code, cpu.pc) ? 0 : ticks_now();
+            if (t0 && !is_ram(cpu.pc, 4)) { if (++nowhere > 100) lost = quit = true; exception(0x400); continue; }  // (there's no memory there)
             if (t0 && still.comes_back(*this)) { cpu.cycles = -1; break; }
-            if (static bool told = false; t0 && !told && (cpu.pc & 0x1FFFFFFF) < 0x100) told = true, LOG("[lost]\n"), tell_state();  // (no code is ever there)
+            if (t0 && (cpu.pc & 0x1FFFFFFF) < 0x100) { LOG("[lost]\n"), tell_state(), lost = quit = true; break; }  // (no code is ever there: a console would stop for good)
             if (t0 && text_gone && another_program()) text_gone = false, still.let_go(code), still = Still(), translate_all();
             if (!code_at(code, cpu.pc) && !translate_from(code, mem, cpu.pc)) {
                 LOG("[code] its memory is full: the program is translated again\n");
@@ -200,7 +203,7 @@ void sys_illegal(Cpu &c, u32 inst) {
     System &s = system_of(c);
     static u32 told = 0;
     if (told++ < 8) LOG("[cpu] no such instruction: %08x at %08x (lr %08x)\n", inst, c.pc, c.lr);
-    if (told > 1000) s.quit = true;
+    if (told > 1000) s.lost = s.quit = true;
     s.exception(0x700);
 }
 // (a program that makes a list of its own fills up the burst before it with zeros, points the pipe elsewhere, and does this: those left over aren't the list's)
@@ -227,7 +230,7 @@ void System::code_changed(u32 a) {
         if (!memcmp((u8 *)u.words.data() + (from - lo), mem + from, to - from)) continue;
         // All that was translated with it goes: blocks go on from one line into the next, and jump to each other without asking
         if (n > 1 << 20) text_gone = true, LOG("[code] %08x to %08x is translated again by parts: %08x changed\n", u.lo, u.hi, a);
-        code_forget(code, lo, lo + n), u.words.clear();
+        code_forget(code, lo, lo + n), u.words.clear(), code.patched[a >> 12]++;
     }
 }
 void System::code_forgotten() {
@@ -243,13 +246,18 @@ void System::code_forgotten() {
 // A disc may have several programs, and one put another in its place. It's known by where it starts, and by what's in the memory then
 bool System::another_program() {
     if (!disc) return false;
-    worker.finish();
-    std::vector<u64> all;
     u8 h[0x100];
-    if (disc->read(0x420, h, 4)) all.push_back((u64)be32(h) << (disc->wii ? 2 : 0));
-    for (const Disc::File &f : disc->files()) if (f.path.size() > 4 && !strcasecmp(f.path.c_str() + f.path.size() - 4, ".dol")) all.push_back(f.at);
-    for (const u64 at_ : all) {
-        if (!disc->read(at_, h, sizeof h) || be32(h + 0xE0) != cpu.pc) continue;
+    // (a program that changes its own code is asked about at every place the code goes to, for as long as it runs: their starts are read once)
+    if (starts_of != disc) {
+        worker.finish(), starts_of = disc, starts.clear();
+        const auto add = [&](u64 a) { if (disc->read(a, h, sizeof h)) starts.push_back({a, be32(h + 0xE0)}); };
+        if (disc->read(0x420, h, 4)) add((u64)be32(h) << (disc->wii ? 2 : 0));
+        for (const Disc::File &f : disc->files()) if (f.path.size() > 4 && (!strcasecmp(f.path.c_str() + f.path.size() - 4, ".dol") || !strcmp(f.path.c_str() + f.path.size() - 4, ".app"))) add(f.at);
+    }
+    for (const auto &[at_, start] : starts) {
+        if (start != cpu.pc) continue;
+        worker.finish();
+        if (!disc->read(at_, h, sizeof h)) continue;
         std::vector<Range> its;
         bool same = true;
         for (u32 k = 0; k < 7 && same; k++) {
@@ -565,12 +573,13 @@ void System::flush_pipe() {
     const u32 size = fifo_end + 32 > fifo_base ? fifo_end - fifo_base + 32 : 0;
     const bool linked = cp[1] & 16;
     while (n && size >= 64) {
-        u32 k = std::min(n, fifo_end + 32 - fifo_write);
+        // (it begins again right after its end and nowhere else: programs point it outside, as a Wii's larger memory, to fill a list of their own)
+        const bool outside = fifo_write > fifo_end;
+        u32 k = outside ? n : std::min(n, fifo_end + 32 - fifo_write);
         if (linked) k = std::min(k, std::max(32u, size - 32 - std::min(size - 32, cp32(0x30)) & ~31u));
-        if (fifo_write < fifo_base || fifo_write > fifo_end) { fifo_write = fifo_base; continue; }
-        memcpy(mem + fifo_write, from, k);
+        if (is_ram(fifo_write, k)) memcpy(mem + fifo_write, from, k);
         from += k, n -= k, fifo_write += k;
-        if (fifo_write > fifo_end) fifo_write = fifo_base;
+        if (!outside && fifo_write > fifo_end) fifo_write = fifo_base;
         if (linked) {
             set_cp32(0x34, fifo_write), set_cp32(0x30, cp32(0x30) + k);
             cp_run();
@@ -591,9 +600,10 @@ void System::cp_run() {
     const u32 base = cp32(0x20), end = cp32(0x24), stop = cp32(0x3C);
     if (end < base || end >= 0x20000000) return;
     u32 at_ = cp32(0x38), left = cp32(0x30);
-    const bool breaks = cp[1] & 32;
-    while (left >= 32 && !cp_at_break) {
+    const bool breaks = cp[1] & 2;  // (32 only asks to be told: programs take it off when told, and the reader stays there)
+    while (!cp_at_break) {
         if (breaks && at_ == stop) { cp_at_break = true; break; }
+        if (left < 32) break;
         u32 k = std::min(left, end + 32 - at_) & ~31u;
         if (breaks && stop > at_ && stop - at_ < k) k = stop - at_;
         if (!k || at_ < base || at_ > end) break;
@@ -607,7 +617,7 @@ void System::cp_run() {
 }
 void System::cp_interrupts() {
     const u32 d = cp32(0x30);
-    irq(INT_CP, (cp[1] & 2 && cp_at_break && cp[1] & 32) || (cp[1] & 4 && d > cp32(0x28)) || (cp[1] & 8 && d < cp32(0x2C)));
+    irq(INT_CP, (cp_at_break && cp[1] & 32) || (cp[1] & 4 && d > cp32(0x28)) || (cp[1] & 8 && d < cp32(0x2C)));
 }
 Gx &System::gx_now() { return feeder->finish(), *gx; }
 void System::pe_later(bool finish, u32 token, u64 cost) {
@@ -844,7 +854,10 @@ u32 System::exi_rom(u32 v, u32 bytes, bool out) {  // channel 0's chip: a comman
             case 0x20000000: x = (now_1970() - 946684800) >> (24 - 8 * (n & 3)); break;  // seconds since 2000
             case 0x20000100: { u8 &s = sram[n & 63]; if (exi_command >> 31) { if (out) s = b; } else x = s; break; }
             case 0x20010000: if (out && exi_command >> 31 && b) exi_text += b == '\r' ? '\n' : (char)b; break;
-            default: (void)at_;  // (the system's own program and fonts: not here)
+            default:  // the chip's own contents: only the western letters are here (not the system's program, nor the Japanese ones)
+                if (at_ < 0x1FCF00 || at_ >= 0x1FFF00 || !host.letters) break;
+                if (letters.empty()) letters = rom_font(host.letters), letters.resize(0x3000);
+                if (at_ + n < 0x1FFF00) x = letters[at_ + n - 0x1FCF00];
         }
         r |= x << (24 - 8 * k);
     }
@@ -924,7 +937,7 @@ void System::cover_event() {
         worker.finish();
         disc_sound.forget();
         LOG("[disc] %s, disc %d is in the drive now\n", coming->id, coming->number + 1);
-        changed = std::move(coming), disc = changed.get(), di_error = 0, di[1] = (di[1] & ~1u) | 4;
+        changed = std::move(coming), disc = changed.get(), starts_of = nullptr, di_error = 0, di[1] = (di[1] & ~1u) | 4;
     }
     di_interrupts();
 }
@@ -1102,6 +1115,8 @@ bool System::boot_disc() {
         memcpy(vi, pal, sizeof pal);
         vi[0x18] = 0x1139, vi[0x19] = 0x01B1, vi[0x1A] = 0x1001, vi[0x1B] = 0x0001;  // (it tells of each field)
     }
+    text_gone = disc->installed != nullptr;  // (it starts with a loader, that puts another there)
+    reads_copies = text_gone && disc->id[0] == 'F';  // (the oldest console's: its emulator paints with the chip and gives the picture its last touch itself)
     return load_dol(file.data(), size);
 }
 

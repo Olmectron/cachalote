@@ -135,17 +135,18 @@ static const char *start_memory(bool everywhere, bool big) {
     return nullptr;
 }
 
-// ---- a fault: where it was goes to the log, and the system then closes the program as it would have
+// ---- a fault: where it was goes to the log, and the program ends as with any other error. (The library's handler runs as the thread that failed:
+// going back from it would be to the same place, for ever, with the last picture on the screen)
 static System *g_system;
 extern "C" {
 alignas(16) u8 __nx_exception_stack[0x4000];
 u64 __nx_exception_stack_size = sizeof __nx_exception_stack;
-extern char __start__[];
+extern char _start[];
 void __libnx_exception_handler(ThreadExceptionDump *x) {
     static bool again;
     if (!again) {
         again = true, scribe::fault();
-        const u64 rx = (u64)g_code_rx, ours = (u64)__start__;
+        const u64 rx = (u64)g_code_rx, ours = (u64)_start;
         LOG("[fault] kind %x, esr %08x, at %016lx (program +%lx, made code +%lx), address %016lx, lr +%lx, sp %lx\n", x->error_desc, x->esr, x->pc.x, x->pc.x - ours, x->pc.x - rx, x->far.x, x->lr.x - ours, x->sp.x);
         for (u32 k = 0; k < 29; k += 4) LOG("[fault] x%u: %016lx %016lx %016lx %016lx\n", k, x->cpu_gprs[k].x, k < 28 ? x->cpu_gprs[k + 1].x : x->fp.x, k < 28 ? x->cpu_gprs[k + 2].x : 0, k < 28 ? x->cpu_gprs[k + 3].x : 0);
         LOG("[fault] main memory %p, code's copy %p, the program at %08x, field %u\n", memory::at, g_code_rw, g_system ? g_system->cpu.pc : 0, g_system ? g_system->frames : 0);
@@ -153,7 +154,7 @@ void __libnx_exception_handler(ThreadExceptionDump *x) {
         for (u32 k = 0, n = 0; k < 512 && n < 24 && !((u64)(sp + k) >> 48); k++) if (sp[k] - ours < 0x2000000) LOG("[fault] called from +%lx\n", sp[k] - ours), n++;
         fsync(fileno(scribe::file));
     }
-    svcReturnFromException(MAKERESULT(Module_Kernel, 1));
+    diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_ShouldNotHappen));
 }
 }
 
@@ -386,7 +387,7 @@ static void go_at(u32 player, u32 port) {
 }
 // What a player holds, less what's held for the next layout: that isn't the program's
 static controls::Hand hand_of(u32 k, bool *next_layout = nullptr) {
-    controls::Hand h = pads::hand(k, g_options.controls);
+    controls::Hand h = pads::hand(k, g_options.controls, controls::GAMECUBE);
     const u32 all = g_plan.mask(JoyPlan::HERE) ? g_options.controls.next_layout : 0;
     const bool is = all && (h.buttons & all) == all;
     if (is) h.buttons &= ~all;
@@ -462,7 +463,7 @@ static void read_pad(int port, Pad &p) {
 static void read_wii_pad(int n, WiiPad &p) {
     if (n && !g_presses.empty()) return void(p = {});
     if (!n) pads::update();
-    controls::Hand h = pads::hand(n, g_options.controls);
+    controls::Hand h = pads::hand(n, g_options.controls, g_options.controls.of(n, true));
     bool joy = false;
     if (!n && g_kind >= 0 && g_system) for (const Press &k : g_presses) if (pressed(k)) {
         using namespace controls;
@@ -868,7 +869,7 @@ static std::string play(Chosen &chosen) {
     if (others) h.saves = others->saves();
     if (s.wii) h.miis = console_miis();
     if (chosen.together) g_options.wireless = 0;  // (the consoles' own network is taken)
-    ui::g_font = front_host().font;
+    h.letters = ui::g_font = front_host().font;
     h.sound = [](const s16 *p, u32 n, u32 rate) { sound::put(p, n, rate); if (g_link) g_link->sound(p, n, rate); };
     h.pad = read_pad, h.wii_pad = read_wii_pad, g_wii = s.wii, pads::sensors(true);
     if (others) {
@@ -1029,10 +1030,11 @@ static std::string play(Chosen &chosen) {
     s.gx_now(), stop_painter(s.gx->render), s.gx->render->share(nullptr), pads::linked = nullptr, g_link.reset();
     g_system = nullptr, g_again = s.again && s.disc && !chosen.together ? s.disc->path : "";
     Renderer *r = s.gx->render;
+    const bool lost = s.lost;
     delete &s, memory::code = nullptr;  // (the memory cards are written)
     chosen.together.reset();
     if (!g_display) delete r;  // (deko3d gives the screen back)
-    return "";
+    return lost ? "The game stopped by itself: its program went on where there's none. /cachalote/log.txt says where, for who can fix it." : "";
 }
 
 // (tests: N-W:with, among the keys. N others come to this console's room, or, with 0, it goes to theirs; W: 1 console to console, 2 by the network)
@@ -1107,7 +1109,7 @@ int main(int argc, char **argv) {
             why = name == "scenes" ? play_scenes() : g_others >= 0 && !go_together(c) ? "The others weren't found." : play(c);
             c.together.reset();  // (before the network it's on)
         }
-        pads::sensors(false), stop_gl();
+        pads::sensors(false), pads::stop(), stop_gl();
     }
     if (g_jit_on) jitClose(&g_jit);
     memory::close_code(), memory::close();

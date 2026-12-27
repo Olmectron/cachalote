@@ -72,6 +72,8 @@ compared with is taken anew after 64 instructions, 128, 256...
 - *After an interrupt* the program comes back, as a rule, to the same wait. The place where the round starts is left without code meanwhile, so it's seen on arriving there, with
   nothing to go through. The floating point registers aren't compared if the round doesn't use them: they may be another thread's by then. With both, looking for the waits of a game that has
   thousands of interrupts a second went from 3 ms a field to 0.6
+- *The same function in several threads.* A place is where the processor is *and* its stack: one that all of a program's threads wait in looked like one long round that never closed.
+  With each its own, a race went from 50 to 57 fields a second to 60. A long round that turns out not to be one is tried less and less often, up to twice a second
 
 ## The hardware
 
@@ -109,6 +111,12 @@ A few things programs insist on, learnt the slow way:
   in `/shared2/wc24` (`make_messages`): settings, mailboxes, friends and their keys, what's to be fetched. A game that opened them after its first save took
   any one missing for a broken storage, and went no further
 - a Wii's image may be kept in clear, with its hashes or without: the bytes at 0x60 and 0x61 of the disc's header say so
+- the graphics stream can have a place where its reader stops: bit 1 of the control register says so, and bit 5 only that the program is told. Told, a program takes the second off and
+  looks at the place at its leisure: with the stop gone too, the reader went past it, and two games waited for ever
+- the settings chip says "sixty fields if you can" only in Europe. An American program that finds it set believes that its television isn't one it knows, and stops
+- the Wii's first discs have a sound library of another age: its voices are 288 bytes, with changes for each of the three milliseconds as the GameCube's, a second filter of one pole
+  where the later one has a biquad, and the voices' list and their mixing in two commands (`k_early`). It's told by the program that's sent to the sound's chip
+- the console's own memory has two sets of letters, that old programs write with: `rom_font.cpp` makes the western one from this program's letters, packed as the original is
 - a disc's second header may carry arguments for the program. One with them takes the memory from the arguments up as its own: the disc's file
   table must lie above that header, never below, or it's wiped
 - a new memory card is made as the console's menu formats it (`card_format`), or every program begins by calling it corrupt
@@ -132,7 +140,8 @@ A few things programs insist on, learnt the slow way:
 `hw/joy.h`. Which port has what is a plan (`JoyPlan`: nothing, one run here, another console's), and it can be another in the middle of a game: what isn't in the new one
 is unplugged, and the program sees that as it would on the console.
 
-**Built in** (`joy_gba.cpp`): up to four of Toronja Loader's Advances run here, by the same thread that answers the ports. Their pictures go to the renderer as they are
+**Built in** (`joy_gba.cpp`): up to four of Toronja Loader's Advances run here, by the same thread that answers the ports. With more than one there's a second thread, that takes them from the
+last on as the other goes from the first: with four, the program waited for them 2.7 ms a field and not 6.4, and went from 54 fields a second to 60. Their pictures go to the renderer as they are
 (`Renderer::advance`) and it puts them beside the program's at the places `front/screens` gives (`Renderer::beside`): 21 ways in all for one to four of them, each a list of
 rectangles of a 1920x1080 screen, tried by `tests/options.cpp` to be inside and apart. A controller has one of its player's screens at a time (`press_advances` in
 the console's main.cpp). With equal cartridges in two of them, each has a file of its own for what it saves.
@@ -315,6 +324,14 @@ Both are options, off unless chosen, and both work on packets.
 - **Copies of the frame buffer** exist only as the chip's: memory isn't written. A texture is one if it's at the address of a copy, of its size, and a few lines of the memory
   they cover are as they were then. Only those they cover: 32 bytes are 8 lines of a texture of four bits and 4 of the others, and with twice as many a line of
   text was lost when the memory after it changed. Small ones are kept as long as that's so: a program makes a text once, and may show it a minute later
+- One kind of program does need them in memory: the emulators of the oldest console that the shop's games bring. They paint with the chip, by layers and with a palette at the
+  end, copy that and give it its last touch with the processor. For those (`reads_copies`), what was copied is read back and written as the console's blocks when the
+  program is about to be told that all is drawn: the last copy at each address, and not one that would be the same again. At each copy it took 10 ms more for each field
+- **Lines and points** are as thick as the program says, in sixths of its pixel, and grow with the scene's size. That emulator's background is 228 lines one pixel thick, each a row of
+  a texture found through another one: at twice the size and always one point thick, all but four rows were lost. The console looks at 7/12 of a pixel and not at its
+  middle, so that lines that end just there belong to one row and not to the next (`LINES_UP`)
+- **Textures that move others**: the scale of their matrices is six bits, a shift to the left less 17 places. Places go round at 32, so 36 is 4: one program does that. And a
+  stage that adds the place of the one before it does so though that one has no texture, or no offset, of its own
 - **Handheld and docked** have a size each. The console's own screen is 720 lines, and deko3d on the Switch 1 shows just those there. "Auto" is 2x docked and 1x in the
   hands. Which of the two is in use is looked at each field, and the frame buffer is made again when it changes
 - `readings.h` draws what's measured, in the words Toronja Loader uses; the renderer puts it over the shown picture's corner.
@@ -393,6 +410,11 @@ over a recorded picture. On the console, the arguments `front` and the same list
   is written to the game's settings when its name goes, not at each press
 - the remote's accelerometer is the Switch's, turned to how a remote is held; its camera sees two points where the sensor bar would be, turned as the remote is. A
   touch puts them so that the program works out that place on the screen. By motion, fifteen degrees go from the middle to the edge
+- **A pair of Joy-Cons** is a remote and what's plugged into it: each has its own meters, so shaking one isn't shaking the other. Either can be the remote. One alone is held upright for a game
+  that wants the remote so, and sideways for the rest, or as its player says: that decides how its sensors are turned, and which way its stick goes
+- **A Joy-Con 2 as a mouse** points (`controls::Laid`): only when it lies on its side, by gravity, and its sensor has seen it move. Then its R and ZR (L and ZL) are the clicks, its meters rest,
+  and the pointer goes by what it moved; a tenth of a second after it's picked up it's a remote again. A mouse by USB does the same on both consoles. Written with what we measured
+  in a program of ours; as part of this one it hasn't been tried on a Switch 2
 - a remote swung by a stick is an arm (`controls::Arm`): the stick says where the hand goes, it gets there in a few hundredths of a second, and what the remote's
   meters would feel is worked out from its turning: gravity, what pulls outwards, and what pushes when it starts and stops. It goes on through the same
   code as a real controller's sensors. They're read 200 times a second, as often as a remote tells: at 60 a stroke was three readings, and wasn't one
@@ -416,6 +438,9 @@ over a recorded picture. On the console, the arguments `front` and the same list
   opens after a second and closes after another, and it's in. If there's none nothing happens, and the program goes on asking
 - **The disc's own sound** (`stream.h`): the drive plays a file by itself, 32 bytes for 28 samples of each side, and the sound's chip adds it to the rest at its own volume. Read by
   parts of 32 KB, half a second before they're needed. A few games have their music there
+- **What the shop sold** (`wad.cpp`): a list of contents, a ticket with the key, and the contents encrypted. It's shown to the rest as a made up disc: a header with its name, a file
+  table with its banner, and each content at a place of its own. A content whose sum is the list's already is in clear, and is taken so; if not it's decrypted with the user's key.
+  The program begins by a loader that puts another over the memory and clears itself, `dcbz` by `dcbz`, up to the last instruction: the processor goes on with what it had already read
 - **The first sound programs.** Discs of the console's first months have the maker's library before it had lists in memory: its commands come by mails, a dozen each
   field, with the top bit or without it; and some of its voices are plain 16-bit samples from main memory (`own_sound.cpp`)
 
@@ -424,6 +449,10 @@ over a recorded picture. On the console, the arguments `front` and the same list
 Programs load modules over other modules, and say so with `icbi`, a line of 32 bytes at a time. Each unit of translated code keeps the words
 it was made from. If one line of them is different, the whole unit goes: a block goes on from a line that's the same into one that isn't, and
 blocks of a unit jump to each other without asking. (Forgetting the lines alone left old code behind: a program stopped once in some runs.)
+
+One game makes code as it runs, thousands of calls in a row to a routine that puts the real place in each the first time it's made. Every one of those changes threw away the unit, and what
+follows, 4096 instructions, was translated again: 80 MB of code and 23 ms a field while it loaded. In a page that was changed, a unit is half as long as the time before, down to 256
+instructions (`Code::patched`): 14 MB, twice as fast, and 2 ms less of each field later, as the code is together in the caches.
 
 **A disc with several programs.** One starts another by loading it over itself, on a GameCube, or by asking the system to start again, on a Wii. It throws away the whole instruction
 cache first (HID0), and then every unit whose words aren't in memory any more is forgotten. If that's more than a megabyte of code, the disc's programs are compared with what's in memory, and the

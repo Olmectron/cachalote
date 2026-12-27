@@ -18,9 +18,14 @@ struct Disc {
 
     struct File { std::string path; u64 at; u32 size; };
     std::vector<File> files();  // its file table
+    // What was installed on the console instead of being on a disc (.wad): the first half of its number, the list of its contents and its ticket as they
+    // come, and each content by the number it has in that list
+    struct Title { u32 high; std::vector<u8> list, ticket; };
+    std::unique_ptr<Title> installed;
+    virtual const std::vector<u8> *content(u32) { return nullptr; }  // (null: it isn't there, or can't be read)
 };
 
-// Opens an image: ISO/GCM, CISO, WBFS, RVZ (its Wii discs' data isn't encrypted). A Wii disc's data is encrypted with keys the user has to supply from their own console:
+// Opens an image: ISO/GCM, CISO, WBFS, RVZ (its Wii discs' data isn't encrypted), or a title to install (WAD). A Wii disc's data is encrypted with keys the user has to supply from their own console:
 // `common_key` is a 16-byte file. `why`: what went wrong, for people.
 std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &common_key, std::string &why);
 

@@ -18,13 +18,17 @@ struct Draw {
     bool constant;                  // a constant alpha is written by a second pass, its own is for the blending
     u32 used;                       // the texture units it reads, a bit each
     bool fills;                     // what's drawn goes all over the picture, not a part of it
+    u32 thick;                      // of lines and points, in sixths of the console's pixel
 };
+constexpr float LINES_UP = 1 / 12.0f;  // how far to the left and above lines and points go, in its pixels: it looks at 7/12 of each, not at its middle, and theirs end there
+
 struct Upload { u32 id, width, height, format, levels, tlut_format, raw, tlut; };  // raw, tlut: places in Packet::raw
-struct Bind { u32 unit, id, mode0, mode1; bool copy, mips; };                      // id: a texture's, 0 for black, or a copy's address
+struct Bind { u32 unit, id, mode0, mode1; bool copy, mips; u32 w = 0, h = 0; };    // id: a texture's, 0 for black, or a copy's address; w, h: the size that one's texture has from now on (0: as it was)
 struct Copied {
     u32 to, x, y, w, h, cols, rows, format, mode;  // rows: the texture's
     bool half, depth, clear, clear_color, clear_alpha, clear_depth, shown;
     float color[4], z;
+    u32 wide, tall;  // the texture's whole size: it may be only a corner of it
 };
 struct Shown {
     u32 addr, raw, stride, width, height, w, h, x, y;
@@ -39,7 +43,7 @@ struct Shown {
 };  // y: from below; bare: narrower than its place, dark beside
 struct Surround { u32 raw, w, h; int inside[4]; bool solid; };  // w and h the screen's, 0: none any more; inside: in its pixels, from below  // height 0: nothing
 struct Peek { u32 x, y; bool depth; u32 *to; };
-struct Look { u32 addr; std::vector<u8> *to; u32 *w, *h; };
+struct Look { u32 addr; std::vector<u8> *to; u32 *w, *h; float across = 1, down = 1; };  // w, h: how large it's wanted (0: as it is), and what it came to be; across, down: the part of its texture that it fills
 
 struct Note { u32 raw, w, h; bool whole; u32 corner; };  // w 0: no more; corner: below at the left, above at the left, above at the right
 struct Tiles { u32 n; Place at[4]; };             // the Advances' places, y from below

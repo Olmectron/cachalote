@@ -34,10 +34,11 @@ void System::Dsp::control(System &s, u16 was, u32 v) {
 
 void System::Dsp::start(System &s, bool back) {
     // which one it is: by the words of its own mails, that are in it
-    runs = OTHER, ax_quiet = 0;
+    runs = OTHER, ax_quiet = 0, ax_early = false;
     if (s.is_ram(iram, iram_size)) for (u32 k = 0; k + 2 <= iram_size; k += 2) {
         const u16 w = be16(s.ram(iram) + k);
         if (w == 0xBABE) runs = AX;
+        if (s.wii && w == 0x0A0F && k < 0x200 && k + 4 <= iram_size && be16(s.ram(iram) + k + 2) == 0xC100) ax_early = true;  // (the last command it knows)
         if (w == 0xF355) runs = OWN;
         if (w == 0x8888 && k + 6 <= iram_size && be16(s.ram(iram) + k + 4) == 0x1111) { runs = EARLY; break; }  // (one of them has the key too)
         if (w == 0xABBA) runs = KEY;

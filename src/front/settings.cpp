@@ -6,8 +6,8 @@
 #include "screens.h"
 
 using namespace controls;
-enum { R_FPS, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_UPRIGHT, R_OWN, R_LINKED, R_ARRANGE,
-       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT };
+enum { R_FPS, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_UPRIGHT, R_LEFT, R_OWN, R_LINKED, R_ARRANGE,
+       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
 
 Menu::Menu(Options &o, bool wii, bool playing, bool docked) : o(o), wii(wii), playing(playing), docked(docked), shape(o.shape) {
@@ -81,7 +81,9 @@ std::vector<Menu::Row> Menu::rows() const {
             }
             add("Who is which player", "press A", R_ARRANGE, 0, "The console's own screen, to connect controllers and put them in order: here a player's number is the console's.");
             if (wii) add("Sound of the Wii Remotes", on(!o.remotes_silent), R_REMOTES, 0, "A Wii Remote has a speaker, and games play some voices and effects there. They're heard with the rest of the game.");
-            add("A single Joy-Con is held", c.upright ? "Upright" : "Sideways", R_UPRIGHT, 0, "Upright is as a remote, with its rail towards you. Sideways is as a small controller.");
+            static const char *const held[] = {"Auto", "Upright", "Sideways"};
+            add("A single Joy-Con is held", held[c.upright], R_UPRIGHT, 0, "Upright is as a remote, pointing at the screen. Sideways is as a small controller. Auto: upright for whoever has a Wii Remote that points, sideways for the rest.");
+            if (wii) add("Of two Joy-Cons, the remote is", c.left_remote ? "The left one" : "The right one", R_LEFT, 0, "With both apart, one in each hand, one is the Wii Remote and the other the Nunchuk, and each feels its own shaking and turning. The buttons go with them.");
             add("The console's own controls", player(c.own), R_OWN, 0, "In the hands, the attached Joy-Cons, the touch screen and the console's motion are this player's.");
             add("Toronja Link's controls", player(c.linked), R_LINKED, 0, "What the player with the other console does is this player's. They can share a number with somebody here.");
             break;
@@ -96,6 +98,7 @@ std::vector<Menu::Row> Menu::rows() const {
                 : !strcmp(a.list[j].key, "hold-swing") ? "While it's held, the stick chosen below swings the remote: a flick of it is a stroke. With no button for this, it always does." : "Any of these does it. To choose them: A, and then press them all together.");
             const Sticks w = sticks(k);
             for (u32 j = 0; j < w.count; j++) add(w.list[j].name, k_sticks[c.stick[k][j]], R_STICK, (int)j,
+                k == SIDEWAYS && j ? "For games held sideways that ask for something to be pointed at: moving it, or touching the screen, lifts the remote for two seconds, with the buttons of the one that points." :
                 strcmp(w.list[j].key, "swing") ? "The stick that moves it." : "For games played by moving the remote, without moving anything: its front goes where the stick goes, down to the floor and up to the sky.");
             add("Every button back to its own", sure == R_KIND_USUAL ? "done" : "press A", R_KIND_USUAL, 0, "This controller's buttons and sticks go back to what they were at first.");
             break;
@@ -104,6 +107,7 @@ std::vector<Menu::Row> Menu::rows() const {
             static const char *const motion[] = {"Off", "Only shaking", "All of it"};
             add("Motion is the remote's", motion[c.motion], R_MOTION, 0, "Moving the controller moves the remote the game sees.");
             add("Touch points", on(c.touch_points), R_TOUCH, 0, "Touching the screen points there, for the player who has the console's own controls.");
+            add("A mouse points", on(c.mouse_points), R_MOUSE, 0, "A Joy-Con 2 laid on its side on a table and slid, as a mouse, moves where it points. Its R is then Click, the remote's A, and its ZR is Click-2, B, unless Buttons says otherwise. Picked up, it's a controller again. A USB mouse does it too.");
             add("Moving points", on(c.motion_points), R_MOVE, 0, "Moving the controller, or the console, moves where it points. The button for the pointer's middle puts it back there.");
             add("Touch points, on Toronja Link", on(c.link_touch), R_LINK_TOUCH, 0, "The other console's touch screen points.");
             add("Moving points, on Toronja Link", on(c.link_motion), R_LINK_MOVE, 0, "Moving the other console moves where it points.");
@@ -189,7 +193,9 @@ void Menu::change(const Row &r, int by) {
         case R_WAY: o.wireless ^= 1; break;
         case R_PLAYER: c.step(r.which, wii, by); break;
         case R_CARTRIDGE: o.cartridge[r.which] = cartridges::next(o.cartridge[r.which], by); break;
-        case R_UPRIGHT: c.upright ^= 1; break;
+        case R_UPRIGHT: turn(c.upright, by, 3); break;
+        case R_LEFT: c.left_remote ^= 1; break;
+        case R_MOUSE: c.mouse_points ^= 1; break;
         case R_OWN: turn(c.own, by, 4); break;
         case R_LINKED: turn(c.linked, by, 4); break;
         case R_MOTION: turn(c.motion, by, 3); break;

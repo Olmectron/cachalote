@@ -1849,12 +1849,14 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     // quantized pairs: the address in w16, the GQR in w17, the values in v26 as floats
     for (u32 one = 0; one < 2; one++) {
         auto skip = [&](u32 op) { t.e(op); return t.here() - 1; };
+        // (straight between the memory and v26: 1, 2 or 4 bytes)
+        const auto direct = [&](bool load, u32 lg) { t.e((lg == 2 ? 0xBD000000 : lg ? 0x7D000000 : 0x3D000000) | load << 22 | T0 << 5 | V0); };
         stubs.psq_l[one] = place();
         t.e(push2(14, 15));
         t.e(logic_imm(AND, T0, T0, PHYS)), t.e(X | dp(ADD, T0, MEM, T0));
         t.e(sbfx(14, T1, 24, 6)), t.e(movz(15, 127)), t.e(dp(SUB, 15, 15, 14)), t.e(shift_imm(LSL, 15, 15, 23)), t.e(rr(FMOV_SW, V1, 15));
         const u32 half = skip(tb(TBNZ, T1, 16));
-        t.e(ls(true, one ? 0 : 1, 15, T0, 0)), t.e(rr(FMOV_SW, V0, 15));
+        direct(true, one ? 0 : 1);
         const u32 s8_ = skip(tb(TBNZ, T1, 17));
         t.e(rr(USHLL_8H, V0, V0)), t.e(rr(USHLL_4S, V0, V0)), t.e(rr(UCVTF_2S, V0, V0));
         const u32 j1 = skip(B_);
@@ -1862,7 +1864,7 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         t.e(rr(SSHLL_8H, V0, V0)), t.e(rr(SSHLL_4S, V0, V0)), t.e(rr(SCVTF_2S, V0, V0));
         const u32 j2 = skip(B_);
         t.patch(half, t.here());
-        t.e(ls(true, one ? 1 : 2, 15, T0, 0)), t.e(rr(FMOV_SW, V0, 15)), t.e(rr(REV16_8B, V0, V0));
+        direct(true, one ? 1 : 2), t.e(rr(REV16_8B, V0, V0));
         const u32 s16_ = skip(tb(TBNZ, T1, 17));
         t.e(rr(USHLL_4S, V0, V0)), t.e(rr(UCVTF_2S, V0, V0));
         const u32 j3 = skip(B_);
@@ -1871,9 +1873,14 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         for (u32 j : {j1, j2, j3}) t.patch(j, t.here());
         t.e(rrr(FMUL_2S_E, V0, V0, V1)), t.e(pop2(14, 15)), t.e(RET);
 
+        // Bytes without a sign or a scale, as what decodes pictures writes them, go apart. (The kind's two bits are put beside the scale, to look at once)
         stubs.psq_st[one] = place();
-        t.e(push2(14, 15));
         t.e(logic_imm(AND, T0, T0, PHYS)), t.e(X | dp(ADD, T0, MEM, T0));
+        t.e(rr(FMOV_SW, V1, T1)), t.e(0x331A0400 | T1 << 5 | T1), t.e(0x53063400 | T1 << 5 | T1);  // bfi w17, w17, 6, 2; ubfx w17, w17, 6, 8
+        const u32 other = skip(CBNZ | T1);
+        t.e(rr(FCVTZS_2S, V0, V0)), t.e(rr(SQXTN_4H, V0, V0)), t.e(rr(SQXTUN_8B, V0, V0)), direct(false, one ? 0 : 1), t.e(RET);
+        t.patch(other, t.here()), t.e(rr(FMOV_WS, T1, V1));
+        t.e(push2(14, 15));
         t.e(sbfx(14, T1, 8, 6)), t.e(add_imm(ADD, 15, 14, 127)), t.e(shift_imm(LSL, 15, 15, 23)), t.e(rr(FMOV_SW, V1, 15));
         t.e(rrr(FMUL_2S_E, V0, V0, V1)), t.e(rr(FCVTZS_2S, V0, V0));
         const u32 half2 = skip(tb(TBNZ, T1, 0));
@@ -1883,14 +1890,14 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         const u32 k1 = skip(B_);
         t.patch(sg, t.here()), t.e(rr(SQXTN_8B, V0, V0));
         t.patch(k1, t.here());
-        t.e(rr(FMOV_WS, 15, V0)), t.e(ls(false, one ? 0 : 1, 15, T0, 0)), t.e(pop2(14, 15)), t.e(RET);
+        direct(false, one ? 0 : 1), t.e(pop2(14, 15)), t.e(RET);
         t.patch(half2, t.here());
         const u32 sg2 = skip(tb(TBNZ, T1, 1));
         t.e(rr(SQXTUN_4H, V0, V0));
         const u32 k2 = skip(B_);
         t.patch(sg2, t.here()), t.e(rr(SQXTN_4H, V0, V0));
         t.patch(k2, t.here());
-        t.e(rr(REV16_8B, V0, V0)), t.e(rr(FMOV_WS, 15, V0)), t.e(ls(false, one ? 1 : 2, 15, T0, 0)), t.e(pop2(14, 15)), t.e(RET);
+        t.e(rr(REV16_8B, V0, V0)), direct(false, one ? 1 : 2), t.e(pop2(14, 15)), t.e(RET);
     }
     k.enter = stubs.enter;
     k.size = place();
@@ -1931,10 +1938,14 @@ bool translate_from(Code &k, const u8 *mem, u32 pc) {
     std::vector<u8> seen((top - base) / 4);
     std::vector<u32> todo{pc};
     u32 lo = pc, hi = pc + 4, count = 0;
-    while (!todo.empty() && count < 4096) {
+    // Code made while the program runs, whose calls are changed one by one the first time each is made (to go straight to a routine that didn't exist
+    // before): all after each of them would be made again each time. The more it's changed, the less is taken at once
+    const auto it = k.patched.find((pc & PHYS) >> 12);
+    const u32 most = 4096 >> (it == k.patched.end() ? 0 : std::min(it->second, 4u));
+    while (!todo.empty() && count < most) {
         u32 p = todo.back();
         todo.pop_back();
-        for (; p >= base && p < top && !seen[(p - base) / 4] && count < 4096; p += 4) {
+        for (; p >= base && p < top && !seen[(p - base) / 4] && count < most; p += 4) {
             if (p != pc && code_at(k, p)) break;  // (it's translated already: jumped to)
             seen[(p - base) / 4] = 1, count++;
             lo = std::min(lo, p), hi = std::max(hi, p + 4);

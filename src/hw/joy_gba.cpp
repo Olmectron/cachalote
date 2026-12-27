@@ -10,8 +10,12 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstring>
+#include <mutex>
+#include <thread>
 #include <utility>
 
 #include "../version.h"
@@ -26,6 +30,11 @@ void gbx::log(const char *f, ...) {
 }
 
 namespace {
+#ifdef __SWITCH2__
+constexpr bool k_several = false;  // (the code they make is seen by one core only)
+#else
+constexpr bool k_several = true;
+#endif
 #ifdef __SWITCH__
 constexpr const char *HOME = "sdmc:/" FOLDER;     // the players' cartridges: in roms there, or in the card's own roms/gba...
 #else
@@ -42,12 +51,35 @@ struct GbaLink final : JoyLink {
     struct Own {
         gbx::Machine m;
         std::string path, save;
-        u64 zero = 0;
+        u64 zero = 0, at = 0;
         u32 held = 0, rest = 0;
         bool on = false;
+        std::mutex busy;  // whoever runs it, or looks at it
     } own[4];
+    // Several are more than a thread has time for, and the program waits: a second one takes them from the last on, as this one goes from the
+    // first. (Each is a machine of its own. Once a field is over all of them are there, and that thread has nothing to do.)
+    std::atomic<u64> goal = 0;
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::thread helper;
+    u32 asked = 0;
+    bool over = false;
+    void help() {
+        plat_joy_starts();
+        for (u32 seen = 0;;) {
+            { std::unique_lock l(mutex); wake.wait(l, [&] { return over || asked != seen; }); if (over) return; seen = asked; }
+            for (u32 k = 4; k--;) if (std::unique_lock l(own[k].busy, std::try_to_lock); l && own[k].on) to(own[k], goal);
+        }
+    }
+    void ahead(u64 t) {  // they're all to get to there
+        if (!helper.joinable()) return;
+        goal = t;
+        { std::lock_guard l(mutex); asked++; }
+        wake.notify_one();
+    }
 
     ~GbaLink() override {
+        if (helper.joinable()) { { std::lock_guard l(mutex); over = true; } wake.notify_one(), helper.join(); }
         for (Own &o : own) out(o);
         j.close(), gbx::code_quit();  // (memory for code that isn't given back stays locked for the next program in this process)
     }
@@ -56,9 +88,11 @@ struct GbaLink final : JoyLink {
             Own &o = own[k];
             const bool on = p.port[k] == JoyPlan::HERE;
             if (on == o.on && (!on || p.cartridge[k] == o.path)) continue;
+            std::lock_guard l(o.busy);
             out(o);
             if (on) in(o, p.cartridge[k], k);
         }
+        if (k_several && !helper.joinable() && std::count_if(own, own + 4, [](const Own &o) { return o.on; }) > 1) helper = std::thread([this] { help(); });
         const u32 others = p.mask(JoyPlan::AWAY);
         const int by = p.wireless ? gbx::JOY_WIRELESS : gbx::JOY_NETWORK;
         if (others == ports && by == how) return;
@@ -85,7 +119,7 @@ struct GbaLink final : JoyLink {
             if (path.empty()) return;
             return in(o, "", k), o.path = path, void();  // (without it, then)
         }
-        o.zero = gbx::gba_now(*o.m.a) - now, o.on = true, o.rest = 0;
+        o.zero = gbx::gba_now(*o.m.a) - now, o.at = now, o.on = true, o.rest = 0;
     }
     void out(Own &o) {
         if (o.on) keep(o, true), o.m.stop();
@@ -98,11 +132,11 @@ struct GbaLink final : JoyLink {
         const std::vector<u8> v = gbx::gba_save_get(g);
         if (!v.empty() && !gbx::file_write(o.save, {{v.data(), v.size()}})) LOG("[gba] %s can't be written\n", o.save.c_str());
     }
-    void to(Own &o, u64 t) { gbx::gba_run_to(*o.m.a, o.zero + t); }
+    void to(Own &o, u64 t) { if (t > o.at) gbx::gba_run_to(*o.m.a, o.zero + t), o.at = t; }
 
     void field(u64 t) override {
-        now = t;
-        for (Own &o : own) if (o.on) to(o, t), gbx::gba_keys(*o.m.a, o.held), keep(o, false);
+        now = t, ahead(t);
+        for (Own &o : own) if (o.on) { std::lock_guard l(o.busy); to(o, t), gbx::gba_keys(*o.m.a, o.held), keep(o, false); }
         if (!ports) return;
         if (!j.is_open()) {  // (there may be no network yet)
             if (t < again) return;
@@ -113,12 +147,22 @@ struct GbaLink final : JoyLink {
         }
         j.field(t);
     }
-    void run(int port, u64 t) override { now = std::max(now, t), own[port].on ? to(own[port], t) : j.run(port, t); }
+    void run(int port, u64 t) override {
+        now = std::max(now, t);
+        Own &o = own[port];
+        if (!o.on) return j.run(port, t);
+        if (goal < t) ahead(t);
+        std::lock_guard l(o.busy);
+        to(o, t);
+    }
     bool there(int port) override { return own[port].on || (j.is_open() && j.there(port)); }
     int command(int port, u64 t, const u8 *out, int out_n, u8 *in) override {
         now = std::max(now, t);
         Own &o = own[port];
-        return o.on ? to(o, t), gbx::joy_command(*o.m.a, out, out_n, in) : j.command(port, t, out, out_n, in);
+        if (!o.on) return j.command(port, t, out, out_n, in);
+        ahead(t);  // (the others are asked right after)
+        std::lock_guard l(o.busy);
+        return to(o, t), gbx::joy_command(*o.m.a, out, out_n, in);
     }
     std::string said() override { return words.empty() ? j.said() : std::exchange(words, {}); }
     void keys(int port, u32 held) override { own[port].held = held; }

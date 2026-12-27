@@ -8,14 +8,14 @@ other chips did (graphics, sound, disc, controllers, storage) is done by this pr
 
 It is a sister of Toronja Loader, which does the same for the 3DS. It shares its idea and the design of its menus, not what runs the games.
 
-**It is young.** It has been run on two Switch 1, with twenty-two discs of twenty games, and an earlier version on a Switch 2 with two of them, most for a few
-minutes at a time. None has been played to its end.
+**It is young.** It has been run on two Switch 1, with thirty-five discs of thirty-three games and seven of those the Wii's shop sold, and an earlier version on a Switch 2 with two of the
+discs, most for a few minutes at a time. None has been played to its end.
 
 No games, keys or system files come with it, and it can't get any. Use images of the discs you own.
 
 ## What works
 
-Tried with fourteen example programs, twelve GameCube games and eight Wii ones:
+Tried with fourteen example programs, thirteen GameCube games, twenty Wii ones, and seven from the Wii's shop, one of them of an older console:
 
 - all of them start, go through their menus and were played for some minutes on a Switch 1: fights, races, a village, an island, a mansion, a forest
 - games of more than one disc: when one asks for another, it's put in by itself if it's in the list's folders. The discs themselves say which
@@ -23,6 +23,8 @@ Tried with fourteen example programs, twelve GameCube games and eight Wii ones:
 - discs with several programs, that start one another: a collection of three games in one, with its own menu
 - Miis: the ones made on the Switch are those the Wii's games see, and its editor can be opened from the list's settings
 - sound tracks played straight from the disc
+- what the Wii's shop sold (`.wad`): six games made for it (two sorts of races, a role game, a castle, a frog and a fair's stalls), three of them in two versions, and one of an older
+  console, that comes with an emulator of its own, and it's that program what is translated. Each was played for some minutes, at 60
 - a game's own way to start over (B, X and Start held, in most)
 - pictures: the whole of the graphics chip's texture stages, lights, fog, indirect textures, copies to textures, mipmaps
 - sound: AX, the library most games use, on both consoles, and the program of the console maker's own games. Checked by its levels and its
@@ -39,7 +41,7 @@ Tried with fourteen example programs, twelve GameCube games and eight Wii ones:
   Tried on a Switch 1 with a pretend one on a PC: 20 pictures a second, with the game at 60
 - the Wii Remote's speaker, heard with the rest of the game. Tried on a PC only
 - in the making: Game Boy Advances on the controller ports, up to four, in builds made with Toronja Loader's source. Built in: they're run here, and their
-  screens go beside the game's (tried on a PC, not on a console yet). Or those of other players, on their own consoles: `GBA=folder`. A Switch 1 was tried by the network with Toronja Loader itself in an emulator, and a game that sends its own program to
+  screens go beside the game's; tried on a Switch 1 with one, two, three and four, and all the ways to place them. Or those of other players, on their own consoles: `GBA=folder`. A Switch 1 was tried by the network with Toronja Loader itself in an emulator, and a game that sends its own program to
   the Advance: a quarter of an hour of play with its buttons, and it comes back after it's cut. 60 fields a second; its story's scenes
   went at 53 to 58 then, and hold 60 since but for some four seconds (54). Two consoles, the local wireless and a game that wants a cartridge, not yet
 - in the making, in the same builds: one game played on two to four consoles ("Together", in the window before a game), from console to console or by
@@ -75,11 +77,14 @@ With the clocks a Switch 1 has in the hands (processor at 1020 MHz, graphics at 
 | a village; another island; battles | 1x | 60 | 5 to 11 ms | 1 to 3 ms |
 | a mansion, a European disc | 1x | 50, its own | 9.4 ms of 20 | 4 ms |
 | four players' fields | 2x | 60 | 11 to 12 ms | 15 ms |
+| twelve more of the Wii, by their beginnings: story, menus, first minutes | 1x | 60; one, 57 to 60 | 3 to 11 ms; three, 15 to 16 | |
+| the shop's | 1x | 60 | 3 to 16 ms | 1 to 3 ms |
+| four Game Boy Advances of the console's own beside the game | 1x | 60; 56 to 59 in the busiest scenes | 14 to 16 ms; 17 | 4 to 6 ms |
 
 - what's slowest there is the program's own code. That heaviest stage took 18 ms and went at 50 to 57 until 2026-12-25
 - colors are rounded as the console's chip does only where it could be seen; "Exact colors", in the advanced options, does it at every step, and is much more work
 - with OpenGL instead of deko3d the race went at 51 to 57
-- the opening film of that second disc goes at 40 to 45: its program decodes it by itself, in 22 to 25 ms
+- the opening film of that second disc goes at 40 to 45: its program decodes it by itself, in 22 to 25 ms. Another's, some seconds long, at 48, in the hands: 21 ms
 - an effect seen for the first time takes a moment to be made. It's done apart, while the game goes on without it; "Wait for new effects" stops the picture instead, as
   before 2026-12-26. They're kept on the card, so the second time there's nothing to make
 - with a filter for the screen the chip needs more: half a millisecond for scanlines, 1 for a portable's screen, 2.7 for a tube, 2.9 for the sharper picture, 5 to 8 for the heaviest
@@ -104,15 +109,16 @@ The Switch 2, by OpenGL, both at 60. (Measured before the graphics commands were
 - rumble, guitars and the like, the Balance Board
 - the Wii's network, SD cards, its channels and its menu
 - sound programs other than those two families
+- the Japanese letters of the console's own memory: a program that writes with them has none. The western ones are drawn from this program's
 - code a program loads while it runs is translated when it's first reached: short stops are likely there
 - the program's reads of single pixels of the frame buffer
 
 ## Images it opens
 
-`.iso` / `.gcm`, `.ciso`, `.wbfs`, `.rvz` / `.wia` (stored or Zstandard), and programs: `.dol`, `.elf`.
+`.iso` / `.gcm`, `.ciso`, `.wbfs`, `.rvz` / `.wia` (stored or Zstandard), `.wad`, and programs: `.dol`, `.elf`.
 A card in FAT32 takes no file of 4 GB or more: `python tools/split.py IMAGE FOLDER` cuts one into `NAME.part0`, `NAME.part1`..., which go together in
 `games` and show as one. A `.wbfs` cut its own way (`.wbf1`...) works too.
-A Wii image that is still encrypted (`.iso`, `.wbfs`) needs the Wii's common key, 16 bytes in `common.key`, from your own console. An `.rvz`
+A Wii image that is still encrypted (`.iso`, `.wbfs`, and nearly any `.wad`) needs the Wii's common key, 16 bytes in `common.key`, from your own console. An `.rvz`
 needs none, nor does an image kept in clear, as a `.nkit.iso` is.
 
 ## On the Switch
@@ -135,7 +141,7 @@ The list shows what's in `games`, in the folders inside it, and in any other fol
 channel, with its animation and its music, or the GameCube's picture and what its maker says of it; A again starts it. X opens the game's settings,
 Y the program's own: how the list looks (a pressed stick changes it too), and its colours. Everything can be touched as well.
 
-In a game, + and − together stop it and open its settings over the picture; held for a second and a half, they leave it. After a game, the list comes back.
+In a game, + and − together (SL, SR and its + or −, on a Joy-Con by itself) stop it and open its settings over the picture; held for a second and a half, they leave it. After a game, the list comes back.
 
 ### Settings
 
@@ -166,8 +172,8 @@ its place, the right stick or a finger moves it.
 - **Controls**: what each player has (the kinds above, a Game Boy Advance built in, another console's, or nothing), the system's own screen that says who is which player, who has
   the console's own controls, and who has Toronja Link's. Whatever's changed is unplugged and plugged in at once, as on the console
 - **Buttons**: for each kind, which button does what. A press on A waits for the new one, or several together; X leaves it with none, Y puts back the usual one.
-  A single Joy-Con has its own
-- **Motion, pointer** (Wii): real motion, only shakes, or none; and what moves the pointer. By default that's touching the screen; moving the
+  A single Joy-Con held sideways has its own. All of it is kept by game: which controller each player has there, and its buttons
+- **Motion, pointer** (Wii): real motion, only shakes, or none; and what moves the pointer. By default that's touching the screen, and a mouse; moving the
   console or the controller, as with a real remote, is there to be chosen. The same two, apart, for the console that has Toronja Link
 - **Multiplayer**: Toronja Link, and how the Game Boy Advances of other consoles come
 - **Advanced options**: *leave pictures out when late*: when the console can't keep up, a picture is left out now and then, so that the game doesn't slow down. Effects that
@@ -220,9 +226,23 @@ What they do unless you change it, with a full controller:
 | ZL, ZR | L, R | Z, B | B | B | ZL, ZR |
 | +, − | Start, | +, − | +, − | +, − | +, − |
 | left stick | stick | the Nunchuk's | the cross | the cross | left stick |
-| right stick | C stick | the pointer | the pointer | | right stick |
+| right stick | C stick | the pointer | the pointer | lifts it to point | right stick |
 
-With a Nunchuk or sideways there's a button for swinging too ("Swing it with the stick"), with none given to it.
+With a Nunchuk or sideways there's a button for swinging too ("Swing it with the stick"), with none given to it. Games held sideways that ask for something
+to be pointed at: the right stick, or a touch on the screen, lifts the remote for two seconds, and its buttons are those of the one alone meanwhile.
+
+Joy-Cons:
+
+- **two, one in each hand**: the right one is the Wii Remote and the left one the Nunchuk, and each feels its own shaking and turning. *Of two Joy-Cons, the remote
+  is* the left one, if you choose so: then all is the other way around, the buttons too
+- **a single one**: sideways it's a small controller, with its own list of buttons; upright it's a remote, with those of a full controller that it has, SL as − and SR as HOME. By itself it's
+  upright for whoever has the Wii Remote that points, and sideways for the rest. *A single Joy-Con is held* says otherwise
+- **a Joy-Con 2 as a mouse** (Switch 2): laid on its side on a table and slid, it moves where the remote points. Only then: in the hand it's a controller, and it's one again
+  as soon as it's picked up. While it lies there R is a click, which is the remote's A, and ZR another, its B; *Buttons* can give them something else, and the rest of its buttons and
+  its stick go on as they were. The one that's a mouse is the one that points, right or left, and the other one the Nunchuk. *A mouse points* turns it off. Not tried on a Switch 2 yet
+- a USB mouse does the same, for the player who has the console's own controls
+
+A GameCube controller, by its adapter, has its triggers half way down too.
 
 ## Building
 

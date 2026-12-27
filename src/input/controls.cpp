@@ -11,7 +11,7 @@ const char *const k_kinds[KINDS] = {"GameCube controller", "Wii Remote + Nunchuk
 const char *const k_kind_keys[KINDS] = {"gamecube", "nunchuk", "remote", "sideways", "classic", "advance", "away", "nothing"};
 const char *const k_sticks[3] = {"left stick", "right stick", "none"};
 
-static constexpr const char *k_names[BUTTONS] = {"A", "B", "X", "Y", "Up", "Down", "Left", "Right", "L", "R", "+", "-", "ZL", "ZR", "L3", "R3", "LS-up", "LS-down", "LS-left", "LS-right", "RS-up", "RS-down", "RS-left", "RS-right", "Shake", "Touch"};
+static constexpr const char *k_names[BUTTONS] = {"A", "B", "X", "Y", "Up", "Down", "Left", "Right", "L", "R", "+", "-", "ZL", "ZR", "L3", "R3", "LS-up", "LS-down", "LS-left", "LS-right", "RS-up", "RS-down", "RS-left", "RS-right", "Shake", "Touch", "Click", "Click-2"};
 
 // The order of each list is what the functions below know them by
 enum { G_A, G_B, G_X, G_Y, G_START, G_Z, G_L, G_R, G_UP, G_DOWN, G_LEFT, G_RIGHT, G_NEXT };
@@ -19,10 +19,10 @@ static const Action k_gamecube[] = {{"A", "a", A, A}, {"B", "b", B, B}, {"X", "x
     {"Pad up", "up", UP, 0}, {"Pad down", "down", DOWN, 0}, {"Pad left", "left", LEFT, 0}, {"Pad right", "right", RIGHT, 0}, {"Play the next screen", "next", L3, 0}};
 enum { W_A, W_B, W_ONE, W_TWO, W_PLUS, W_MINUS, W_HOME, W_UP, W_DOWN, W_LEFT, W_RIGHT, W_SHAKE, W_CENTRE, W_SWING, W_C, W_Z, W_SHAKE_NUNCHUK };
 static constexpr Action k_swing = {"Swing it with the stick", "hold-swing", 0, 0};  // (its own stick's, below: with no button, always)
-static const Action k_nunchuk[] = {{"A", "a", A, A}, {"B", "b", B | ZR, B}, {"1", "one", X, 0}, {"2", "two", Y, 0}, {"+", "plus", PLUS, PLUS}, {"-", "minus", MINUS, 0}, {"HOME", "home", L3, 0},
+static const Action k_nunchuk[] = {{"A", "a", A | CLICK, A | CLICK}, {"B", "b", B | ZR | CLICK_2, B | CLICK_2}, {"1", "one", X, 0}, {"2", "two", Y, 0}, {"+", "plus", PLUS, PLUS}, {"-", "minus", MINUS, 0}, {"HOME", "home", L3, 0},
     {"Pad up", "up", UP, 0}, {"Pad down", "down", DOWN, 0}, {"Pad left", "left", LEFT, 0}, {"Pad right", "right", RIGHT, 0}, {"Shake the remote", "shake", R, X}, {"Point to the middle", "centre", R3, L3}, k_swing,
     {"C (Nunchuk)", "c", L, Y}, {"Z (Nunchuk)", "z", ZL, L}, {"Shake the Nunchuk", "shake-nunchuk", R, R}};
-static const Action k_remote[] = {{"A", "a", A, A}, {"B", "b", B | ZL | ZR, B | R}, {"1", "one", X, Y}, {"2", "two", Y, X}, {"+", "plus", PLUS, PLUS}, {"-", "minus", MINUS, 0}, {"HOME", "home", L3, 0},
+static const Action k_remote[] = {{"A", "a", A | CLICK, A | CLICK}, {"B", "b", B | ZL | ZR | CLICK_2, B | R | CLICK_2}, {"1", "one", X, Y}, {"2", "two", Y, X}, {"+", "plus", PLUS, PLUS}, {"-", "minus", MINUS, 0}, {"HOME", "home", L3, 0},
     {"Pad up", "up", UP | LS_UP, LS_UP}, {"Pad down", "down", DOWN | LS_DOWN, LS_DOWN}, {"Pad left", "left", LEFT | LS_LEFT, LS_LEFT}, {"Pad right", "right", RIGHT | LS_RIGHT, LS_RIGHT},
     {"Shake it", "shake", R, L}, {"Point to the middle", "centre", R3, L3}, {k_swing.name, k_swing.key, L, 0}};
 // (held sideways its cross is turned: these are the directions as its player sees them)
@@ -42,7 +42,7 @@ Actions actions(Kind k) {
 }
 Sticks sticks(Kind k) {
     static const StickOf gamecube[] = {{"Control Stick", "stick", LEFT_STICK}, {"C Stick", "c-stick", RIGHT_STICK}}, nunchuk[] = {{"Nunchuk's stick", "stick", LEFT_STICK}, {"Moves where it points", "pointer", RIGHT_STICK}, {"Swings the remote", "swing", NO_STICK}},
-        remote[] = {{"Moves where it points", "pointer", RIGHT_STICK}, {"Swings the remote", "swing", RIGHT_STICK}}, sideways[] = {{"Tilts the remote", "swing", NO_STICK}}, classic[] = {{"Left stick", "left-stick", LEFT_STICK}, {"Right stick", "right-stick", RIGHT_STICK}};
+        remote[] = {{"Moves where it points", "pointer", RIGHT_STICK}, {"Swings the remote", "swing", RIGHT_STICK}}, sideways[] = {{"Tilts the remote", "swing", NO_STICK}, {"Lifts it to point", "pointer", RIGHT_STICK}}, classic[] = {{"Left stick", "left-stick", LEFT_STICK}, {"Right stick", "right-stick", RIGHT_STICK}};
     static const Sticks all[KINDS] = {LIST(gamecube), LIST(nunchuk), LIST(remote), LIST(sideways), LIST(classic), {nullptr, 0}, {nullptr, 0}, {nullptr, 0}};
     return all[k];
 }
@@ -106,7 +106,7 @@ static bool unpacked(const std::string &s, u32 &b) {
 struct Whole { const char *key; u32 most; u32 (*get)(const Settings &); void (*set)(Settings &, u32); };
 #define WHOLE(key, most, field) {key, most, [](const Settings &s) -> u32 { return s.field; }, [](Settings &s, u32 v) { s.field = v; }}
 static const Whole k_whole[] = {WHOLE("pointer.touch", 1, touch_points), WHOLE("pointer.motion", 1, motion_points), WHOLE("link.touch", 1, link_touch), WHOLE("link.motion", 1, link_motion), WHOLE("pointer.speed", 400, speed), WHOLE("motion", 2, motion),
-    WHOLE("console.player", 3, own), WHOLE("link.player", 3, linked), WHOLE("joycon.upright", 1, upright)};
+    WHOLE("console.player", 3, own), WHOLE("link.player", 3, linked), WHOLE("joycon.upright", 2, upright), WHOLE("pointer.mouse", 1, mouse_points), WHOLE("remote.left", 1, left_remote)};
 std::vector<std::pair<std::string, std::string>> write(const Settings &s) {
     static const Settings usual;
     std::vector<std::pair<std::string, std::string>> v;
@@ -153,6 +153,29 @@ void Hand::add(const Hand &o) {
     if (o.motion.here && (o.turns || !motion.here)) motion = o.motion, points = o.points, turns = o.turns;
     if (o.left.here && !left.here) left = o.left;
     if (o.touching) touching = true, touch[0] = o.touch[0], touch[1] = o.touch[1];
+    mouse |= o.mouse;
+    for (u32 k = 0; k < 2; k++) slid[k] += o.slid[k], trigger[k] = std::max(trigger[k], o.trigger[k]);
+}
+void Hand::mirror() {
+    static constexpr std::pair<u32, u32> is[] = {{A, RIGHT}, {B, DOWN}, {X, UP}, {Y, LEFT}, {L, R}, {ZL, ZR}, {PLUS, MINUS}, {L3, R3}};
+    u32 to = 0;
+    for (auto [a, b] : is) to |= (buttons & a ? b : 0) | (buttons & b ? a : 0);
+    buttons = to, std::swap(stick[0], stick[1]), std::swap(motion, left);
+}
+// What it feels is the table's: for the game it's a remote that rests, pointing at the screen
+void Hand::lay() {
+    buttons = (buttons & ~(R | ZR)) | (buttons & R ? CLICK : 0) | (buttons & ZR ? CLICK_2 : 0);
+    mouse = true, motion.here = false;
+}
+bool Laid::step(bool here, const Motion &m, float moved, bool pressed) {
+    if (!here) return *this = {}, false;
+    // (the way its eye looks is its own right or left; with nothing that says how it lies, what it sees has to do)
+    const float side = m.here ? std::fabs(m.down[0]) : 1;
+    aside = side > 0.7f ? aside + 1 : 0, up = side < 0.5f ? up + 1 : 0;
+    gone = gone * 0.98f + moved, still = moved > 0 || pressed ? 0 : still + 1;
+    if (!on) on = aside >= 20 && gone >= 6;
+    else if (up >= 20 || (!m.here && still > 1600)) *this = {};
+    return on;
 }
 static float size(const float *v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 u32 Player::held(Hand &h, float dt) {
@@ -233,7 +256,8 @@ void Player::gamecube(const Settings &s, Hand h, Pad &to) {
     stick_of(s, GAMECUBE, 0, h, l), stick_of(s, GAMECUBE, 1, h, r);
     const auto axis = [](float v) { return (u8)std::clamp(128 + (int)(v * 100), 0, 255); };  // (a real one's stick doesn't reach the ends)
     to.x = axis(l[0]), to.y = axis(l[1]), to.cx = axis(r[0]), to.cy = axis(r[1]);
-    to.l = b & m[G_L] ? 255 : 0, to.r = b & m[G_R] ? 255 : 0;
+    const auto down = [&](u32 j, u32 own, float far) { return b & m[j] ? 255 : m[j] & own ? (u8)(std::clamp(far, 0.0f, 1.0f) * 255) : 0; };  // (half way down, with a GameCube controller)
+    to.l = down(G_L, ZL, h.trigger[0]), to.r = down(G_R, ZR, h.trigger[1]);
 }
 u32 Player::advance(const Settings &s, Hand h) {
     if (!h.here) return 0;
@@ -267,6 +291,15 @@ void Player::wii(const Settings &s, Kind k, Hand h, WiiPad &to) {
     to = {}, to.connected = h.here && k != GAMECUBE && k != NOTHING;
     if (!to.connected) return;
     constexpr float dt = 0.005f;
+    // Held sideways it sees no screen, and some programs ask for it now and then: a stick or a finger that points lifts it, and it's one that points, its
+    // buttons too, until two seconds after
+    const Kind as = k;
+    if (k == SIDEWAYS) {
+        float p[2];
+        stick_of(s, k, 1, h, p);
+        lifted = h.touching || h.slid[0] || h.slid[1] || std::hypot(p[0], p[1]) > 0.3f ? 400 : lifted ? lifted - 1 : 0;
+        if (lifted) k = REMOTE;
+    }
     const u32 b = held(h, dt), *m = s.map[k][h.single];
     const auto on = [&](u32 j) { return (b & m[j]) != 0; };
     if (k == CLASSIC) {
@@ -322,8 +355,9 @@ void Player::wii(const Settings &s, Kind k, Hand h, WiiPad &to) {
     const bool own_turning = h.motion.here && arm.still();
     if (own_turning) motion(s, h, h.turns, dt);
     float p[2];
-    stick_of(s, k, k == NUNCHUK, h, p);
-    if (!swings || by != s.stick[k][k == NUNCHUK]) for (u32 j = 0; j < 2; j++) if (std::fabs(p[j]) > 0.12f) point[j] = std::clamp(point[j] + p[j] * (0.4f + 0.6f * std::fabs(p[j])) * 2.2f * dt * s.speed / 100, -1.0f, 1.0f);
+    stick_of(s, as, as != REMOTE, h, p);
+    if (!swings || by != s.stick[as][as != REMOTE]) for (u32 j = 0; j < 2; j++) if (std::fabs(p[j]) > 0.12f) point[j] = std::clamp(point[j] + p[j] * (0.4f + 0.6f * std::fabs(p[j])) * 2.2f * dt * s.speed / 100, -1.0f, 1.0f);
+    for (u32 j = 0; j < 2; j++) if (h.slid[j]) point[j] = std::clamp(point[j] + h.slid[j] * s.speed / 100, -1.0f, 1.0f);
     if (centre) point[0] = point[1] = away[0] = away[1] = 0;
     if (h.touching) away[0] = away[1] = 0, point[0] = std::clamp(h.touch[0], -1.0f, 1.0f), point[1] = std::clamp(h.touch[1], -1.0f, 1.0f);
     to.point_x = point[0], to.point_y = point[1];

@@ -16,7 +16,7 @@ std::string short_name(const std::string &path) {
 bool is_game(const std::string &file) {
     if (file.empty() || file[0] == '.') return false;
     const std::string f = short_name(file);
-    for (const char *x : {".iso", ".gcm", ".ciso", ".wbfs", ".rvz", ".wia", ".dol", ".elf"}) if (ends(f, x)) return true;
+    for (const char *x : {".iso", ".gcm", ".ciso", ".wbfs", ".rvz", ".wia", ".wad", ".dol", ".elf"}) if (ends(f, x)) return true;
     return false;
 }
 

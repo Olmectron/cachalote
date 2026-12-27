@@ -26,6 +26,8 @@ struct System::Ipc {
     struct Open { std::string name; u32 at = 0, mode = 0; bool file = false; };
     std::set<std::string> missing;  // what was asked for and isn't here
     std::map<u32, Open> devices;  // and files, by number
+    struct Content { u32 index, at; };
+    std::map<u32, Content> contents;  // the open ones of an installed title
 
     // ---- nand.cpp
     struct Node { bool dir = false; u8 rights[4]{3, 3, 3, 0}; u16 group = 0; u32 owner = 0; Blocks data; };
@@ -68,6 +70,7 @@ struct System::Ipc {
         u8 eeprom[0x2000]{}, extension[256]{}, camera[256]{}, speaker[256]{}, motion[256]{};
         u8 woken = 0;                                     // its Motion Plus: 0 asleep, 4 alone, 5 with a Nunchuk behind it, 7 with a Classic Controller
         bool behind = false;                              // whose turn it was
+        u32 away = 0;                                     // two hundredths of a second until what's behind it is said to be there again
         u32 preparing = 0;                                // two hundredths of a second until it can be asked whether it's a real one
         // its speaker: what's still to be heard, and where in it
         bool speaks = false, silent = false, going = false;

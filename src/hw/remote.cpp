@@ -41,6 +41,8 @@ static void motion_is(Ipc::Remote &r, u8 how) {
 // Programs make sure it's a real one: it shows a number, is told 0 or 1, and shows a root of that number, or of its product with another one that's
 // the maker's (what's left of them, divided by a third). Only a real one has the root of the maker's; a number that fits is easily made by whoever
 // knows which of the two will be asked. Here that's known late: the number, which fits a 1, is changed for a 0 where the program keeps it.
+// When it takes the place of a Nunchuk, or gives it back, the remote says first that nothing is there, and then that something is: a program that's
+// only told the second thing doesn't look at what it is.
 // F7 tells how far it is: 2 when it has just woken up (one that isn't there yet is taken for one left half way, and put to sleep), 14 with its number
 // ready, 26 with the root.
 static const u8 k_root[64] = {0x5B, 0x39, 0x35, 0x17, 0x8D, 0xAC, 0xE9, 0x81, 0x3C, 0xEE, 0xF5, 0x5C, 0xFD, 0x97, 0x37, 0x9C, 0xA6, 0xF7, 0x21, 0xF2, 0xAE, 0xA3, 0x6D, 0x08, 0x46, 0x57, 0xD3, 0xDF, 0xD5, 0x1E, 0xFA};
@@ -63,8 +65,8 @@ void Ipc::motion_hears(System &s, Remote &r, u32 at, u8 v) {
     if (at == 0xFE && (v == 4 || v == 5 || v == 7)) {
         const bool was = r.woken;
         motion_is(r, v);
-        if (!was) memcpy(m + 0x50, k_shown, 64), m[0xF7] = 2, r.preparing = 200, r.tell_state = true, r.mode = 0;
-    } else if (at == 0xF0 && v == 0x55 && r.woken) motion_is(r, 0), r.tell_state = true, r.mode = 0;
+        if (!was) memcpy(m + 0x50, k_shown, 64), m[0xF7] = 2, r.preparing = 200, r.away = r.plugged ? 8 : 0, r.tell_state = true, r.mode = 0;
+    } else if (at == 0xF0 && v == 0x55 && r.woken) motion_is(r, 0), r.away = r.plugged ? 8 : 0, r.tell_state = true, r.mode = 0;
     else if (at == 0xF1 && r.woken) {
         if (!v) show_other(s);
         memcpy(m + 0x50, k_root, 64), m[0xF7] = 0x1A;
@@ -199,9 +201,10 @@ void Ipc::remote_says(System &s, Remote &r, const WiiPad &now) {
         if (!r.woken) r.tell_state = true, r.mode = 0;  // (what it says changes: it stops until it's asked again)
     }
     if (r.preparing && !--r.preparing) r.motion[0xF7] = 0x0E;
+    if (r.away && !--r.away) r.tell_state = true, r.mode = 0;
     if (r.tell_state) {
         r.tell_state = false;
-        return remote_send(s, r, {0x20, b[0], b[1], (u8)(r.lights << 4 | (r.camera_on ? 8 : 0) | (r.speaks ? 4 : 0) | (r.plugged || r.woken ? 2 : 0)), 0, 0, 0xC0});
+        return remote_send(s, r, {0x20, b[0], b[1], (u8)(r.lights << 4 | (r.camera_on ? 8 : 0) | (r.speaks ? 4 : 0) | ((r.plugged || r.woken) && !r.away ? 2 : 0)), 0, 0, 0xC0});
     }
     if (r.mode < 0x30 || (!r.often && !other && r.mode == 0x30)) return;
     r.changed = false;

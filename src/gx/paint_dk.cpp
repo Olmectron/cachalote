@@ -366,7 +366,17 @@ struct DkPainter final : Painter {
     void bind_texture(u32 unit, const Image &i, u32 samp) {
         dkCmdBufBindTexture(cmd, DkStage_Fragment, unit, dkMakeTextureHandle(i ? i.desc : black.desc, samp));
     }
+    void resize(Image &t, u32 w, u32 h) {  // the texture a copy is in: what's new of it goes on as its last line and column
+        const Part p{t.quarters};
+        const u32 tw = std::max(1u, p.at(w)), th = std::max(1u, p.at(h));
+        if (!t || (t.w == tw && t.h == th)) return;
+        Image n;
+        make_image(n, tw, th, 1, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_HwCompression), n.quarters = t.quarters;
+        copy_pass(n, t, sampler(NEAREST, NO_LIMIT, false), {{0, 0, (float)tw / t.w, (float)th / t.h}, {6}}, tw, th);
+        drop(t), t = n;
+    }
     void bind(const Bind &b) {
+        if (b.copy && b.w) resize(copies[b.id], b.w, b.h);
         const u32 s = sampler(b.mode0, b.mode1, b.mips, slant_of(b, slanted));
         bind_texture(b.unit, b.copy ? copies[b.id] : b.id && b.id < textures.size() ? textures[b.id] : black, s);
     }
@@ -558,7 +568,8 @@ struct DkPainter final : Painter {
     }
 
     // ---- drawing
-    enum { S_SCISSOR, S_CULL, S_DEPTH, S_RANGE, S_BLEND, S_MASK, S_PROGRAM, S_LAYOUT, S_UNIFORMS, STATES };
+    enum { S_SCISSOR, S_CULL, S_DEPTH, S_RANGE, S_BLEND, S_MASK, S_PROGRAM, S_LAYOUT, S_UNIFORMS, S_THICK, STATES };
+    bool off_a_bit = false;
     u64 told[STATES];
     bool drawing = false;
     template <class F> void tell_once(u32 what, u64 v, F f) { if (told[what] != v) told[what] = v, f(); }
@@ -649,9 +660,15 @@ struct DkPainter final : Painter {
         scissor(d.scissor[0], d.scissor[1], d.scissor[2]);
         const u32 z = d.z, blend = d.blend, culled = d.mode ? 0 : d.gen >> 14 & 3;
         tell_once(S_CULL, culled, [&] { cull(culled == 0 ? DkFace_None : culled == 1 ? DkFace_Back : DkFace_Front); });
+        const float scale = drawn_at().quarters / 4.0f, off = d.mode ? LINES_UP * scale : 0;
+        if (d.mode) tell_once(S_THICK, d.mode << 8 | d.thick, [&] {
+            const float thick = std::max(1.0f, d.thick * scale / 6);
+            d.mode == 1 ? dkCmdBufSetLineWidth(cmd, thick) : dkCmdBufSetPointSize(cmd, thick);
+        });
+        if ((d.mode != 0) != off_a_bit) off_a_bit = d.mode != 0, told[S_RANGE] = ~0ull;
         tell_once(S_RANGE, (u64)d.range[0] << 32 | d.range[1], [&] {
             const float far_z = std::bit_cast<float>(d.range[0]) / 16777216.0f, range = std::bit_cast<float>(d.range[1]) / 16777216.0f;
-            viewport(0, drawn_at().at(EFB_W), drawn_at().at(EFB_H), std::clamp(far_z - range, 0.0f, 1.0f), std::clamp(far_z, 0.0f, 1.0f));
+            viewport(-off, drawn_at().at(EFB_W), drawn_at().at(EFB_H), std::clamp(far_z - range, 0.0f, 1.0f), std::clamp(far_z, 0.0f, 1.0f), off);
         });
         tell_once(S_DEPTH, z & 1 ? z & 0x1F : 0, [&] { depth_state(z & 1, z >> 1 & 7, z >> 4 & 1); });
         const bool kept = (d.pixel & 7) == 1, alpha = kept && blend >> 4 & 1, color = blend >> 3 & 1;
@@ -696,9 +713,9 @@ struct DkPainter final : Painter {
         dkCmdBufBindVtxAttribState(cmd, nullptr, 0), dkCmdBufBindVtxBufferState(cmd, nullptr, 0);
         use(&p);
     }
-    void copy_pass(const Image &to, const Image &from, u32 samp, const PassUniforms &u) {
+    void copy_pass(const Image &to, const Image &from, u32 samp, const PassUniforms &u, u32 w, u32 h) {  // (to its first w by h)
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
-        pass(to, copier(u.mode[0]), 0, to.w, to.h);
+        pass(to, copier(u.mode[0]), 0, w, h), scissor_box(0, 0, std::min(w, to.w), std::min(h, to.h));
         bind_texture(PASS_UNIT, from, samp);
         dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, put(&u, sizeof u, DK_UNIFORM_BUF_ALIGNMENT), DK_UNIFORM_BUF_ALIGNMENT);
         dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
@@ -725,12 +742,16 @@ struct DkPainter final : Painter {
     static constexpr u32 PASS_UNIT = 8;  // (the console's have the first eight)
     void copy(const Copied &c) {
         Image &t = copies[c.to];
-        const u32 tw = std::max(1u, drawn_at().at(c.cols)), th = std::max(1u, drawn_at().at(c.rows));
-        if (t.w != tw || t.h != th) drop(t), make_image(t, tw, th, 1, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_HwCompression);
+        const u32 w = std::max(1u, drawn_at().at(c.cols)), h = std::max(1u, drawn_at().at(c.rows)), tw = std::max(1u, drawn_at().at(c.wide)), th = std::max(1u, drawn_at().at(c.tall));
+        if (t.w != tw || t.h != th) {
+            drop(t), make_image(t, tw, th, 1, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_HwCompression);
+            static constexpr float nothing[4]{};
+            if (tw > w || th > h) forget(), targets(t, nullptr), scissor_box(0, 0, tw, th), dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, nothing);
+        }
         t.quarters = size.now;
         const float px = size.now / 4.0f / efb.w, py = size.now / 4.0f / efb.h;
         const PassUniforms u = {{c.x * px, c.y * py, c.w * px, c.h * py}, {(s32)c.mode}};
-        copy_pass(t, c.depth ? depth : efb, sampler(c.half && !c.depth ? 0x80 : NEAREST, NO_LIMIT, false), u);
+        copy_pass(t, c.depth ? depth : efb, sampler(c.half && !c.depth ? 0x80 : NEAREST, NO_LIMIT, false), u, w, h);
         if (!c.clear) return;
         if (const u32 s = size.top / 4; all_clear(c) && s * EFB_W > efb.w) hold(s);
         targets(efb, &depth);
@@ -741,7 +762,7 @@ struct DkPainter final : Painter {
     }
     Data read_back(const Image &from, u32 w, u32 h, const PassUniforms &u) {  // (through a picture that isn't compressed: the copier doesn't undo that)
         if (plain_target.w != w || plain_target.h != h) drop(plain_target), make_image(plain_target, w, h, 1, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender);
-        copy_pass(plain_target, from, sampler(NEAREST, NO_LIMIT, false), u);
+        copy_pass(plain_target, from, sampler(NEAREST, NO_LIMIT, false), u, w, h);
         const Data d = room(4 * w * h, 64);
         const DkImageView v = view(plain_target);
         const DkImageRect r = {0, 0, 0, w, h, 1};
@@ -918,8 +939,9 @@ struct DkPainter final : Painter {
             case Op::LOOK: {
                 const Look &l = p.looks[o.at];
                 const Image &i = copies[l.addr];
-                const u8 *d = read_back(i, i.w, i.h, {{0, 0, 1, 1}, {6}}).cpu;
-                *l.w = i.w, *l.h = i.h, l.to->assign(d, d + 4 * i.w * i.h);
+                if (!*l.w) *l.w = i.w, *l.h = i.h;
+                const u8 *d = read_back(i, *l.w, *l.h, {{0, 0, l.across, l.down}, {6}}).cpu;
+                l.to->assign(d, d + 4 * *l.w * *l.h);
                 break;
             }
             case Op::FILTER: filter(p.texts[o.at]); break;

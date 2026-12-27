@@ -345,6 +345,9 @@ std::string fragment_shader(const ShaderKey &k) {
         const bool on = ref >> 6 & 1;
         o("  // stage %u\n", n);
         std::string uv = "uv" + std::to_string(t);
+        bool added = false;  // a stage after this one adds its coordinate to this one's: it counts without a texture, or an offset, too
+        for (u32 j = n + 1; inds && j < stages; j++) added |= k.v[K_STAGES + 4 * j + 3] >> 20 & 1;
+        if (added && !(ind & 0x1FFFFF)) o("  before = %s;\n", uv.c_str());
         if (inds && ind & 0x1FFFFF) {
             const u32 st = std::min(ind & 3, inds - 1), fmt = ind >> 2 & 3, bi = ind >> 4 & 7, bump = ind >> 7 & 3, m = ind >> 9 & 15, ws = ind >> 13 & 7, wt = ind >> 16 & 7;
             const u32 bits = fmt == 0 ? 255 : fmt == 1 ? 31 : fmt == 2 ? 15 : 7;
@@ -517,7 +520,8 @@ void fill_uniforms(const Gx &g, Uniforms &u, u64 matrices, bool registers) {
     for (u32 c = 0; c < 4; c++) for (u32 k = 0; k < 4; k++) u.color[c][k] = g.tev_color[c][k], u.konst[c][k] = g.tev_const[c][k], u.color8[c][k] = g.tev_color[c][k] & 255, u.konst8[c][k] = g.tev_const[c][k] & 255;
     auto s11 = [](u32 v) { return (s32)(v << 21) >> 21; };
     for (u32 m = 0; m < 3; m++) {
-        const u32 a = g.bp[6 + 3 * m], b = g.bp[7 + 3 * m], c = g.bp[8 + 3 * m], e = (a >> 22 & 3) | (b >> 22 & 3) << 2 | (c >> 22 & 3) << 4;
+        const u32 a = g.bp[6 + 3 * m], b = g.bp[7 + 3 * m], c = g.bp[8 + 3 * m], scale = (a >> 22 & 3) | (b >> 22 & 3) << 2 | (c >> 22 & 3) << 4;
+        const u32 e = scale > 48 ? scale - 32 : scale;  // (it moves the offset so many places less 17 to the left, and 32 of them are none)
         u.ind[2 * m][0] = s11(a), u.ind[2 * m][1] = s11(b), u.ind[2 * m][2] = s11(c), u.ind[2 * m][3] = e << 24;
         u.ind[2 * m + 1][0] = s11(a >> 11), u.ind[2 * m + 1][1] = s11(b >> 11), u.ind[2 * m + 1][2] = s11(c >> 11), u.ind[2 * m + 1][3] = 0;
     }

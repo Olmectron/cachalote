@@ -91,6 +91,7 @@ static bool same(const Cpu &c, const u8 *was, bool clock, bool floats) {
     return !memcmp(mine, was, PART);
 }
 
+static u64 spot(const Cpu &c) { return (u64)c.pc << 32 | c.gpr[1]; }
 static u32 place(const Cpu &c) { return (c.pc ^ c.lr << 8 ^ c.gpr[1] << 3) | 3; }  // (which round it is; no address has those bits)
 
 // c is back where the round began, with was's registers but for those of the time
@@ -128,7 +129,7 @@ bool Still::later(System &s, const u8 *was) {
         for (u32 k = 0; k < 2 && good; k++) {
             bool back = false;
             c.cycles = ((const Cpu *)here)->cycles;
-            for (u32 n = 0; n < 2 * now.size() && good && !back; n++) good = step(s), back = c.pc == now[0] && same(c, was, true, uses);
+            for (u32 n = 0; n < 2 * now.size() && good && !back; n++) good = step(s), back = c.pc == u32(now[0] >> 32) && same(c, was, true, uses);
             good = back && as_it_was(c), c.cycles = 0, memcpy(after[k], (void *)&c, PART);
         }
         c.now -= more, good &= floats == uses, floats = uses;  // (another way, with floating point in it, is another round)
@@ -178,7 +179,7 @@ bool Still::round(System &s, u32 most) {
         const u32 w = be32(s.ram(c.pc));
         if (w >> 26 == 31 && (w >> 1 & 0x3FF) == 371 && look) begin(), look = false, looked = true;
         else if (steps == next) next *= 2, looked ? void(look = true) : begin();
-        now.push_back(c.pc);
+        now.push_back(spot(c));
         if (!step(s)) break;
         found = back();
     }
@@ -215,8 +216,10 @@ bool Still::waits(System &s) {
     if (holds && still_so(s, *holds)) return g_spent.held++, g_spent.saved += s.cpu.cycles, true;
     holds = nullptr;
     Cpu &c = s.cpu;
-    const bool known = std::binary_search(places.begin(), places.end(), c.pc);
-    if (s.time() < (known ? next_try : next_look)) return false;
+    const u64 at = spot(c);
+    const auto it = std::lower_bound(places.begin(), places.end(), at, [](const Place &p, u64 v) { return p.spot < v; });
+    const u32 known = it != places.end() && it->spot == at ? it->length : 0;
+    if (s.time() < (known > 200 ? std::max(next_long, next_try) : known ? next_try : next_look)) return false;
     if (!known) next_look = s.time() + s.hz() / 15;
     const u64 t0 = ticks_now();
     const bool found = look(s, known);
@@ -225,11 +228,11 @@ bool Still::waits(System &s) {
     return found;
 }
 
-bool Still::look(System &s, bool known) {
+bool Still::look(System &s, u32 known) {
     Cpu &c = s.cpu;
     // One of the last ones, maybe, after an interrupt: is it at some place of it? To its start, then
     u32 most = 0;
-    if (known) for (const Round &r : last) if (s.time() < r.until && std::binary_search(r.places.begin(), r.places.end(), c.pc)) most = std::max(most, r.length + r.length / 4 + 2);
+    if (known) for (const Round &r : last) if (s.time() < r.until && std::binary_search(r.places.begin(), r.places.end(), spot(c))) most = std::max(most, r.length + r.length / 4 + 2);
     if (most) {
         Round *at = nullptr;
         g_asked = false, g_read = c.read, g_write = c.write, c.read = read_seen, c.write = write_seen, clear();
@@ -247,12 +250,14 @@ bool Still::look(System &s, bool known) {
             if (v != w.was && doubtful.size() < 8 && std::find(matter.begin(), matter.end(), p) == matter.end()) std::erase_if(doubtful, [&](const Doubt &d) { return d.at == w.at; }), doubtful.push_back({w.at, w.was, v, true});
         }
     }
-    most = known ? 4 * longest + 64 : 4000;
+    most = known ? 4 * known + 64 : 4000;
     if (round(s, most)) {
+        longer = 0;
         if (!known) {
-            rounds++, longest = std::max<u32>(longest, now.size());
-            places.insert(places.end(), now.begin(), now.end()), std::sort(places.begin(), places.end());
-            places.erase(std::unique(places.begin(), places.end()), places.end());
+            rounds++;
+            for (u64 p : now) places.push_back({p, (u32)now.size()});
+            std::sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.spot != b.spot ? a.spot < b.spot : a.length < b.length; });
+            places.erase(std::unique(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.spot == b.spot; }), places.end());
             LOG("[still] it waits at %08x, going round %zu instructions\n", c.pc, now.size());
         }
         if (!clock) until = ~0ull, seen = words, std::erase_if(seen, [](const Word &w) { return !(w.how & READ); });
@@ -271,6 +276,8 @@ bool Still::look(System &s, bool known) {
         return holds = to, true;
     }
     if (steps >= most) next_try = s.time() + s.hz() / 500;  // (its routines, called by something else)
+    // (much the same goes for what a long one does: a game's own round, whole, with nothing to do while it loaded. Then it has)
+    if (known > 200 && steps >= most) longer = std::clamp<u64>(2 * longer, s.hz() / 500, s.hz() / 2), next_long = s.time() + longer;
     if (!s.reference) for (u32 n = 0; n < 4000 && !code_at(s.code, c.pc); n++) {  // (as far as its translation can take it from)
         const u32 w = be32(s.ram(c.pc));
         if (!(c.msr & MSR_FP) && needs_fp(w)) { s.exception(0x800); break; }

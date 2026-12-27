@@ -55,3 +55,4 @@ struct Packed : Disc {  // an image that has the partitions' data as it is
     virtual bool part_read(int part, u64 at, void *to, u32 n) = 0;
 };
 std::unique_ptr<Packed> open_rvz(const std::string &path, std::string &why);
+std::unique_ptr<Disc> open_wad(const std::string &path, const std::string &common_key, std::string &why);

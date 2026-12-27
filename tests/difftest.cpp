@@ -250,7 +250,7 @@ int main(int argc, char **argv) {
         for (u32 j = 0; j < 8; j++) init.cr[j] = 1 << rnd(4);
         if (rows && rnd(8)) init.gpr[to] = 0xCC010000;
         const u32 types[] = {0, 4, 5, 6, 7};
-        for (u32 j = 1; j < 8; j++) init.gqr[j] = (types[rnd(5)] | rnd(64) << 8) << 16 | types[rnd(5)] | rnd(64) << 8;
+        for (u32 j = 1; j < 8; j++) init.gqr[j] = (types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8) << 16 | types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8;
         init.ca = rnd(2), init.so = !rnd(4), init.ctr = 1 + rnd(3), init.lr = rnd(), init.pc = TEXT, init.cycles = 1000, init.mem = mem, init.pages = k.pages, init.code = code, init.ring = init.ring_at = k.ring;
         init.read = hw_read, init.write = hw_write, init.rare = ppc_rare, init.xer_count = rnd(9), init.msr = 0x3000;
         for (u32 j = 0; j < sizeof area; j += 4) { const u32 v = rnd(); memcpy(area + j, &v, 4); }

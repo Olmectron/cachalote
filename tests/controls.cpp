@@ -25,6 +25,10 @@ int main() {
         is(to.x == 228 && to.y == 128 && to.cy == 28, "its sticks");
         h.single = true, h.buttons = A | L | R | L3, p.gamecube(s, h, to), h.single = false;
         is(to.buttons == (Pad::A | Pad::L | Pad::R | Pad::Z), "a single Joy-Con as one");
+        h = {}, h.here = true, h.trigger[0] = 0.5f, h.trigger[1] = 1, p.gamecube(s, h, to);
+        is(to.l == 127 && to.r == 255 && !to.buttons, "a GameCube controller's triggers, half way");
+        h.buttons = ZL, p.gamecube(s, h, to), h.trigger[0] = h.trigger[1] = 0;
+        is(to.l == 255 && to.buttons == Pad::L, "and all the way");
         s.stick[GAMECUBE][1] = NO_STICK, s.map[GAMECUBE][0][8] = RS_UP, h.stick[1][1] = 1, p.gamecube(s, h, to);
         is(to.cy == 128 && to.buttons & Pad::UP, "a stick as buttons");
         s = {}, h = {}, h.here = true;
@@ -88,6 +92,10 @@ int main() {
         s.stick[SIDEWAYS][0] = LEFT_STICK, h.stick[0][0] = 0.5f, h.stick[1][1] = 0;
         Player w;
         run(w, SIDEWAYS, to, 300), is(to.force[1] < -0.5f && near(to.force[0], 0), "a wheel, by the stick"), s = {};
+        h.stick[0][0] = 0, h.buttons = A, w = {}, run(w, SIDEWAYS, to, 1), is(!to.pointing && to.buttons == WiiPad::TWO, "sideways it doesn't point");
+        h.stick[1][1] = 1, run(w, SIDEWAYS, to, 50), is(to.pointing && to.point_y > 0.2f && to.buttons == WiiPad::A, "a stick lifts it: it points, and its buttons are the other's");
+        h.stick[1][1] = 0, run(w, SIDEWAYS, to, 300), is(to.pointing, "for a while");
+        run(w, SIDEWAYS, to, 200), is(!to.pointing && to.buttons == WiiPad::TWO, "and it's sideways again"), h = {}, h.here = true;
         // the same swing by a Joy-Con: what its meters feel is what the remote's say, and where down is isn't lost on the way
         Arm hand;
         Player j;
@@ -115,6 +123,33 @@ int main() {
         h.buttons = A, is(!p.wants_next(s, GAMECUBE, h), "not by another");
         Settings t;
         for (int n = 0; n < 12; n++) { t.step(1, true, 1); is(t.of(1, true) != ADVANCE && t.of(1, true) != AWAY, "no Advances in a Wii's game"); }
+    }
+    {  // a mouse
+        Player p;
+        Laid l;
+        Motion m;
+        s = {}, m.here = true;
+        const auto steps = [&](int n, float moved) { bool on = false; while (n--) on = l.step(true, m, moved, false); return on; };
+        is(!steps(200, 5), "in the hand, whatever its eye sees: no mouse");
+        m.down[0] = -1, m.down[2] = 0, l = {};
+        is(!steps(400, 0), "on its side and still: not yet");
+        is(steps(10, 1) && steps(4000, 0), "slid: a mouse, for as long as it lies there");
+        m.down[0] = -1, m.down[1] = 1.5f, is(steps(100, 9), "pushed hard");
+        m.down[0] = -0.3f, m.down[1] = 0, m.down[2] = -0.95f, is(steps(10, 9) && !steps(20, 9) && !steps(400, 9), "picked up: a controller");
+        m = {}, l = {}, is(steps(25, 1) && steps(1500, 0) && !steps(200, 0), "with nothing that feels how it lies: until it rests");
+        is(!l.step(false, m, 9, false) && !l.on, "gone");
+        h = {}, h.here = h.motion.here = true, h.motion.down[0] = -1, h.motion.down[2] = 0, h.buttons = R | ZR | X, h.lay();
+        is(h.buttons == (CLICK | CLICK_2 | X), "its R and ZR are its clicks");
+        h.buttons = CLICK, h.slid[0] = 0.01f, h.slid[1] = -0.005f, run(p, NUNCHUK, to, 50);
+        is(near(to.point_x, 0.5f) && near(to.point_y, -0.25f) && to.pointing && to.buttons == WiiPad::A && at(to.force, 0, 0, 1), "slid to the right and down: it points there, at rest, and a click is A");
+        h.slid[0] = h.slid[1] = 0, h.buttons = CLICK_2, run(p, REMOTE, to, 100), is(near(to.point_x, 0.5f) && to.buttons == WiiPad::B, "it stays where it was left");
+        h.slid[0] = 0.02f, run(p, SIDEWAYS, to, 100), is(near(to.point_x, 1) && to.pointing, "sideways, it's lifted to point");
+    }
+    {  // two Joy-Cons, the left one as the remote; and a single one
+        h = {}, h.here = true, h.buttons = LEFT | L | MINUS | R3, h.stick[1][0] = 1, h.left.here = true, h.left.down[0] = 1, h.mirror();
+        is(h.buttons == (Y | R | PLUS | L3) && h.stick[0][0] == 1 && h.motion.here && h.motion.down[0] == 1 && !h.left.here, "the other way around");
+        is(s.stands(REMOTE) && !s.stands(NUNCHUK) && !s.stands(SIDEWAYS) && !s.stands(GAMECUBE), "a single one, as what it's for asks");
+        s.upright = 1, is(s.stands(SIDEWAYS), "upright"), s.upright = 2, is(!s.stands(REMOTE), "sideways"), s = {};
     }
     {  // the file
         is(write(s).empty(), "as it comes, nothing is written");

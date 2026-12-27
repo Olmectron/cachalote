@@ -11,7 +11,9 @@ void System::Ipc::boot_state(System &s) {
     w(0x3100, 0x01800000), w(0x3104, 0x01800000), w(0x3108, 0x81800000), w(0x310C, 0), w(0x3110, 0x81800000), w(0x3114, 0xDEADBEEF);
     w(0x3118, 0x04000000), w(0x311C, 0x04000000), w(0x3120, 0x93600000), w(0x3124, 0x90000800), w(0x3128, 0x935E0000), w(0x312C, 0xDEADBEEF);
     w(0x3130, 0x935E0000), w(0x3134, 0x93600000), w(0x3138, 0x00000011), w(0x313C, 0xDEADBEEF);
-    w(0x3140, 0x00500000 | 5663), w(0x3144, 0x00030310), w(0x3148, 0x93600000), w(0x314C, 0x93620000), w(0x3158, 0x0000FF16), w(0x3188, 0x00500000 | 5663);
+    // (what the shop sold says which system it wants in its list, and stops if another one runs)
+    const u32 version = (s.disc && s.disc->installed ? be32(&s.disc->installed->list[0x188]) & 0xFF : 80) << 16 | 5663;
+    w(0x3140, version), w(0x3144, 0x00030310), w(0x3148, 0x93600000), w(0x314C, 0x93620000), w(0x3158, 0x0000FF16), w(0x3188, version);
 }
 u32 System::Ipc::read(System &, u32 r) {
     if (r == 0x24) return 0x02020000;  // (GPIO)
@@ -45,6 +47,7 @@ std::vector<u8> System::Ipc::about(System &s, u64 from) {
     u8 w[8] = {};
     const auto word = [&](u32 k) { return be32(w + 4 * k); };
     if (!s.disc) return {};
+    if (s.disc->installed) return s.disc->installed->list;
     s.worker.finish();
     if (!from && s.disc->whole(0x40000, w, 8)) {  // how many partitions, and where it's said which: where each one is, and what for (0: the game)
         const u64 list = (u64)word(1) << 2;
@@ -57,7 +60,7 @@ std::vector<u8> System::Ipc::about(System &s, u64 from) {
 void System::Ipc::restart(System &s, u32 version) {
     LOG("[ios] the system starts again: %u\n", version);
     for (const Reading &r : reading) s.worker.wait(r.job);
-    reading.clear(), replies.clear(), devices.clear(), bt = {};
+    reading.clear(), replies.clear(), devices.clear(), contents.clear(), bt = {};
     starting = version, s.schedule(E_IPC, s.hz() / 20);
 }
 void System::Ipc::event(System &s) {
@@ -101,7 +104,8 @@ void System::Ipc::request(System &s, u32 a) {
     auto ram = [&](u32 p, u32 n) { static u8 none[64]; return s.is_ram(p, n) ? s.ram(p) : none; };
     if (cmd == 1) {
         const std::string name((const char *)ram(a0, 64), strnlen((const char *)ram(a0, 64), 64));
-        static const char *known[] = {"/dev/es", "/dev/stm/immediate", "/dev/stm/eventhook", "/dev/di", "/dev/fs", "/dev/usb/oh1/57e/305", "/dev/net/kd/request", "/dev/net/kd/time", "/dev/net/ncd/manage"};
+        static const char *known[] = {"/dev/es", "/dev/stm/immediate", "/dev/stm/eventhook", "/dev/di", "/dev/fs", "/dev/usb/oh1/57e/305", "/dev/net/kd/request", "/dev/net/kd/time", "/dev/net/ncd/manage",
+                                      "/dev/sdio/slot1"};  // (where the wireless chip is: some programs look whether it's there, and nothing else)
         u32 n = 0;
         while (devices.count(n)) n++;
         for (const char *k : known) if (name == k) return devices[n] = {name}, answer(s, a, n);
@@ -146,7 +150,7 @@ void System::Ipc::request(System &s, u32 a) {
         }
         // (libraries of its last years try one past the disc's end, that only the drive of a console changed to read others would do)
         if (d == "/dev/di" && a0 == 0x8D && s.is_ram(a1, 32) && be32(s.ram(a1) + 8) >= (s.ram(0x319C)[0] == 0x81 ? 0x7ED38000u : 0x46090000u)) return s.di_error = 0x00052100, answer(s, a, 2);
-        if (d == "/dev/di" && (a0 == 0x71 || a0 == 0x8D) && s.disc && a4 && s.is_ram(a3, a4) && s.is_ram(a1, 32)) {
+        if (d == "/dev/di" && (a0 == 0x71 || a0 == 0x8D) && s.disc && !s.disc->installed && a4 && s.is_ram(a3, a4) && s.is_ram(a1, 32)) {
             const u8 *in = s.ram(a1);
             const u32 n = std::min(be32(in + 4), a4);
             const u64 from = (u64)be32(in + 8) << 2;
@@ -174,7 +178,10 @@ void System::Ipc::request(System &s, u32 a) {
 }
 
 s32 System::Ipc::es(System &s, u32 what, u32 ins, u32, const std::function<std::pair<u32, u32>(u32)> &vec) {
-    const u32 title[2] = {0x00010000, s.disc ? be32((const u8 *)s.disc->id) : 0x48414F41};
+    const Disc::Title *const own = s.disc ? s.disc->installed.get() : nullptr;
+    const u32 title[2] = {own ? own->high : 0x00010000, own ? be32(&own->list[0x190]) : s.disc ? be32((const u8 *)s.disc->id) : 0x48414F41};
+    const auto in = [&](u32 k) { const u32 p = vec(k).first; return s.is_ram(p, 4) ? be32(s.ram(p)) : 0; };
+    const auto give = [&](u32 k, const std::vector<u8> &b) { const auto [p, n] = vec(k); if (s.is_ram(p, n)) memset(s.ram(p), 0, n), memcpy(s.ram(p), b.data(), std::min<size_t>(n, b.size())); return 0; };
     auto out = [&](u32 k, u32 v) { const u32 p = vec(k).first; if (s.is_ram(p, 4)) put32(s.ram(p), v); };
     switch (what) {
         case 0x07: out(0, 0x02000001); return 0;                        // the console's number: a made up one
@@ -184,11 +191,49 @@ s32 System::Ipc::es(System &s, u32 what, u32 ins, u32, const std::function<std::
             s.quit = true, s.end_slice();
             return 0;
         }
+        // its contents, for what's installed: opened by their number, or by which title's
+        case 0x09: case 0x24: {
+            const u32 index = in(what == 0x09 ? 0 : 2);
+            if (!s.disc || (s.worker.finish(), !s.disc->content(index))) return -106;
+            u32 n = 0;
+            while (contents.count(n)) n++;
+            return contents[n] = {index, 0}, n;
+        }
+        case 0x0B: return contents.erase(in(0)) ? 0 : -1017;
+        case 0x0A: case 0x23: {
+            const auto it = contents.find(in(0));
+            const auto *b = it != contents.end() ? (s.worker.finish(), s.disc->content(it->second.index)) : nullptr;
+            if (!b) return -1017;
+            u32 &at = it->second.at;
+            if (what == 0x23) {
+                const s64 to = (s64)(s32)in(1) + (in(2) == 1 ? at : in(2) == 2 ? (u32)b->size() : 0);
+                return to < 0 || to > (s64)b->size() ? -1017 : (s32)(at = (u32)to);
+            }
+            const auto [to, most] = vec(1);
+            const u32 n = std::min<u32>(most, b->size() - at);
+            if (!s.is_ram(to, n)) return -1017;
+            memcpy(s.ram(to), b->data() + at, n), at += n;
+            return n;
+        }
+        case 0x10: out(ins, own ? be16(&own->list[0x1DE]) : 0); return 0;
+        case 0x11: if (own) for (u32 k = 0; k < std::min<u32>(in(1), be16(&own->list[0x1DE])); k++) if (const u32 p = vec(ins).first + 4 * k; s.is_ram(p, 4)) put32(s.ram(p), be32(&own->list[0x1E4 + 36 * k])); return 0;
+        case 0x14: case 0x15: case 0x34: case 0x35: {                    // the list of them, or the short of it
+            std::vector<u8> t = about(s, 0);
+            if (t.size() < 0x1E4) return -106;
+            if (what < 0x20) {
+                std::vector<u8> v(t.begin() + 0x180, t.begin() + 0x1D8);
+                v.insert(v.end(), t.begin() + 0x1DC, t.begin() + 0x1E0);
+                for (size_t k = 0x1E4; k + 36 <= t.size(); k += 36) v.insert(v.end(), t.begin() + k, t.begin() + k + 16);
+                t.swap(v);
+            }
+            if (!(what & 1)) return out(ins, t.size()), 0;
+            return give(ins, t);
+        }
         case 0x20: out(0, title[0]); if (s.is_ram(vec(0).first + 4, 4)) put32(s.ram(vec(0).first + 4), title[1]); return 0;
         case 0x1D: { const u32 p = vec(1).first; if (s.is_ram(p, 32)) snprintf((char *)s.ram(p), 32, "/title/%08x/%08x/data", title[0], title[1]); return 0; }
         case 0x0C: out(1, 0); return 0;
         case 0x12: out(1, 1); return 0;                                 // of any title, one ticket: what's asked for is there
-        case 0x13: { const auto [p, n] = vec(2); const u32 t = vec(0).first; if (n >= 0x18 && s.is_ram(p, n) && s.is_ram(t, 8)) memset(s.ram(p), 0, n), memcpy(s.ram(p) + 0x10, s.ram(t), 8); return 0; }
+        case 0x13: { const auto [p, n] = vec(2); const u32 t = vec(0).first; if (n >= 0x18 && s.is_ram(p, n) && s.is_ram(t, 8)) memset(s.ram(p), 0, n), memcpy(s.ram(p) + 0x10, s.ram(t), 8); if (own && n >= 0xD8 && be32(s.ram(t)) == title[0] && be32(s.ram(t) + 4) == title[1]) memcpy(s.ram(p) + 4, &own->ticket[0x1D0], 0xD4); return 0; }
         case 0x0E: out(0, 0); return 0;
         case 0x39: out(ins, about(s, 0).size()); return 0;
         case 0x3A: { const std::vector<u8> t = about(s, 0); const auto [p, n] = vec(ins); if (s.is_ram(p, n)) memcpy(s.ram(p), t.data(), std::min<size_t>(n, t.size())); return 0; }
@@ -202,16 +247,17 @@ s32 System::Ipc::es(System &s, u32 what, u32 ins, u32, const std::function<std::
 s32 System::Ipc::drive(System &s, u32 what, u32 in, u32 out, u32 room) {
     const u8 *m = s.is_ram(in, 32) ? s.ram(in) : nullptr;
     u8 *o = room && s.is_ram(out, room) ? s.ram(out) : nullptr;
+    const bool there = s.disc && !s.disc->installed;
     switch (what) {
         case 0x12: if (o && room >= 32) memset(o, 0, 32), put32(o + 4, 0x20060526), put32(o + 8, 0x41000000); return 1;
-        case 0x70: s.worker.finish(); return o && s.disc && s.disc->read(0, o, std::min(room, 32u)) ? 1 : 2;
+        case 0x70: s.worker.finish(); return o && there && s.disc->read(0, o, std::min(room, 32u)) ? 1 : 2;
         case 0x71: case 0x8D: {
             const u32 n = m ? std::min(be32(m + 4), room) : 0;
             s.worker.finish();
             const u64 from = m ? (u64)be32(m + 8) << 2 : 0;
-            return o && s.disc && (what == 0x8D ? s.disc->whole(from, o, n) : s.disc->read(from, o, n)) ? 1 : 2;
+            return o && there && (what == 0x8D ? s.disc->whole(from, o, n) : s.disc->read(from, o, n)) ? 1 : 2;
         }
-        case 0x88: case 0x7A: if (o && room >= 4) put32(o, what == 0x88 ? s.disc ? 2 : 1 : s.disc ? 0 : 1); return 1;
+        case 0x88: case 0x7A: if (o && room >= 4) put32(o, what == 0x88 ? there ? 2 : 1 : there ? 0 : 1); return 1;
         case 0xE0: if (o && room >= 4) put32(o, std::exchange(s.di_error, 0)); return 1;
         case 0xA4: return s.di_error = 0x00052000, 2;                   // (its films' key: a game's disc has none)
         case 0x8A: case 0x86: case 0x8C: case 0xAB: case 0xE3: case 0x79: return 1;

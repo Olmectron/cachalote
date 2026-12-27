@@ -6,7 +6,8 @@ namespace pads {
 void start();
 void sensors(bool on);  // the controllers' and the console's motion
 void update();          // all are read now
-controls::Hand hand(u32 player, const controls::Settings &s);
+void stop();
+controls::Hand hand(u32 player, const controls::Settings &s, controls::Kind is);  // is: what it is for the program
 bool here(u32 player);  // that player has a controller
 u32 anybody();          // the buttons any of them holds, and the sticks as buttons: for lists
 bool touched(int &x, int &y);  // the screen, of 1280x720

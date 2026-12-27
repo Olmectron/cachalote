@@ -97,6 +97,7 @@ bool read_banner(const std::vector<u8> &file, bool wii, bool japanese, Banner &t
         to.name = text(0x40, 0x40, 0, 0x20), to.maker = text(0x80, 0x40, 0x20, 0x20), to.about = text(0xC0, 0x80, 0xC0, 0);
         return true;
     }
+    if (v.is(0x80, "IMET")) return read_banner(std::vector<u8>(file.begin() + 0x40, file.end()), wii, japanese, to);  // (the shop's have 64 bytes about who made them before)
     if (!v.is(0x40, "IMET")) return false;
     for (u32 language : {1, 0, 2, 3, 4, 5, 6, 9}) {  // (English first; each has two lines)
         to.name = wide_text(v, 0x5C + 84 * language, 21);

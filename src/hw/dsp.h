@@ -40,6 +40,7 @@ struct System::Dsp {
     float effect_last[4][8]{};
     void ax_list(System &s, u32 at);
     u32 ax_quiet = 0;  // how far down AX's compressor has it
+    bool ax_early = false;  // the Wii's first AX: another numbering of the commands, and voices with other places
     // AX's list is worked through beside the program, which is told a while later, as the sound processor would have taken
     bool mixing = false;
     u64 list_job = 0;

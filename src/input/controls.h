@@ -12,9 +12,10 @@ namespace controls {
 enum : u32 {
     A = 1, B = 2, X = 4, Y = 8, UP = 0x10, DOWN = 0x20, LEFT = 0x40, RIGHT = 0x80, L = 0x100, R = 0x200, PLUS = 0x400, MINUS = 0x800, ZL = 0x1000, ZR = 0x2000, L3 = 0x4000, R3 = 0x8000,
     LS_UP = 1 << 16, LS_DOWN = 1 << 17, LS_LEFT = 1 << 18, LS_RIGHT = 1 << 19, RS_UP = 1 << 20, RS_DOWN = 1 << 21, RS_LEFT = 1 << 22, RS_RIGHT = 1 << 23,
-    SHAKE = 1 << 24, TOUCH = 1 << 25  // it's shaken, the screen is touched
+    SHAKE = 1 << 24, TOUCH = 1 << 25,  // it's shaken, the screen is touched
+    CLICK = 1 << 26, CLICK_2 = 1 << 27  // a mouse's: a USB one's, or R and ZR of a Joy-Con 2 used as one
 };
-constexpr u32 BUTTONS = 26;
+constexpr u32 BUTTONS = 28;
 struct Motion {
     bool here = false;
     float down[3]{0, 0, -1};  // in g, right, forward and up as its player holds it: at rest, where down is
@@ -25,11 +26,23 @@ struct Hand {
     bool points = false;                // it's held as a remote is (a Joy-Con upright), not up in front of the eyes
     u32 buttons = 0;                    // the first sixteen: the rest are found here
     float stick[2][2]{};                // left, right: -1 to 1, up is more
+    float trigger[2]{};                 // how far down a GameCube controller's are, 0 to 1
     Motion motion, left;                // left: the other hand's, of a pair of Joy-Cons
     bool turns = false;                 // moving it moves where it points
     bool touching = false;
     float touch[2]{};                   // on the picture: -1 to 1, up is more
+    bool mouse = false;                 // it's a mouse: what its hand holds lies on a table
+    float slid[2]{};                    // and how far it has gone since the last time, 1 being half the picture
     void add(const Hand &o);            // another one that's the same player's
+    void mirror();                      // two Joy-Cons, the other way around: the left one does what the right one did
+    void lay();                         // the right one, or a single one upright, is a mouse
+};
+// Whether a Joy-Con 2 is a mouse: it is from when its eye sees the table go by, lying on its side, until it's picked up
+struct Laid {
+    bool on = false;
+    u32 aside = 0, up = 0, still = 0;   // for how many two hundredths of a second
+    float gone = 0;                     // what it has seen go by lately, of a screen 1280 wide
+    bool step(bool here, const Motion &m, float moved, bool pressed);
 };
 
 // ---- what the program sees
@@ -58,7 +71,10 @@ struct Settings {
     u32 speed = 100;               // of pointing by moving and by the stick, %
     u8 motion = 2;                 // 0: none, 1: only shaking, 2: all
     u8 own = 0, linked = 0;        // whose the console's own controls are, and Toronja Link's
-    bool upright = false;          // a single Joy-Con is held as a remote is
+    bool mouse_points = true;      // a Joy-Con 2 as a mouse, or a USB one
+    u8 upright = 0;                // a single Joy-Con. 0: as the controller it is for the game asks, 1: held as a remote is, 2: sideways
+    bool stands(Kind k) const { return upright ? upright == 1 : k == REMOTE; }
+    bool left_remote = false;      // of two Joy-Cons apart, the remote is the left one
     u32 next_layout = R3;          // held together, by any player: the next way to lay the screens. 0: none
     u32 map[KINDS][2][ACTIONS];    // by kind, for a full controller and a single Joy-Con
     u8 stick[KINDS][3];
@@ -87,7 +103,7 @@ struct Player {
     Arm arm;                                        // the one a stick moves
     float low[3]{0, 0, -1}, low_left[3]{0, 0, -1};  // where down is, without the shaking
     float level = 0;                                // how far up its front is, at rest
-    u32 settling = 30, shaken = 0, pushes = 0;      // two hundredths of a second
+    u32 settling = 30, shaken = 0, pushes = 0, lifted = 0;  // two hundredths of a second
     bool recentred = false, felt = false;
     u32 held(Hand &h, float dt);                    // the buttons, with those that are found here
     void motion(const Settings &s, const Hand &h, bool points, float dt);

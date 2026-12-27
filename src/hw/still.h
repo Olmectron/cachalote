@@ -28,19 +28,22 @@ struct Still {
         bool floats = false;             // it does something with the floating point registers: if not, they may be another thread's by now
         std::vector<u8> start;           // the registers there
         std::vector<Word> seen;          // all it depends on
-        std::vector<u32> places;         // its instructions, by address
+        std::vector<u64> places;         // its instructions, in order: `spot`
     };
 
 private:
     enum : u32 { READ = 1, WRITTEN = 2, WHOLE = 4 };  // (READ: before it was written)
-    bool look(System &s, bool known);
+    bool look(System &s, u32 known);     // known: how long the round is that has this place, 0 if none does
     bool round(System &s, u32 most);
     bool step(System &s);                // false: something that may not be repeated, or a register of the system's
     bool later(System &s, const u8 *was);
     bool touch(const Cpu &c, u32 at, u32 bytes, u32 how);  // before it's read or written; false: written and not in memory, or too much
     void clear() { words.clear(), memset(slots, 0, sizeof slots); }
     bool as_it_was(const Cpu &c) const;
-    std::vector<u32> places, now;        // the rounds' instructions, in order; and this one's
+    // The rounds' instructions: where, and with which stack, for the same routine is called by who waits and by who works; and its round's length
+    struct Place { u64 spot; u32 length; };
+    std::vector<Place> places;           // in order
+    std::vector<u64> now;                // this one's, as they come
     std::vector<Word> words, seen;       // what a round reads and writes, as it was; and all it depends on
     u16 slots[1024];                     // where in `words`, + 1, by address
     struct Doubt { u32 at, a, b; bool fresh; };  // a word it reads that changes by itself, maybe for nothing; and two things it has said
@@ -51,6 +54,7 @@ private:
     u32 comes = 0, had = 0;              // where it's to come back to, and the place of its code
     bool clock = false, floats = false;
     u64 until = 0;
-    u32 ahead = 32, longest = 0, steps = 0;  // lines of the screen to save, when it looks at the clock
+    u32 ahead = 32, steps = 0;           // ahead: lines of the screen to save, when it looks at the clock
     u64 next_look = 0, next_try = 0;     // where no round is known, and where one is
+    u64 next_long = 0, longer = 0;       // where a long one is, and how much later each time it isn't one
 };

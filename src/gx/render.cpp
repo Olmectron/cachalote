@@ -19,6 +19,7 @@ u64 hash_bytes(const u8 *p, u32 n, u64 h = 0x9E3779B97F4A7C15ull) {
     if (n >= 64) {  // (whole textures: four at once, which the processor does side by side)
         u64 a = h, b = h + 1, c = h + 2, d = h + 3;
         for (; n >= 32; n -= 32, p += 32) {
+            __builtin_prefetch(p + 512);
             u64 v[4];
             memcpy(v, p, 32);
             a = (a ^ v[0]) * 0xFF51AFD7ED558CCDull, b = (b ^ v[1]) * 0xFF51AFD7ED558CCDull, c = (c ^ v[2]) * 0xFF51AFD7ED558CCDull, d = (d ^ v[3]) * 0xFF51AFD7ED558CCDull;
@@ -34,7 +35,12 @@ u64 hash_bytes(const u8 *p, u32 n, u64 h = 0x9E3779B97F4A7C15ull) {
 // A quarter of it, in strips of 128 bytes
 u64 hash_part(const u8 *p, u32 n, u32 which, u32 of) {
     u64 h = 1;
-    for (u32 at = 128 * which; at < n; at += 128 * of) h = hash_bytes(p + at, std::min(128u, n - at), h);
+    // (strips this far apart aren't what a processor fetches by itself: the ones after the next two are asked for now)
+    const u32 far = 3 * 128 * of;
+    for (u32 at = 128 * which; at < n; at += 128 * of) {
+        if (at + far < n) __builtin_prefetch(p + at + far), __builtin_prefetch(p + at + far + 64);
+        h = hash_bytes(p + at, std::min(128u, n - at), h);
+    }
     return h;
 }
 
@@ -53,7 +59,7 @@ struct FrontRenderer final : Renderer {
     std::unordered_map<TextureKey, Tex, KeyHash> cache;
     std::vector<u32> free_ids;
     u32 next_id = 1;
-    struct Copy { u32 width, height, stride, rows; u64 hash; bool shown; u32 used; bool old = false; };  // what the frame buffer was copied to, by address (rows: of blocks, `stride` bytes each)
+    struct Copy { u32 width, height, stride, rows; u64 hash; bool shown; u32 used; u32 wide, tall; bool old = false; };  // what the frame buffer was copied to, by address (rows: of blocks, `stride` bytes each; wide, tall: its texture's size)
     std::unordered_map<u32, Copy> copies;
     struct Unit { u32 regs[5]; u32 time, copies; bool known; } units[8]{};  // what each texture unit has: the registers it came from, and when
 
@@ -79,8 +85,31 @@ struct FrontRenderer final : Renderer {
         made_between = middle.made, refused_between = middle.refused, thinking_between = middle.ticks;
         return p;
     }
+    // A picture that may be left out is held back until it ends. One that isn't made of the copies the last one was (faces drawn once, for a menu) is
+    // drawn after all, and what's in the others and not theirs, as new textures, is still done
+    bool skipping = false;
+    std::vector<std::unique_ptr<Packet>> held;
+    void let_go(bool leave_out) {
+        skipping = false;
+        auto last = std::move(packet);
+        for (auto &p : held) {
+            if (leave_out) std::erase_if(p->ops, [](const Op &o) { return o.kind == Op::DRAW || o.kind == Op::COPY; }), p->draws.clear(), p->copies.clear();
+            packet = std::move(p), send(), packet->clear();
+            std::lock_guard l(mutex);
+            empty.push_back(std::move(packet));
+        }
+        held.clear(), packet = std::move(last);
+        if (leave_out) keys[0].n = keys[1].n = 0, stale[0] = stale[1] = true;  // (what the painter was told with them, it wasn't)
+    }
     void send(bool picture = false) {
         if (packet->ops.empty()) return;
+        if (skipping) {
+            held.push_back(std::move(packet));
+            std::lock_guard l(mutex);
+            if (empty.empty()) packet = std::make_unique<Packet>();
+            else packet = std::move(empty.front()), empty.pop_front();
+            return;
+        }
         if (!apart) {
             const u64 t0 = ticks_now();
             packet = paint_one(std::move(packet));
@@ -98,6 +127,7 @@ struct FrontRenderer final : Renderer {
         else packet = std::move(empty.front()), empty.pop_front();
     }
     void finish() override {
+        if (skipping) let_go(false);
         send();
         const u64 t0 = ticks_now();
         std::unique_lock l(mutex);
@@ -129,7 +159,7 @@ struct FrontRenderer final : Renderer {
     void keep(const std::string &path) override { if (copies.contains(last_shown)) packet->path = path, add(Op::KEEP, last_shown), send(); }
     bool look(u32 addr, std::vector<u8> &to, u32 &w, u32 &h) override {
         if (!copies.contains(addr & PHYS)) return false;
-        add(Op::LOOK, packet->looks.size()), packet->looks.push_back({addr & PHYS, &to, &w, &h}), finish();
+        w = h = 0, add(Op::LOOK, packet->looks.size()), packet->looks.push_back({addr & PHYS, &to, &w, &h}), finish();
         return !to.empty();
     }
     void remember(const std::string &path) override { packet->path = path, add(Op::REMEMBER, 0), send(); }
@@ -150,18 +180,23 @@ struct FrontRenderer final : Renderer {
         find_texture(g, t, base, n, im, tl);
         g_spent.textures += ticks_now() - t0;
     }
-    void bind(u32 t, u32 id, bool copy, const Gx &g, bool mips) {
+    void bind(u32 t, u32 id, bool copy, const Gx &g, bool mips, u32 w = 0, u32 h = 0) {
         add(Op::BIND, packet->binds.size());
-        packet->binds.push_back({t, id, g.bp[(t & 4 ? 0xA0 : 0x80) + (t & 3)], g.bp[(t & 4 ? 0xA4 : 0x84) + (t & 3)], copy, mips});
+        packet->binds.push_back({t, id, g.bp[(t & 4 ? 0xA0 : 0x80) + (t & 3)], g.bp[(t & 4 ? 0xA4 : 0x84) + (t & 3)], copy, mips, w, h});
     }
     void find_texture(Gx &g, u32 t, u32 base, u32 n, u32 im, u32 tl) {
         TextureKey k{g.sys.bus(g.bp[base + 12 + n] << 5), (im & 0x3FF) + 1, (im >> 10 & 0x3FF) + 1, im >> 20 & 15, 1, 0, 0};
         System &s = g.sys;
         if (auto it = copies.find(k.addr); it != copies.end() && !it->second.shown) {  // drawn before by the console itself
             Copy &c = it->second;
-            if (std::abs((int)c.width - (int)k.width) < 8 && std::abs((int)c.height - (int)k.height) < 8 && c.hash == sample_hash(s, k.addr, c.stride, c.rows)) {
-                c.used = frame;
-                return bind(t, k.addr, true, g, false);
+            const auto near = [](u32 a, u32 b) { return std::abs((int)a - (int)b) < 8; };
+            // (or it was made in a corner of a larger one, as wide as its lines are far apart; or it's the first lines of one)
+            const bool same = near(c.width, k.width) && near(c.height, k.height), part = k.width + 8 > c.width && c.stride == texture_bytes(k.format, k.width, 1);
+            if ((same || part) && c.hash == sample_hash(s, k.addr, c.stride, c.rows)) {
+                const u32 w = same ? c.width : k.width, h = same ? c.height : k.height;
+                const bool other = w != c.wide || h != c.tall;
+                c.used = frame, c.wide = w, c.tall = h;
+                return bind(t, k.addr, true, g, false, other ? w : 0, other ? h : 0);
             }
         }
         const u32 mode0 = g.bp[(t & 4 ? 0xA0 : 0x80) + n], mode1 = g.bp[(t & 4 ? 0xA4 : 0x84) + n];
@@ -257,7 +292,7 @@ struct FrontRenderer final : Renderer {
             LOG(", alpha test %x, fog %x\n", g.bp[0xF3], g.bp[0xF1]);
         }
         Draw d{gen, z, blend, g.bp[0x42], g.bp[0x43], {g.bp[0x20], g.bp[0x21], g.bp[0x59]}, {g.xf_reg[0x1F], g.xf_reg[0x1C]}, g.mode, g.layout.mask, g.layout.size,
-               (u32)g.vb_from, (u32)(g.vb.size() - g.vb_from), (u32)g.ib_from, (u32)(g.ib.size() - g.ib_from), {-1, -1}, changed, false, used, fills};
+               (u32)g.vb_from, (u32)(g.vb.size() - g.vb_from), (u32)g.ib_from, (u32)(g.ib.size() - g.ib_from), {-1, -1}, changed, false, used, fills, g.bp[0x22] >> (g.mode == 2 ? 8 : 0) & 255};
         // (what isn't blended has no other use for its own alpha: the constant is written with the color)
         const bool constant = (d.pixel & 7) == 1 && blend >> 4 & 1 && d.alpha >> 8 & 1, at_once = constant && !(blend & 0x803);
         d.constant = constant && !at_once;
@@ -268,7 +303,7 @@ struct FrontRenderer final : Renderer {
             if (k == keys[pass]) continue;
             keys[pass] = k, d.key[pass] = packet->keys.size(), packet->keys.push_back(k);
         }
-        add(Op::DRAW, packet->draws.size()), packet->draws.push_back(d);
+        add(Op::DRAW, packet->draws.size()), packet->draws.push_back(d), draws_made++;
         if (packet->draws.size() >= 32 || g.vb.size() > 1 << 20) send_drawn(g);
     }
     // (the vertices are made where the packet that takes them will have them; it leaves its own empty ones)
@@ -280,36 +315,93 @@ struct FrontRenderer final : Renderer {
     }
 
     // ---- the frame buffer's copies
-    u64 way = 0, last_way = 0;  // which copies a picture is made of
     u32 same_way = 0;
+    struct Made { u32 to, cols, rows; bool operator==(const Made &) const = default; };
+    std::vector<Made> copies_made, copies_before;  // this picture's, and the last one's. (Most programs show two places in turn: which one isn't told)
     void changed_copies() { copy_count++; for (Unit &u : units) u.known = false; }
     void copy(Gx &g) override {
         const u32 v = g.bp[0x52], src = g.bp[0x49], size = g.bp[0x4A], x = src & 0x3FF, y = src >> 10 & 0x3FF, w = (size & 0x3FF) + 1, h = (size >> 10 & 0x3FF) + 1;
         const u32 to = g.sys.bus(g.bp[0x4B] << 5), stride = (g.bp[0x4D] & 0x3FF) << 5;
         changed_copies();
-        const bool left_out = skipping, shown = v >> 14 & 1, half = v >> 9 & 1 && !shown, depth = (g.bp[0x43] & 7) == 3 && !shown;
+        const bool shown = v >> 14 & 1, half = v >> 9 & 1 && !shown, depth = (g.bp[0x43] & 7) == 3 && !shown;
         const u32 rows = shown ? std::min(1024u, h * 256 / std::max(1u, v >> 10 & 1 ? g.bp[0x4E] & 0x1FF : 256u)) : half ? h / 2 : h, cols = half ? w / 2 : w;
         const u32 f = v >> 3 & 15, format = shown ? 6 : (f >> 1) | (f & 1) << 3, lines = shown ? rows : (rows + (format ? 3 : 7)) / (format ? 4 : 8), ar = g.bp[0x4F], gb = g.bp[0x50], blend = g.bp[0x41];
         if (tell()) LOG("[gl] copy of %u,%u %ux%u to %08x: %ux%u, stride %u, %s format %u%s %04x%04x, blend %x, pixels %x\n", x, y, w, h, to, cols, rows, stride, shown ? "shown," : "", format, v >> 11 & 1 ? ", cleared" : "", ar, gb, blend, g.bp[0x43]);
         // A picture can be left out if those before it all went the same way: the same copies, all made again each time, and all cleared at the end
-        // (most programs show two places in turn: which one isn't part of the way)
-        for (const u32 a : {shown ? 0 : to, cols, rows, (u32)shown}) way = (way ^ a) * 0xFF51AFD7ED558CCDull, way ^= way >> 32;
+        copies_made.push_back({shown ? 0 : to, cols, rows});
+        if (const size_t n = copies_made.size(); skipping && !(n <= copies_before.size() && copies_before[n - 1] == copies_made[n - 1] && shown == (n == copies_before.size()))) let_go(false);
+        const bool left_out = shown && skipping;
+        bool next = false;
         if (shown) {
+            if (left_out) send_drawn(g), let_go(true), skipped++;
             new_one = true;
-            same_way = way == last_way && v >> 11 & 1 ? same_way + 1 : 0, last_way = way, way = 0;
-            skipping = hurry && same_way >= 8 && !left_out, skipped += skipping;
+            same_way = copies_made == copies_before && v >> 11 & 1 ? same_way + 1 : 0, copies_before.swap(copies_made), copies_made.clear();
+            next = hurry && same_way >= 8 && !left_out;
             if (between) keys[0].n = keys[1].n = 0, stale[0] = stale[1] = true;  // (each picture must stand by itself)
         }
         if (left_out) {
             if (Copy &c = copies[to]; c.stride) c.old = true, c.used = frame, c.hash = sample_hash(g.sys, to, stride, lines);
             return;
         }
+        u32 wide = cols, tall = shown ? h : rows;  // (what the one before was used as)
+        if (const auto it = copies.find(to); it != copies.end() && !shown && !it->second.shown && it->second.width == cols && it->second.height == rows && it->second.stride == stride) wide = it->second.wide, tall = it->second.tall;
         add(Op::COPY, packet->copies.size());
         packet->copies.push_back({to, x, y, w, h, cols, shown ? h : rows, format, format | (!shown && v >> 15 & 1 ? 16 : 0) | (depth ? 32 : 0) | ((g.bp[0x43] & 7) == 1 ? 0 : 64), half, depth,
                                   (v >> 11 & 1) != 0, (blend >> 3 & 1) != 0, (blend >> 4 & 1) != 0, (g.bp[0x40] >> 4 & 1) != 0, shown,
-                                  {(ar & 255) / 255.0f, (gb >> 8 & 255) / 255.0f, (gb & 255) / 255.0f, (ar >> 8 & 255) / 255.0f}, (float)(g.bp[0x51] / 16777215.0)});
-        copies[to] = {cols, rows, stride, lines, sample_hash(g.sys, to, stride, lines), shown, frame};
+                                  {(ar & 255) / 255.0f, (gb >> 8 & 255) / 255.0f, (gb & 255) / 255.0f, (ar >> 8 & 255) / 255.0f}, (float)(g.bp[0x51] / 16777215.0), wide, tall});
+        copies[to] = {cols, rows, stride, lines, sample_hash(g.sys, to, stride, lines), shown, frame, wide, tall};
+        if (g.sys.reads_copies && !shown && !depth) {
+            Written &r = written[to];
+            const bool again = !r.waits && r.cols == cols && r.rows == rows && r.stride == stride && r.format == format && r.draws == draws_made && r.hash == copies[to].hash;
+            if (!again) r = {cols, rows, stride, format, draws_made, 0, true};
+            same_way = 0;  // (no picture can be left out)
+        }
+        if (v >> 11 & 1) draws_made++;
         send_drawn(g);
+        if (shown) skipping = next;
+    }
+    // For the programs that read what they've drawn: the copies to the memory too, as the console has them, in blocks. It waits for the chip, so they're
+    // made when the program is told that it can look, all at once, and not those that are over others, or the same again
+    struct Written { u32 cols, rows, stride, format; u64 draws; u64 hash; bool waits; };
+    std::unordered_map<u32, Written> written;  // by address
+    u64 draws_made = 0;
+    void all_drawn(Gx &g) override {
+        struct Read { u32 to; Written *what; std::vector<u8> px; u32 w, h; };
+        std::vector<Read> all;
+        for (auto &[to, w] : written) if (w.waits && copies.contains(to) && g.sys.is_ram(to, copies[to].rows * w.stride)) all.push_back({to, &w, {}, w.cols, w.rows}), w.waits = false;
+        if (all.empty()) return;
+        send_drawn(g);
+        for (Read &r : all) {
+            const Copy &c = copies[r.to];
+            add(Op::LOOK, packet->looks.size()), packet->looks.push_back({r.to, &r.px, &r.w, &r.h, (float)c.width / c.wide, (float)c.height / c.tall});
+        }
+        finish();
+        for (Read &r : all) if (!r.px.empty()) {
+            to_blocks(g.sys.ram(r.to), r.what->stride, r.what->format, r.what->cols, r.what->rows, r.px.data(), r.w, r.h);
+            Copy &c = copies[r.to];
+            c.hash = r.what->hash = sample_hash(g.sys, r.to, c.stride, c.rows);
+        }
+    }
+    static void to_blocks(u8 *to, u32 stride, u32 format, u32 cols, u32 rows, const u8 *px, u32 pw, u32 ph) {
+        const bool small = format == 0, bytes = format == 1 || format == 2 || (format >= 7 && format <= 10), same = pw == cols && ph == rows;
+        const u32 across = small || bytes ? 8 : 4, down = small ? 8 : 4, size = format == 6 ? 64 : 32;
+        for (u32 y = 0; y < rows; y += down) for (u32 x = 0; x < cols; x += across) {
+            u8 *const b = to + y / down * stride + x / across * size;
+            for (u32 j = 0; j < down; j++) for (u32 i = 0; i < across; i++) {
+                const u32 row = same ? std::min(ph - 1, y + j) : std::min(ph - 1, (2 * (y + j) + 1) * ph / (2 * rows)), col = same ? std::min(pw - 1, x + i) : std::min(pw - 1, (2 * (x + i) + 1) * pw / (2 * cols));
+                const u8 *const p = &px[4 * (row * pw + col)];
+                const u32 n = j * across + i;
+                switch (format) {
+                    case 0: b[n / 2] = n & 1 ? (b[n / 2] & 0xF0) | p[0] >> 4 : p[0] & 0xF0; break;
+                    case 2: b[n] = (p[3] & 0xF0) | p[0] >> 4; break;
+                    case 1: case 7: case 8: case 9: case 10: b[n] = p[0]; break;
+                    case 4: put16(b + 2 * n, (p[0] >> 3) << 11 | (p[1] >> 2) << 5 | p[2] >> 3); break;
+                    case 5: put16(b + 2 * n, p[3] >= 0xE0 ? 0x8000 | (p[0] >> 3) << 10 | (p[1] >> 3) << 5 | p[2] >> 3 : (p[3] >> 5) << 12 | (p[0] >> 4) << 8 | (p[1] >> 4) << 4 | p[2] >> 4); break;
+                    case 6: b[2 * n] = p[3], b[2 * n + 1] = p[0], b[32 + 2 * n] = p[1], b[33 + 2 * n] = p[2]; break;
+                    default: b[2 * n] = p[3], b[2 * n + 1] = p[0]; break;
+                }
+            }
+        }
     }
     void share(Sharing *s) override { painter->sharing = s; }
     void sized(u32 least, u32 fixed) override { painter->size.least = least, painter->size.fixed = fixed; }
@@ -385,6 +477,9 @@ struct FrontRenderer final : Renderer {
         last_shown = addr;
         if (it != copies.end() && it->second.shown && !as_is && (it->second.old || (hurry && again))) return send_drawn(*s.gx);  // (the one before stays)
         if (tell()) LOG("[gl] shown: %08x, stride %u, %ux%u, %s\n", addr, stride, width, height, it == copies.end() ? "nobody's" : "a copy");
+        // (one that's held back is after this one)
+        if (skipping) send_drawn(*s.gx);
+        const bool holding = std::exchange(skipping, false);
         // The picture is a copy of the frame buffer if nobody wrote in its place since; else it's what's in memory, drawn by the program
         Shown o{addr, 0, stride, width, 0, w, h, x, 0, false};
         o.screen_w = w + 2 * x, o.screen_h = h;
@@ -406,7 +501,7 @@ struct FrontRenderer final : Renderer {
                 add(Op::DROP_COPY, i->first), i = copies.erase(i);
             }
         }
-        send_drawn(*s.gx, true);
+        send_drawn(*s.gx, true), skipping = holding;
     }
 };
 }  // namespace

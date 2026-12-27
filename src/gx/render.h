@@ -23,6 +23,7 @@ struct Renderer {
     virtual ~Renderer() = default;
     virtual void draw(Gx &g) = 0;   // the primitives in vb and ib
     virtual void copy(Gx &g) = 0;   // BP 0x52: the frame buffer to a texture or to what's shown, and its clearing
+    virtual void all_drawn(Gx &) {} // the program is about to be told that all until here is drawn
     virtual u32 peek(Gx &g, u32 x, u32 y, bool depth) = 0;
     // What the video interface shows, drawn in the window's frame buffer (0) over w by h, x from its left
     virtual void present(System &s, u32 addr, u32 stride, u32 width, u32 height, u32 w, u32 h, u32 x = 0) = 0;
@@ -64,7 +65,6 @@ struct Renderer {
     virtual void patient(bool) {}    // pictures wait for programs that are new (paint.h); from any thread
     virtual u32 size(u32 *changes = nullptr) { (void)changes; return 0; }  // what it is now
     bool widen = false;              // a scene is drawn wider, for a screen of 16:9 (wide.h): `present` is given that place then
-    bool skipping = false;           // what's being drawn is left out: its vertices needn't be read
     u32 skipped = 0;                 // pictures
     u32 drawn = 0;                   // that were shown and weren't the one before again
     std::atomic<u32> made_between = 0, refused_between = 0;

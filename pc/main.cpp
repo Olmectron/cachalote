@@ -665,7 +665,7 @@ int main(int argc, char **argv) {
         host.pad = [&, pad = host.pad](int k, Pad &p) { if (!together->pad(k, p)) pad(k, p); };
         host.wii_pad = [&, remote = host.wii_pad](int k, WiiPad &p) { if (!together->remote(k, p)) remote(k, p); };
     }
-    s.host = host;
+    s.host = host, s.host.letters = ui::g_font;
     if (program) {
         std::ifstream f(file, std::ios::binary);
         std::vector<u8> d((std::istreambuf_iterator<char>(f)), {});
