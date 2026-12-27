@@ -72,6 +72,7 @@ namespace dk::detail
 		uint32_t m_tileMode;
 		uint32_t m_arrayMode;
 		uint32_t m_layerStride;
+		uint32_t m_baseLayer; // SwitchWakerHD patch 4
 
 		uint32_t m_width;
 		uint32_t m_height;

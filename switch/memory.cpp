@@ -3,14 +3,22 @@
 #include <malloc.h>
 #include <switch.h>
 
+#include <algorithm>
+#include <iterator>
+
 namespace memory {
 constexpr u64 MB = 1 << 20, ALL = 4096 * MB, BIG = 2 * MB, EDGE = MB, FLAT = 0x20004000;
 // The memory at each of its addresses: pages of the heap, taken for code's (which lets them be mapped again), first at their physical address and
 // then at the others, in 4 GB of addresses kept free of anything else. Aligned as the processor's big pages are. The last one stands for what has
 // no memory, only at physical addresses, for whoever follows a wrong pointer there.
 struct Block { u64 phys, size; u8 *heap; bool taken; };
-static Block blocks[] = {{0, 32 * MB, nullptr, false}, {0x10000000, 64 * MB, nullptr, false}, {0x20000000, 0x4000, nullptr, false}, {32 * MB, 16 * MB, nullptr, false}};
 struct Again { u64 to, from, size; bool there; };
+#ifdef CAFE  // (the Wii U's: wiiu/cafe.h)
+static Block blocks[] = {{16 * MB, 8 * MB, nullptr, false}, {32 * MB, 64 * MB, nullptr, false}, {256 * MB, 1024 * MB, nullptr, false}, {0xE0000000, 40 * MB, nullptr, false}, {0xF4000000, 32 * MB, nullptr, false}, {0xF8000000, 16 * MB, nullptr, false}};
+static Again again[0] = {};
+static Handle theirs[6];  // (where the system calls for a process's memory aren't to be had, an emulator: memory for code, which can be mapped to be written too)
+#else
+static Block blocks[] = {{0, 32 * MB, nullptr, false}, {0x10000000, 64 * MB, nullptr, false}, {0x20000000, 0x4000, nullptr, false}, {32 * MB, 16 * MB, nullptr, false}};
 static Again again[] = {
     {0x80000000, 0, 32 * MB, false}, {0xC0000000, 0, 32 * MB, false}, {0x90000000, 0x10000000, 64 * MB, false}, {0xD0000000, 0x10000000, 64 * MB, false},
     {0xE0000000, 0x20000000, 0x4000, false},
@@ -18,12 +26,16 @@ static Again again[] = {
     N(48), N(64), N(80), N(96), N(112), N(320), N(336), N(352), N(368), N(384), N(400), N(416), N(432), N(448), N(464), N(480), N(496),
 #undef N
 };
+#endif
 static VirtmemReservation *kept;
 static u8 *flat;  // the other way: all of it, one block
 
 static void let_go() {
     const Handle us = envGetOwnProcessHandle();
     for (Again &a : again) if (a.there) svcUnmapProcessMemory(at + a.to, us, (u64)at + a.from, a.size), a.there = false;
+#ifdef CAFE
+    for (u32 k = 0; k < std::size(blocks); k++) if (theirs[k]) svcControlCodeMemory(theirs[k], CodeMapOperation_UnmapOwner, at + blocks[k].phys, blocks[k].size, 0), svcCloseHandle(theirs[k]), theirs[k] = 0;
+#endif
     for (Block &b : blocks) {
         if (b.taken) svcUnmapProcessCodeMemory(us, (u64)at + b.phys, (u64)b.heap, b.size), b.taken = false;
         free(b.heap), b.heap = nullptr;
@@ -32,8 +44,26 @@ static void let_go() {
     at = nullptr, faults = false;
 }
 
+#ifdef CAFE
+static bool put_as_code() {
+    for (Block &b : blocks) if (!(b.heap = (u8 *)memalign(BIG, b.size))) return LOG("[memory] not enough\n"), false;
+    virtmemLock();
+    if (u8 *const m = (u8 *)virtmemFindCodeMemory(ALL + 2 * BIG, BIG)) at = (u8 *)(((u64)m + 2 * BIG - 1) & ~(BIG - 1)), kept = virtmemAddReservation(m, ALL + 2 * BIG);
+    virtmemUnlock();
+    if (!kept) return LOG("[memory] no free addresses\n"), false;
+    for (u32 k = 0; k < std::size(blocks); k++) {
+        Result rc = svcCreateCodeMemory(&theirs[k], blocks[k].heap, blocks[k].size);
+        if (R_SUCCEEDED(rc)) rc = svcControlCodeMemory(theirs[k], CodeMapOperation_MapOwner, at + blocks[k].phys, blocks[k].size, Perm_Rw);
+        if (R_FAILED(rc)) return LOG("[memory] at %lx, as code: %08x\n", blocks[k].phys, rc), false;
+    }
+    return faults = true;
+}
+#endif
 static bool put_everywhere() {
     const Handle us = envGetOwnProcessHandle();
+#ifdef CAFE
+    if (us == INVALID_HANDLE || !envIsSyscallHinted(0x77)) return put_as_code();
+#endif
     for (u32 call : {0x73, 0x74, 0x75, 0x77, 0x78}) if (us == INVALID_HANDLE || !envIsSyscallHinted(call)) return LOG("[memory] no system call %x\n", call), false;
     for (Block &b : blocks) if (!(b.heap = (u8 *)memalign(std::min(b.size, BIG), b.size))) return LOG("[memory] not enough\n"), false;
     virtmemLock();
@@ -57,6 +87,9 @@ bool open(bool everywhere) {
     everywhere = false;  // (nobody there takes the faults)
 #endif
     if (everywhere && !put_everywhere()) let_go();
+#ifdef CAFE
+    if (!faults) return false;  // (its addresses are too far apart)
+#endif
     if (!faults) {
         if (!(flat = (u8 *)memalign(0x1000, FLAT + 2 * EDGE))) return false;
         at = flat + EDGE;

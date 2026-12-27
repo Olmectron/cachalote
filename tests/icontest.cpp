@@ -89,11 +89,15 @@ int main() {
         const std::string png = "\x89PNG";
         net.files = {{"/wii/coverfull/EN/ABCP01.png", png + "1"}, {"/wii/cover/FR/ABCP01.png", png + "1"}, {"/wii/cover/DE/ABCP01.png", png + "2"}, {"/wii/disc/EN/ABCP01.png", png + "3"}, {"/wii/cover/ES/ABCP01.png", "<html>"}};
         std::string got;
-        IS(icon::find_covers("ABCP01", net, [&](icon::Cover &&c) { got += c.what + (c.open ? "*" : "") + "|"; }, why) == 3);
+        IS(icon::find_covers("ABCP01", false, net, [&](icon::Cover &&c) { got += c.what + (c.open ? "*" : "") + "|"; }, why) == 3);
         IS(got == "Its cover (English)*|Its disc (English)|Its cover (German)|");
         IS(net.asked.find("cover/EN/") == std::string::npos && net.asked.find("/US/") == std::string::npos);
         net.most = 2, net.asked.clear();
-        IS(!icon::find_covers("ABCE01", net, [](icon::Cover &&) {}, why) && why == "gone" && std::count(net.asked.begin(), net.asked.end(), '\n') == 3);
+        IS(!icon::find_covers("ABCE01", false, net, [](icon::Cover &&) {}, why) && why == "gone" && std::count(net.asked.begin(), net.asked.end(), '\n') == 3);
+        net.most = 1000, got.clear();  // (a Wii U's are in another place, and none of them is a whole paper)
+        net.files = {{"/wiiu/coverHQ/EN/ABCP01.jpg", "\xff\xd8\xff" "1"}, {"/wiiu/cover/FR/ABCP01.jpg", "\xff\xd8\xff" "2"}, {"/wiiu/cover3D/EN/ABCP01.png", png + "3"}, {"/wiiu/disc/EN/ABCP01.png", png + "4"}, {"/wii/cover/DE/ABCP01.png", png}};
+        IS(icon::find_covers("ABCP01", true, net, [&](icon::Cover &&c) { got += c.what + (c.open ? "*" : "") + "|"; }, why) == 4);
+        IS(got == "Its cover (English)|Its box (English)|Its disc (English)|Its cover (French)|");
     }
 
     // Pictures in a title's files: one of 64x64 in a texture's header, as it is and packed; then the same files with anything in them

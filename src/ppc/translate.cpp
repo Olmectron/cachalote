@@ -12,6 +12,7 @@
 // left in a ring for that guest address, or the place the table gives when the program went another way.
 #include "translate.h"
 
+#include <atomic>
 #include <map>
 #include <algorithm>
 #include <cstdlib>
@@ -30,8 +31,9 @@ constexpr int host_fpr(u32 f) { return f < 14 ? (int)f : f >= 20 ? 14 + 31 - (in
 
 // the fixed parts' places, the same in every Code (code_init writes them first)
 struct Stubs {
-    u32 leave, enter, rare, rare_leave, lost, read[4], write[4], psq_l[2], psq_st[2];
+    u32 leave, enter, rare, rare_leave, lost, direct[2], read[4], write[4], psq_l[2], psq_st[2];
 } stubs;
+void *direct_of(u32 w, bool &floats) { return HARDWARE || w >> 26 != 1 || !g_code_direct ? nullptr : g_code_direct(w, floats); }
 
 // where a special register that's only kept is, in Cpu (CTR has its own); ~0: C++ has to know
 constexpr u32 spr_off(u32 n) {
@@ -85,6 +87,9 @@ Effects effects(I i) {
         case 10: case 11: e.cr_write = 1 << (i.d() >> 2); break;
         case 28: case 29: e.cr_write = 1; break;
         case 16: if (!(i.d() & 16)) e.cr_read = 1 << (i.a() >> 2); break;
+        case 1: if (HARDWARE) { e.kind = BAD; break; }  // (sys_hle)
+            if (bool f; direct_of(i.w, f)) { rare_all(); break; }  // (what it's given may come in any register: a program's function may end by jumping to it)
+            [[fallthrough]];
         case 17: e.kind = END_RARE, e.cr_read = 0xFF, e.ca_read = true; break;
         case 18: break;
         case 19:
@@ -147,7 +152,7 @@ Effects effects(I i) {
         }
         case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47:
         case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55: case 56: case 57: case 60: case 61: break;
-        case 1: e.cr_write = 1 << (i.d() >> 2); break;  // (word())
+        case OP_CLASS: e.cr_write = 1 << (i.d() >> 2); break;  // (word())
         case 5: rare(); break;  // (not the processor's: System::widen_program)
         case 59:
             switch (i.x() & 31) {
@@ -195,13 +200,14 @@ Effects effects(I i) {
 void fp_effects(I i, u32 &rd, u32 &wr) {
     const u32 d = 1u << i.d(), abc = 1u << i.a() | 1u << i.b() | 1u << i.c(), op = i.op(), x = i.x();
     rd = wr = 0;
-    if (op == 48 || op == 49 || op == 56 || op == 57 || op == 5) wr = d;
+    if (op == 1) rd = ~0u;
+    else if (op == 48 || op == 49 || op == 56 || op == 57 || op == 5) wr = d;
     else if ((op >= 50 && op <= 55) || op == 60 || op == 61) rd = d;
     else if (op == 31) {
         if (x == 535 || x == 567) wr = d;
         else if (x == 599 || x == 631 || x == 663 || x == 695 || x == 727 || x == 759 || x == 983) rd = d;
     } else if (op == 59) rd = abc, wr = d;
-    else if (op == 1) rd = 1u << i.b();
+    else if (op == OP_CLASS) rd = 1u << i.b();
     else if (op == 63) {
         if (x == 0 || x == 32) rd = abc;
         else if (x == 12) rd = 1u << i.b(), wr = d;
@@ -220,6 +226,7 @@ void fp_effects(I i, u32 &rd, u32 &wr) {
 struct Moves { u32 from; enum : u8 { NOTHING, MADE, LOADED, HALF_LOADED, MOVED } makes; };
 Moves moves(I i, u32 after) {
     const u32 op = i.op(), x = i.x(), x5 = x & 31, d = 1u << i.d(), a = 1u << i.a(), b = 1u << i.b(), c = 1u << i.c(), w = after & d ? ~0u : 0;
+    if (op == 1) return {~0u, Moves::NOTHING};
     if (op == 48 || op == 49 || op == 56 || op == 57) return {0, Moves::LOADED};
     if (op == 50 || op == 51) return {0, Moves::HALF_LOADED};
     if ((op >= 52 && op <= 55) || op == 60 || op == 61) return {d, Moves::NOTHING};
@@ -269,12 +276,12 @@ struct Tr {
     std::vector<u32> entries_;
     bool pieces = false;  // what can be reached from one place, not a whole program
 
-    // (one that asks for the class of the last result is an instruction of ours when it's known whose: 1, the field it's for, 3 or 4, the register)
+    // (one that asks for the class of the last result is an instruction of ours when it's known whose: OP_CLASS, the field it's for, 3 or 4, the register)
     u32 word(u32 pc) const {
         const u32 w = be32(mem + (pc & PHYS));
         if ((w & 0xFC0007FE) != 0xFC000080 || (w >> 18 & 7) - 3 > 1) return w;
         const u32 f = classed_by(mem, pc);
-        return f == ~0u ? w : 1u << 26 | (w & 0x03800000) | (w >> 18 & 7) << 16 | f << 11;
+        return f == ~0u ? w : OP_CLASS << 26 | (w & 0x03800000) | (w >> 18 & 7) << 16 | f << 11;
     }
     u32 idx(u32 pc) const { return (pc - lo) >> 2; }
     bool inside(u32 pc) const { return pc - lo < hi - lo && !(flags[idx(pc)] & SKIP); }
@@ -439,6 +446,12 @@ struct Tr {
                 case C_PSQ: {  // a: 1 one value, 2 a load; b: its address; c: the instruction's; v: the floats to store; f: the register when it has
                                // floats now (one more than it). The GQR is in T1
                     ea_again(c.b);
+                    if (!HARDWARE) {
+                        if (!(c.a & 2) && c.v != V0) e(vmov(V0, c.v));
+                        b_stub(BL, c.a & 2 ? stubs.psq_l[c.a & 1] : stubs.psq_st[c.a & 1]);
+                        if (c.a & 2) e(vmov(c.v, V0));
+                        break;
+                    }
                     e(tb(TBZ, T0, HW_BIT) | 0);
                     const u32 h = here() - 1;
                     if (c.f && !(c.a & 2)) widen(c.f - 1, c.f - 1, true);
@@ -697,11 +710,11 @@ struct Tr {
         eas.push_back(x);
         const u32 n = (u32)eas.size() - 1;
         if (x.a == ~0u && !x.idx) {
-            if (!load && (x.off & PHYS) == 0x0C008000) {
+            if (HARDWARE && !load && (x.off & PHYS) == 0x0C008000) {
                 if (fifo_more()) fifo_open();
                 return fifo_put(kind, h);
             }
-            if ((u32)x.off >> HW_BIT & 1) return to_cold(B_, load ? C_READ : C_WRITE, kind, n, h);
+            if (HARDWARE && (u32)x.off >> HW_BIT & 1) return to_cold(B_, load ? C_READ : C_WRITE, kind, n, h);
             mov32(T0, x.off & PHYS);
             return e(ls_idx(load, kind, h, MEM, T0));
         }
@@ -713,7 +726,7 @@ struct Tr {
             e(logic_imm(AND, T0, T0, PHYS));
             return e(ls_idx(load, kind, h, MEM, T0));
         }
-        if (!load && !safe && x.off == -0x8000) {  // the graphics FIFO, most likely: 0xCC010000 came from another block. Seen to be
+        if (HARDWARE && !load && !safe && x.off == -0x8000) {  // the graphics FIFO, most likely: 0xCC010000 came from another block. Seen to be
             if (fifo_more()) fifo_open();
             e(movz(T2, 0xCC01, 1)), e(dp(EOR, T2, rd(x.a, T0), T2));
             to_cold(CBNZ | T2, C_WRITE, kind, n, h);
@@ -800,7 +813,10 @@ struct Tr {
         fp_effects(I{w}, fr, fw);
         canon(fr | fw);
         settle_all((live_cr[idx(pc)] & ~x.cr_write) | x.cr_read);
-        mov32(T0, pc), mov32(T1, w), b_stub(BL, stubs.rare);
+        if (bool f = true; void *const to = direct_of(w, f)) {
+            const u64 v = (u64)to;
+            e(X | movz(T1, v & 0xFFFF)), e(X | movk(T1, v >> 16 & 0xFFFF, 1)), e(X | movk(T1, v >> 32 & 0xFFFF, 2)), b_stub(BL, stubs.direct[f]);
+        } else mov32(T0, pc), mov32(T1, w), b_stub(BL, stubs.rare);
         for (auto &b : bases) b.g = ~0u;  // (it may have written any register, and x14 and x15 weren't kept)
         known = 0;
     }
@@ -1260,6 +1276,9 @@ void Tr::inst31(I i) {
             const u32 s = rd(i.d(), T0);
             return e(n == SPR_CTR ? mov(CTR, s) : ls(false, 2, s, CTX, off));
         }
+        case 598: case 854:  // sync, eieio: other processors look
+            if constexpr (!HARDWARE) e(x == 598 ? 0xD5033BBF : 0xD5033ABF);  // dmb ish, dmb ishst
+            return;
         default: return;  // cache and order instructions: nothing to do
     }
 }
@@ -1279,7 +1298,7 @@ void Tr::inst(u32 w) {
         return d;
     };
     switch (i.op()) {
-        case 1: return class_fp(i);
+        case OP_CLASS: return class_fp(i);
         case 3: return;
         case 4: return inst_ps(i);
         case 7: {
@@ -1380,7 +1399,10 @@ void Tr::inst(u32 w) {
             return record(d);
         }
         case 19: {
-            if (i.x() == 150) return;
+            if (i.x() == 150) {
+                if constexpr (!HARDWARE) e(0xD50339BF);  // dmb ishld
+                return;
+            }
             const u32 f = i.d() >> 2;
             const Effects x = effects(i);
             for (u32 k = 0; k < 8; k++) if ((x.cr_read & ~(live_cr[idx(pc)] & 0)) >> k & 1) settle(k);
@@ -1625,11 +1647,11 @@ void Tr::analyse(const std::vector<u32> &entries) {
             u32 cr = in_cr[k_ + 1], ca = in_ca[k_ + 1], fp = in_fp[k_ + 1], fr, fw;
             fp_effects(i, fr, fw);
             if (is_branch(i)) {
-                const bool fall = !always(i);
-                if (!fall) cr = ca = fp = 0;
+                if (always(i) && !links(i)) cr = ca = fp = 0;
                 // A call may use CR1 (a variable argument list's floats) and must keep CR2 to CR4; a return hands back only these.
                 // Nothing passes its caller or callee the other fields or the carry: the consoles' calling convention.
                 // Of the floating point registers f0 is never passed, and only f1 to f4 and those a callee keeps are handed back.
+                // But a compiler that sees both may leave something in any of them that the callee doesn't touch: what's needed after a call is needed.
                 if (links(i)) cr |= 0x1E, fp |= ~1u;
                 else if (i.op() == 19 && i.x() == 16) cr |= 0x1C, fp |= 0xFFFFC01E;
                 else if (i.op() == 19) cr |= 0xFF, ca = 1, fp = ~0u;
@@ -1645,7 +1667,7 @@ void Tr::analyse(const std::vector<u32> &entries) {
     }
     // The same for what's stored or moved as it is. A number too small for a normal float isn't kept for a function called or returned to,
     // but in the registers a callee keeps.
-    constexpr u32 SAVED = 0xFFFFC000;
+    constexpr u32 SAVED = 0xFFFFC000, OVER = HARDWARE ? SAVED : ~0u;  // (OVER: past a call. The Wii U's compilers do that, the others haven't been seen to)
     in_moved.assign(n + 1, 0), in_moved[n] = ~0u, moved.assign(n, 0);
     auto there = [&](const std::vector<u32> &v, u32 to) { return inside(to) ? v[idx(to)] : ~0u; };
     for (bool again = true; again;) {
@@ -1657,7 +1679,7 @@ void Tr::analyse(const std::vector<u32> &entries) {
             u32 out = in_moved[k_ + 1], in;
             if (flags[k_] & SKIP || (!is_branch(i) && (kind == BAD || kind == END_RARE))) out = in = ~0u;
             else if (is_branch(i)) {
-                if (links(i)) out &= SAVED;
+                if (links(i)) out &= OVER;
                 else {
                     if (always(i)) out = 0;
                     out |= i.op() != 19 ? there(in_moved, target_of(i, p)) : i.x() == 16 ? SAVED : ~0u;
@@ -1695,7 +1717,7 @@ void Tr::analyse(const std::vector<u32> &entries) {
             };
             if (flags[k_] & SKIP || (!is_branch(i) && (kind == BAD || kind == END_RARE))) { to(p + 4, ~0ull); continue; }
             if (is_branch(i)) {
-                if (links(i)) out = (out & (SAVED * BOTH));
+                if (links(i)) out = (out & (OVER * BOTH));
                 else if (i.op() != 19) to(target_of(i, p), out);
                 if (always(i) && !links(i)) { k_ = next; continue; }
             } else {
@@ -1754,6 +1776,7 @@ constexpr u32 movx(u32 d, u32 m) { return X | mov(d, m); }
 void call(Tr &t, u32 field) { t.e(ldrx(T1, CTX, field)), t.e(BLR | T1 << 5); }
 }  // namespace
 
+void *(*g_code_direct)(u32 w, bool &floats);
 void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     k.rw = rw, k.rx = rx, k.cap = cap, k.size = 0;
     if (k.pages) for (u32 p = 0; p < 1u << 18; p++) if (k.pages[p] != k.none) free(k.pages[p]);
@@ -1804,6 +1827,21 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     call(t, OFF(rare));
     state(t, true, true);
     t.e(pop2(T2, 14)), t.e(pop2(14, 15)), t.e(RET);
+    // a function of the host's, in x17: the program's registers that are in those it may change go through Cpu, and of the floating point ones that a function
+    // may change (f0 to f13) nothing's kept, unless it has to do with them
+    for (u32 f = 0; f < 2 && !HARDWARE; f++) {
+        stubs.direct[f] = place();
+        t.e(push2(T2, RING));
+        for (const bool load : {false, true}) {
+            for (u32 g = 0; g < 32; g++) if (const int h = host_gpr(g), h2 = g < 31 ? host_gpr(g + 1) : -1; h >= 0 && h < 14) {
+                if (h2 >= 0 && h2 < 14) t.e(pair((u32)load << 22, h, h2, CTX, OFF(gpr) + 4 * g)), g++;
+                else t.e(ls(load, 2, h, CTX, OFF(gpr) + 4 * g));
+            }
+            for (u32 r = f ? 0 : 14; r < 32; r++) if (host_fpr(r) >= 0) t.e(0xAD000000 | (u32)load << 22 | (OFF(fpr) + 16 * r) / 16 << 15 | (u32)host_fpr(r + 1) << 10 | CTX << 5 | (u32)host_fpr(r)), r++;  // ldp, stp q
+            if (!load) t.e(ls(false, 2, CYC, CTX, OFF(cycles))), t.e(movx(0, CTX)), t.e(BLR | T1 << 5);
+        }
+        t.e(pop2(T2, RING)), t.e(RET);
+    }
     stubs.rare_leave = place();
     state(t, false, true);
     t.e(movx(0, CTX)), t.e(mov(1, T1)), t.e(mov(2, T0));
@@ -1830,9 +1868,9 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         stubs.write[s] = place();
         // what's written most, the graphics FIFO, needs no call: Cpu::wgp is where it goes, and C++ empties it when the slice ends
         auto turn = [&] { t.e(logic_imm(EOR, T0, T0, 0x0C000000)), t.e(logic_imm(EOR, T0, T0, 0x8000)); };
-        turn(), t.e(logic_imm(ANDS, ZR, T0, PHYS));
+        turn(), t.e(HARDWARE ? logic_imm(ANDS, ZR, T0, PHYS) : dp(SUBS, ZR, T0, T0 + 1));
         const u32 no = t.here();
-        t.e(BCOND | NE);
+        t.e(HARDWARE ? BCOND | NE : B_);
         t.e(ldrx(T0, CTX, OFF(wgp)));
         if (s) t.e(rr(s == 3 ? REVX : s == 2 ? REV : REV16, T1, T1));
         t.e(ls_base(false, s) | (1u << s) << 12 | 1 << 10 | T0 << 5 | T1);  // str, [x16], #size
@@ -1853,7 +1891,8 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         const auto direct = [&](bool load, u32 lg) { t.e((lg == 2 ? 0xBD000000 : lg ? 0x7D000000 : 0x3D000000) | load << 22 | T0 << 5 | V0); };
         stubs.psq_l[one] = place();
         t.e(push2(14, 15));
-        t.e(logic_imm(AND, T0, T0, PHYS)), t.e(X | dp(ADD, T0, MEM, T0));
+        if (HARDWARE) t.e(logic_imm(AND, T0, T0, PHYS));
+        t.e(X | dp(ADD, T0, MEM, T0));
         t.e(sbfx(14, T1, 24, 6)), t.e(movz(15, 127)), t.e(dp(SUB, 15, 15, 14)), t.e(shift_imm(LSL, 15, 15, 23)), t.e(rr(FMOV_SW, V1, 15));
         const u32 half = skip(tb(TBNZ, T1, 16));
         direct(true, one ? 0 : 1);
@@ -1875,7 +1914,8 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
 
         // Bytes without a sign or a scale, as what decodes pictures writes them, go apart. (The kind's two bits are put beside the scale, to look at once)
         stubs.psq_st[one] = place();
-        t.e(logic_imm(AND, T0, T0, PHYS)), t.e(X | dp(ADD, T0, MEM, T0));
+        if (HARDWARE) t.e(logic_imm(AND, T0, T0, PHYS));
+        t.e(X | dp(ADD, T0, MEM, T0));
         t.e(rr(FMOV_SW, V1, T1)), t.e(0x331A0400 | T1 << 5 | T1), t.e(0x53063400 | T1 << 5 | T1);  // bfi w17, w17, 6, 2; ubfx w17, w17, 6, 8
         const u32 other = skip(CBNZ | T1);
         t.e(rr(FCVTZS_2S, V0, V0)), t.e(rr(SQXTN_4H, V0, V0)), t.e(rr(SQXTUN_8B, V0, V0)), direct(false, one ? 0 : 1), t.e(RET);
@@ -1904,14 +1944,24 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     code_flush(k, 0, k.size);
 }
 
+static void sites_lock(Code &k, bool on) {  // (the Wii U: a fault on one processor while another one's code is made)
+    if (on) while (__atomic_exchange_n(&k.sites_busy, 1, __ATOMIC_ACQUIRE)) {}
+    else __atomic_store_n(&k.sites_busy, 0, __ATOMIC_RELEASE);
+}
 static bool finish(Code &k, Tr &t) {
     if (!t.run(t.entries_)) return LOG("[code] no room for the code of %08x to %08x\n", t.lo, t.hi), false;
     const u32 at0 = k.size;
+    if constexpr (!HARDWARE) {  // other processors may find it as soon as it's in the pages: it has to be all there, and so do its faults
+        sites_lock(k, true);
+        for (const Code::Site &s : t.sites) k.sites.push_back({s.at + at0 / 4, s.away + at0 / 4});
+        sites_lock(k, false), t.sites.clear(), code_flush(k, at0, (u32)((u8 *)t.at - k.rw) - at0);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
     for (u32 p = t.lo; p < t.hi; p += 4) {
         const u32 n = t.idx(p);
         if (!(t.flags[n] & Tr::HARD) || t.flags[n] & Tr::SKIP) continue;
-        u32 *&page = k.pages[(p & PHYS) >> 12];
-        if (page == k.none) page = (u32 *)calloc(1024, 4);
+        u32 *&page = k.pages[page_of(p)];
+        if (page == k.none) __atomic_store_n(&page, (u32 *)calloc(1024, 4), __ATOMIC_RELEASE);
         page[p >> 2 & 1023] = at0 + 4 * t.host[n];
     }
     k.size = (u32)((u8 *)t.at - k.rw);
@@ -1920,7 +1970,7 @@ static bool finish(Code &k, Tr &t) {
     k.units.back().words.resize((t.hi - t.lo) / 4);
     memcpy(k.units.back().words.data(), t.mem + (t.lo & PHYS), t.hi - t.lo);
     for (const Code::Site &s : t.sites) k.sites.push_back({s.at + at0 / 4, s.away + at0 / 4});
-    code_flush(k, at0, k.size - at0);
+    if constexpr (HARDWARE) code_flush(k, at0, k.size - at0);
     return true;
 }
 
@@ -1970,7 +2020,7 @@ bool translate_from(Code &k, const u8 *mem, u32 pc) {
 void code_forget(Code &k, u32 lo, u32 hi) {
     memset(k.ring, 0xFF, 4096);
     for (u32 p = lo & ~3u; p < hi; p += 4) {
-        u32 *page = k.pages[(p & PHYS) >> 12];
+        u32 *page = k.pages[page_of(p)];
         if (page == k.none) { p = (p | 0xFFF) - 3; continue; }
         page[p >> 2 & 1023] = 0;
     }
@@ -1982,7 +2032,9 @@ __attribute__((target("general-regs-only")))
 #endif
 u64 code_fault(Code &k, u64 pc) {
     const u64 off = pc - (u64)k.rx;
-    if (off >= k.size) return 0;
+    if (off >= (HARDWARE ? k.size : k.cap)) return 0;
+    const struct Locked { Code &k; ~Locked() { if constexpr (!HARDWARE) sites_lock(k, false); } } locked{k};
+    if constexpr (!HARDWARE) sites_lock(k, true);
     const Code::Site *a = k.sites.data(), *const end = a + k.sites.size();
     const u32 at = (u32)(off / 4);
     for (size_t n = end - a; n > 1;) {  // the last one not after it

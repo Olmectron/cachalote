@@ -35,10 +35,18 @@ struct alignas(16) Cpu {
     u64 now;             // cycles since the start, up to this slice's start
     s64 tb_offset;       // the time base's register against them
     bool reserved;       // lwarx's reservation
+    u32 reserved_word;   // the Wii U, where another processor may write there meanwhile: what was read
     u32 idle_skips;
 };
 
 constexpr u32 TB_CYCLES = 12;          // for each step of the time base, on both consoles
+#ifdef CAFE  // the Wii U's programs (wiiu/): each address is the memory's own, there's no hardware in them, and their system is ours
+constexpr bool HARDWARE = false;
+constexpr u32 PHYS = 0xFFFFFFFF;
+constexpr u32 PAGED = 0xFFFFFFFF;  // (none)
+inline bool is_memory(u32) { return true; }
+#else
+constexpr bool HARDWARE = true;
 constexpr u32 PHYS = 0x3FFFFFFF;      // from an effective address to a physical one: the consoles' systems map memory just so
 // What a program maps by pages of its own (few do, and just some data): `ea` as the tables have it now, or as it is without them. Such addresses are
 // past all memory, so accesses to them come to C++.
@@ -46,12 +54,14 @@ u32 ppc_mapped(const Cpu &c, u32 ea);
 constexpr u32 PAGED = 0x20004000;  // where the physical addresses end that have anything behind
 // The physical addresses with memory (24 MB, or 64 more, and the locked cache; what's asked of others gets 0, not a fault)
 inline bool is_memory(u32 p) { return p < 0x02000000 || (p >= 0x10000000 && p < 0x14000000) || (p >= 0x20000000 && p < 0x20004000); }
+#endif
 constexpr u32 HW_BIT = 27;            // set in a physical address that is hardware (0x0C, 0x0D) or the frame buffer (0x08), never in memory
 
 enum : u32 { MSR_EE = 0x8000, MSR_PR = 0x4000, MSR_FP = 0x2000, MSR_IP = 0x40, MSR_IR = 0x20, MSR_DR = 0x10, MSR_RI = 2 };
 enum : u32 {
     SPR_XER = 1, SPR_LR = 8, SPR_CTR = 9, SPR_DSISR = 18, SPR_DAR = 19, SPR_DEC = 22, SPR_SRR0 = 26, SPR_SRR1 = 27, SPR_TBL = 268, SPR_TBU = 269,
-    SPR_SPRG0 = 272, SPR_TBL_W = 284, SPR_TBU_W = 285, SPR_PVR = 287, SPR_GQR0 = 912, SPR_HID2 = 920, SPR_WPAR = 921, SPR_DMAU = 922,
+    SPR_SPRG0 = 272, SPR_TBL_W = 284, SPR_TBU_W = 285, SPR_PVR = 287, SPR_GQR0 = HARDWARE ? 912 : 896,  // (a user's own names for them)
+    SPR_HID2 = 920, SPR_WPAR = 921, SPR_DMAU = 922,
     SPR_DMAL = 923, SPR_HID0 = 1008, SPR_HID1 = 1009, SPR_HID4 = 1011, SPR_L2CR = 1017,
 };
 
@@ -72,12 +82,14 @@ void ppc_rare(Cpu *c, u32 inst, u32 pc);
 // FPSCR's class of the last result (is it below zero, above, zero, not a number) isn't kept: nearly nobody asks. One program's square root does, right
 // after the instruction it's of (mcrfs), so it's found going back from there, and worked out from what it left. The register; ~0: it isn't known
 u32 classed_by(const u8 *mem, u32 pc);
+constexpr u32 OP_CLASS = 6;  // that instruction of ours, one the processors don't have (1 is a call of the host's, in a Wii U program)
 // Whether an instruction needs MSR_FP: without it, it's an exception. The consoles' systems give the floating point registers to a thread
 // that way, at the first one it does.
 inline bool needs_fp(u32 w) {
+    if (!HARDWARE) return false;
     const u32 op = w >> 26, x = w >> 1 & 0x3FF;
     if (op == 31) return x >= 535 && ((x & 0x33F) == 0x217 || (x & 0x33F) == 0x237) ? true : x == 983;
-    return (op >= 48 && op <= 57) || op == 5 || op == 1 || op >= 59 || (op == 4 && x != 1014);
+    return (op >= 48 && op <= 57) || op == 5 || op == OP_CLASS || op >= 59 || (op == 4 && x != 1014);
 }
 
 // what an instruction may need of the runtime (hw/system.cpp)
@@ -94,3 +106,4 @@ void sys_check_interrupts(Cpu &c);        // after MSR changed: the slice ends n
 void sys_locked_dma(Cpu &c);
 void sys_gather_reset(Cpu &c);             // WPAR written: what was gathered and isn't a whole burst is gone
 void sys_illegal(Cpu &c, u32 inst);
+void sys_hle(Cpu &c, u32 which);          // the Wii U: one of its system's functions, which are ours. Its instruction isn't a processor's: 1 in the highest six bits

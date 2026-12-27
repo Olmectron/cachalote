@@ -47,7 +47,8 @@ struct Laid {
 
 // ---- what the program sees
 // (ADVANCE: a Game Boy Advance this console runs and shows, on that controller port; AWAY: another console's)
-enum Kind : u8 { GAMECUBE, NUNCHUK, REMOTE, SIDEWAYS, CLASSIC, ADVANCE, AWAY, NOTHING, KINDS };
+// (GAMEPAD, PRO: only a Wii U's have them)
+enum Kind : u8 { GAMECUBE, NUNCHUK, REMOTE, SIDEWAYS, CLASSIC, ADVANCE, AWAY, NOTHING, GAMEPAD, PRO, KINDS };
 extern const char *const k_kinds[KINDS], *const k_kind_keys[KINDS];  // to read, and in a file
 struct Action {
     const char *name, *key;
@@ -60,12 +61,17 @@ enum StickUse : u8 { LEFT_STICK, RIGHT_STICK, NO_STICK };
 extern const char *const k_sticks[3];
 struct StickOf { const char *name, *key; u8 full; };  // what a stick of the console's does
 struct Sticks { const StickOf *list; u32 count; };    // (three at most)
+// The places in their lists of a GamePad's buttons, and a Pro Controller's: the last two are only the GamePad's
+enum { P_A, P_B, P_X, P_Y, P_L, P_R, P_ZL, P_ZR, P_PLUS, P_MINUS, P_UP, P_DOWN, P_LEFT, P_RIGHT, P_L3, P_R3, P_POINT, P_TOUCH };
 Sticks sticks(Kind k);
 
 struct Settings {
     u8 kind[4] = {NUNCHUK, NUNCHUK, NUNCHUK, NUNCHUK};  // as they were chosen, for whichever console: `of` says what they are for one
     Kind of(u32 k, bool wii) const;
     void step(u32 k, bool wii, int by);                 // the next one there is
+    u8 cafe[4] = {GAMEPAD, PRO, PRO, PRO};              // for a Wii U's programs: there's one GamePad, the first's who has it
+    Kind of_cafe(u32 k) const;
+    void step_cafe(u32 k, int by);
     bool touch_points = true, motion_points = false;
     bool link_touch = true, link_motion = false;  // the same, on Toronja Link's console
     u32 speed = 100;               // of pointing by moving and by the stick, %
@@ -76,6 +82,7 @@ struct Settings {
     bool stands(Kind k) const { return upright ? upright == 1 : k == REMOTE; }
     bool left_remote = false;      // of two Joy-Cons apart, the remote is the left one
     u32 next_layout = R3;          // held together, by any player: the next way to lay the screens. 0: none
+    u32 next_screens = L3 | R3;    // the same, for a Wii U's two
     u32 map[KINDS][2][ACTIONS];    // by kind, for a full controller and a single Joy-Con
     u8 stick[KINDS][3];
     Settings();

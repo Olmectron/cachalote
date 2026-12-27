@@ -150,7 +150,9 @@ void ImageInfo::fromImageView(DkImageView const* view, unsigned usage)
 	DK_DEBUG_BAD_INPUT(usage == DepthRenderTarget && (type == DkImageType_3D || (image->m_flags & DkImageFlags_PitchLinear)),
 		"depth render targets cannot be DkImageType_3D or DkImageFlags_PitchLinear");
 	DK_DEBUG_BAD_INPUT(view->mipLevelOffset >= image->m_mipLevels, "mip level out of bounds");
-	DK_DEBUG_BAD_INPUT(type == DkImageType_3D && (view->layerOffset || view->layerCount),
+	// SwitchWakerHD patch 4: the slice of a 3D image that is drawn on
+	const bool sliced = type == DkImageType_3D && usage == ColorRenderTarget;
+	DK_DEBUG_BAD_INPUT(type == DkImageType_3D && !sliced && (view->layerOffset || view->layerCount),
 		"cannot use layerOffset/layerCount in DkImageView with DkImageType_3D images");
 
 	bool layered;
@@ -186,6 +188,7 @@ void ImageInfo::fromImageView(DkImageView const* view, unsigned usage)
 	m_depth = type == DkImageType_3D ? adjustMipSize(image->m_dimensions[2], view->mipLevelOffset) : 1;
 	m_bytesPerBlock = traits.bytesPerBlock;
 	m_isLayered = layered;
+	m_baseLayer = sliced ? view->layerOffset : 0;
 
 	using TM = Engine3D::RenderTarget::TileMode;
 	if (!(image->m_flags & DkImageFlags_PitchLinear))
@@ -202,7 +205,7 @@ void ImageInfo::fromImageView(DkImageView const* view, unsigned usage)
 				tileDShift = adjustTileSize(tileDShift, 1, m_depth);
 		}
 
-		if (view->layerOffset)
+		if (view->layerOffset && !sliced)
 		{
 			DK_DEBUG_BAD_INPUT(view->layerOffset >= image->m_dimensions[2],
 				"DkImageView layerOffset out of bounds");

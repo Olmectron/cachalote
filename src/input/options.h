@@ -3,6 +3,7 @@
 #include "../hw/joy.h"
 #include "controls.h"
 
+extern const char *const k_cafe_layouts[];
 struct Options {
     controls::Settings controls;
     u32 handheld = 0, docked = 0;  // the frame buffer's size with the console in its player's hands and in its dock, 1 to 4 times the GameCube's; 0: as `scale` has it
@@ -31,6 +32,10 @@ struct Options {
     u32 mirrored = 0, unheard = 0;
     JoyPlan plan(bool wii) const;
     u32 remotes_silent = 0;        // the Wii Remotes' own speakers aren't heard
+    // ---- a Wii U's two screens: how they're laid (k_cafe_layouts), and whether they change places. What's seen here; here too while Toronja Link has somebody; and there
+    struct Screens { u32 layout = 0, swapped = 0; };
+    static constexpr u32 CAFE_LAYOUTS = 7;
+    Screens cafe{5, 0}, cafe_with{0, 0}, cafe_there{1, 0};
     bool load(const std::string &path);
     void save(const std::string &path) const;
 };

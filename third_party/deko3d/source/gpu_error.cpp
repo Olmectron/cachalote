@@ -3,6 +3,9 @@
 
 using namespace dk::detail;
 
+// Cachalote: a program may define this to be told what happened, in the library without checks too
+extern "C" __attribute__((weak)) void dk_gpu_error(const NvNotification *, const NvError *);
+
 void Device::checkQueueErrors() noexcept
 {
 	MutexHolder m{m_queueTableMutex};
@@ -18,6 +21,13 @@ bool Queue::checkError()
 	NvNotification notif;
 	if (R_FAILED(nvGpuChannelGetErrorNotification(&m_gpuChannel, &notif)) || !notif.status)
 		return false; // No error
+
+	if (dk_gpu_error)
+	{
+		NvError e = {};
+		if (R_FAILED(nvGpuChannelGetErrorInfo(&m_gpuChannel, &e))) e.type = ~0U;
+		dk_gpu_error(&notif, &e);
+	}
 
 	DK_WARNING("Queue (%u) entered error state", m_id);
 	DK_WARNING("  timestamp: %lu", notif.timestamp);

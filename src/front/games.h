@@ -18,12 +18,12 @@ struct Game {
     u64 size = 0;               // of all its parts
     enum { UNKNOWN, KNOWN, BAD } state = UNKNOWN;
     bool wii = false, program = false;
+    bool cafe = false;          // a Wii U's: another program runs it (wiiu/)
     int disc = 0, discs = 1;    // of a game on more than one: which of them it is, and how many are here. Only the first of them is in the list
     std::string id, name, maker, about, why;
     std::vector<u32> picture;   // list::PIC_W x PIC_H
 };
 bool is_game(const std::string &file);
-std::string short_name(const std::string &path);  // Game::file
 // A layout as it is now, seen_width by seen_height of it, to tw by th points, and how much there is to see in it. 0: it couldn't be drawn
 u64 picture_now(const Stage &stage, WiiLayout &l, float seen_width, float seen_height, u32 tw, u32 th, std::vector<u32> &p);
 

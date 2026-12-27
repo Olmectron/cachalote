@@ -2,6 +2,7 @@
 // with what there is; the rest joins as it comes, from the disc, from the net and from the card.
 #include "../icon/game.h"
 #include "../hw/platform.h"
+#include "../../wiiu/about.h"
 #include "front.h"
 #include "picture.h"
 
@@ -58,9 +59,11 @@ struct Finder {
     Finder(const Game &g, const std::string &home, const u16 *font, const std::vector<std::string> &files, std::unique_ptr<icon::Net> n) : net(std::move(n)) {
         threads.emplace_back([=, this] {
             plat_worker_starts();
+            // (a Wii U's icon is what its own console's menu has: it goes before what others made of it)
+            if (g.cafe) for (CafeImage &i : cafe_images(g.path, home)) add({i.what, (int)i.w, (int)i.h, std::move(i.px), false, i.w == i.h ? Shot::CHOSEN : Shot::CHANNEL});
             for (const std::string &f : files) if (!stop) add(own_picture(home + "/icons", f));
             std::string why;
-            if (const auto d = stop ? nullptr : open_disc(g.path, home + "/common.key", why)) {
+            if (const auto d = stop || g.cafe ? nullptr : open_disc(g.path, home + "/common.key", why)) {
                 for (Shot &s : icon::of_saves(home + "/saves/" + d->id, *d)) add(std::move(s));
                 Banner b;
                 if (!stop && read_banner(*d, b)) {
@@ -75,7 +78,7 @@ struct Finder {
         if (net) covers = true, threads.emplace_back([=, this] {
             plat_worker_starts();
             std::string why;
-            const int n = icon::find_covers(g.id, *net, [&](icon::Cover &&c) {
+            const int n = icon::find_covers(g.id, g.cafe, *net, [&](icon::Cover &&c) {
                 Shot s{c.what, 0, 0, {}, false, Shot::COVER};
                 std::string no;
                 if (!picture::read((const u8 *)c.file.data(), c.file.size(), s.w, s.h, s.px, no)) return LOG("[icon] %s: %s\n", c.what.c_str(), no.c_str());
@@ -246,10 +249,11 @@ bool Front::to_home(const Game &g, bool asked) {
         return host.icon_there(id);
     }
     ToHome h;
-    h.cut = {id, g.name, g.maker.empty() ? g.wii ? "Wii" : "GameCube" : g.maker, g.path};
+    const std::string console = g.cafe ? "Wii U" : g.wii ? "Wii" : "GameCube";
+    h.cut = {id, g.name, g.maker.empty() ? console : g.maker, g.path};
     if (g.wii && !g.picture.empty()) h.shots.push_back({"Its channel, small", (int)list::PIC_W, (int)list::PIC_H, g.picture, false, Shot::ICON});
     if (Shot s{"The last picture you saw of it", 0, 0, {}, false, Shot::SEEN}; picture::read(icon::seen_file(host.home, g.path), s.w, s.h, s.px, why)) h.shots.push_back(std::move(s));
-    h.shots.push_back(name_card(g.name, g.wii ? "Wii" : "GameCube"));
+    h.shots.push_back(name_card(g.name, console));
     // (one of the player's named as the game, or as its file, goes before all)
     std::vector<std::string> files = picture::in(host.home + "/icons");
     for (size_t k = files.size(); k-- > 0;) {

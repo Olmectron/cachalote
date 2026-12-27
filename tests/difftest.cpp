@@ -101,7 +101,8 @@ constexpr u32 N_FORMS = sizeof forms / sizeof *forms;
 
 constexpr u32 TEXT = 0x80003000, LEN = 14;
 static u8 *mem;
-static u32 text[LEN + 1];
+static u32 text[LEN + 2];  // (the end of the run, and a function that does nothing)
+static bool calls;         // this run calls it: whatever is in a register is there afterwards, but for the numbers below
 
 static u32 make(const Form &f, u32 at) {
     u32 w = f.base | (rnd() & f.fields);
@@ -123,7 +124,8 @@ static u32 make(const Form &f, u32 at) {
 }
 
 static double value() {
-    switch (rnd(16)) {
+    const u32 kind = rnd(16);
+    switch (calls && kind > 11 && kind < 15 ? 15 : kind) {
         case 12: return std::bit_cast<double>((u64)rnd(2) << 63 | (u64)rnd(0x800000) << 29);  // a float too small for a normal one, loaded
         case 13: return (double)(float)((s32)rnd() * 1e-28);  // (these make such results)
         case 14: return (double)(float)((s32)rnd() * 1e-47);
@@ -240,11 +242,12 @@ int main(int argc, char **argv) {
             if (rnd(4) < rows) text[j] = ops[rnd(5)] << 26 | rnd(32) << 21 | to << 16 | 0x8000;
             else if (!rnd(12)) text[j] = 15u << 26 | to << 21 | 0xCC01;
         }
-        text[LEN] = 0x44000002;
+        text[LEN] = 0x44000002, text[LEN + 1] = 0x4E800020;
+        if ((calls = seed0 % 5 == 4)) { const u32 j = 1 + rnd(LEN - 2); text[j] = 0x48000001 | (LEN + 1 - j) << 2; }
         for (u32 p : touched) for (u8 *m : mems) memset(m + p, 0, 4096);
         touched.clear();
         mem = mems[0];
-        for (u32 j = 0; j <= LEN; j++) put32(mem + (TEXT & PHYS) + 4 * j, text[j]);
+        for (u32 j = 0; j < std::size(text); j++) put32(mem + (TEXT & PHYS) + 4 * j, text[j]);
         memset((void *)&init, 0, sizeof init);
         for (u32 j = 0; j < 32; j++) init.gpr[j] = ints(), init.fpr[j][0] = value(), init.fpr[j][1] = value();
         for (u32 j = 0; j < 8; j++) init.cr[j] = 1 << rnd(4);
@@ -253,7 +256,7 @@ int main(int argc, char **argv) {
         for (u32 j = 1; j < 8; j++) init.gqr[j] = (types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8) << 16 | types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8;
         init.ca = rnd(2), init.so = !rnd(4), init.ctr = 1 + rnd(3), init.lr = rnd(), init.pc = TEXT, init.cycles = 1000, init.mem = mem, init.pages = k.pages, init.code = code, init.ring = init.ring_at = k.ring;
         init.read = hw_read, init.write = hw_write, init.rare = ppc_rare, init.xer_count = rnd(9), init.msr = 0x3000;
-        for (u32 j = 0; j < sizeof area; j += 4) { const u32 v = rnd(); memcpy(area + j, &v, 4); }
+        for (u32 j = 0; j < sizeof area; j += 4) { const u32 v = rnd() | (calls ? 0x8000 : 0); memcpy(area + j, &v, 4); }
         if (show) for (u32 j = 0; j < 32; j++) printf("%sr%u %08x%s", j % 8 ? "  " : "", j, init.gpr[j], j % 8 == 7 ? "\n" : "");
         // the reference
         memcpy(mem + 0x100000 - 0x2000, area, sizeof area);
@@ -264,16 +267,16 @@ int main(int argc, char **argv) {
             odd = odd_address(x, w);
             if (!odd) ppc_step(x, w);
         }
-        for (u32 j = 0; j <= LEN; j++) odd |= be32(mem + (TEXT & PHYS) + 4 * j) != text[j];  // (it wrote over itself)
+        for (u32 j = 0; j < std::size(text); j++) odd |= be32(mem + (TEXT & PHYS) + 4 * j) != text[j];  // (it wrote over itself)
         if (odd) { left_out++; continue; }
         const u64 log1 = hw_log;
         memcpy(after, mem + 0x100000 - 0x2000, sizeof area);
         // the translation
         mem = mems[1];
         memcpy(mem + 0x100000 - 0x2000, area, sizeof area);
-        for (u32 j = 0; j <= LEN; j++) put32(mem + (TEXT & PHYS) + 4 * j, text[j]);
+        for (u32 j = 0; j < std::size(text); j++) put32(mem + (TEXT & PHYS) + 4 * j, text[j]);
         k.size = fixed, k.units.clear(), k.in_page.clear(), k.sites.clear();
-        if (!translate(k, mem, TEXT, TEXT + 4 * (LEN + 1), {TEXT})) return 1;
+        if (!translate(k, mem, TEXT, TEXT + sizeof text, {TEXT})) return 1;
         y = init, y.mem = its, stopped = false, hw_log = 0, y.wgp = fifo[1];
         if (getenv("DUMP")) { FILE *o = fopen(getenv("DUMP"), "wb"); fwrite(code, 1, k.size, o), fclose(o), printf("enter at %x, the run at %x, %x bytes\n", k.enter, fixed, k.size), fflush(stdout); }
         code_run(k, y);

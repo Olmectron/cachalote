@@ -38,3 +38,11 @@ Every change to upstream files is marked `SwitchWakerHD patch N`.
    chunk leaked the rest: ~22,000 chunks (21.6 MiB) in a 14-minute warp tour, found with the malloc census
    (WWHD_HEAP_CENSUS, docs/memory-round2-plan.md); several hundred MiB over a long session. Still unfixed
    upstream at `350f2b0` (2026-02).
+
+3. **Why the chip stopped** (Cachalote's; `source/gpu_error.cpp`, `Queue::checkError`): a program that defines
+   `dk_gpu_error` is told what the system says of a channel's error. Upstream says it only in the library with
+   checks. Nothing changes for one that doesn't define it.
+
+4. **Drawing on a slice of a 3D image** (Cachalote's; `source/dk_image.*`, `source/maxwell/gpu_3d_base.cpp`): a view of a 3D image given as
+   a color target takes `layerOffset`, the slice, told to the chip as the target's first layer. Upstream refuses it, and always draws on the first one:
+   a game's table of colors, made slice by slice, had its last slice in the first and nothing in the others.

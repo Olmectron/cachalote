@@ -12,7 +12,7 @@ u32 mask(u32 mb, u32 me) {
     return mb <= me ? a & b : a | b;
 }
 
-bool is_hw(const Cpu &c, u32 ea) { return ea >> HW_BIT & 1 || ((ea & PHYS) >= PAGED && c.spr[25]); }
+bool is_hw(const Cpu &c, u32 ea) { return HARDWARE && (ea >> HW_BIT & 1 || ((ea & PHYS) >= PAGED && c.spr[25])); }
 template <class T> T load(Cpu &c, u32 ea) {
     if (is_hw(c, ea)) {
         if constexpr (sizeof(T) == 8) return (u64)c.read(&c, ea, 4) << 32 | c.read(&c, ea + 4, 4);
@@ -293,8 +293,15 @@ bool op31(Cpu &c, Op &o) {
         case 663: case 695: store<u32>(c, ea, narrow(c.fpr[o.d()][0])); return x == 695 ? update() : true;
         case 727: case 759: store<u64>(c, ea, raw(c.fpr[o.d()][0])); return x == 759 ? update() : true;
         case 983: store<u32>(c, ea, (u32)raw(c.fpr[o.d()][0])); return true;
-        case 20: o.D() = load<u32>(c, ea), c.reserved = true; return true;
+        case 20:
+            if constexpr (!HARDWARE) o.D() = __builtin_bswap32(c.reserved_word = __atomic_load_n((u32 *)(c.mem + ea), __ATOMIC_ACQUIRE)), c.reserved = true;
+            else o.D() = load<u32>(c, ea), c.reserved = true;
+            return true;
         case 150:
+            if constexpr (!HARDWARE) {
+                c.cr[0] = (c.reserved && __atomic_compare_exchange_n((u32 *)(c.mem + ea), &c.reserved_word, __builtin_bswap32(o.D()), false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED) ? 2 : 0) | c.so;
+                return c.reserved = false, true;
+            }
             if (c.reserved) store<u32>(c, ea, o.D());
             c.cr[0] = (c.reserved ? 2 : 0) | c.so;
             c.reserved = false;
@@ -498,6 +505,9 @@ void ppc_step(Cpu &c, u32 inst) {
         }
         case 18: return branch_to(c, true, (inst & 2 ? 0 : c.pc) + ((s32)(inst << 6) >> 6 & ~3), inst & 1);
         case 17: return sys_syscall(c);
+#ifdef CAFE
+        case 1: return sys_hle(c, inst & 0x3FFFFFF);
+#endif
         case 19:
             if ((inst >> 1 & 0x3FF) == 16 && (inst & 1)) {  // bclrl: to the old LR
                 const u32 to = c.lr;

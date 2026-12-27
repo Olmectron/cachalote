@@ -1,4 +1,4 @@
-// The pictures of a game's box there are on the net, for its icon: GameTDB has those of GameCube and Wii games by the six letters of their discs.
+// The pictures of a game's box there are on the net, for its icon: GameTDB has those of GameCube, Wii and Wii U games by the six letters of their discs.
 #pragma once
 #include <atomic>
 #include <functional>
@@ -24,8 +24,8 @@ struct Net {
     virtual void stop() { stopped = true; }  // from another thread
 };
 std::unique_ptr<Net> new_net();  // the console's (switch/net.cpp); null: it isn't on the internet
-// Each picture as it comes, no two the same. How many there were
-int find_covers(const std::string &code, Net &net, const std::function<void(Cover &&)> &found, std::string &why);
+// Each picture as it comes, no two the same. How many there were. cafe: a Wii U's
+int find_covers(const std::string &code, bool cafe, Net &net, const std::function<void(Cover &&)> &found, std::string &why);
 
 // What a server answers, as it comes
 struct HttpAnswer {

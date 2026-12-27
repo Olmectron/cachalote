@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
+#include "../../wiiu/about.h"
 #include "../hw/platform.h"
 #include "../version.h"
 #include "cartridges.h"
@@ -33,7 +34,6 @@ std::vector<std::string> wrapped(const std::string &s) {
 // "the menus' own" files
 std::string theme_file(const FrontHost &h) { return h.home + "/theme.txt"; }
 }  // namespace
-std::string settings_file(const FrontHost &h, const std::string &path) { return h.home + "/settings/" + short_name(path) + ".txt"; }
 
 Front::Front(const Stage &st, const FrontHost &h) : stage(st), host(h), picture(1280 * 720), c{picture.data()} {
     g_font = host.font, games.home = host.home;
@@ -106,14 +106,15 @@ void Front::fill() {
         e.name = g.name, e.picture = g.picture, e.warn = g.state == Game::BAD;
         // (the same game twice: from where each is)
         if (g.id.size() > 3) for (const Game &o : games.all) if (&o != &g && o.name == g.name) { e.name += " (" + region(g.id[3]) + ")"; break; }
-        const std::string console = g.program ? "Program" : g.wii ? "Wii" : "GameCube";
+        const std::string console = g.program ? "Program" : g.cafe ? "Wii U" : g.wii ? "Wii" : "GameCube";
         e.note = g.state == Game::BAD ? g.why : g.state == Game::UNKNOWN && !g.program ? "" : console + (g.maker.empty() ? "" : "  " + g.maker);
         if (g.state == Game::KNOWN) {
-            e.facts.push_back({"Console", g.program ? "a program" : g.wii ? "Wii" : "GameCube"});
+            e.facts.push_back({"Console", g.program ? "a program" : console});
             if (!g.maker.empty()) e.facts.push_back({"Maker", g.maker});
             if (g.id.size() > 3) e.facts.push_back({"Region", region(g.id[3])}), e.facts.push_back({g.discs > 1 ? "Discs" : "Disc", g.id + (g.discs > 1 ? ", " + std::to_string(g.discs) + " of them" : g.disc ? ", number " + std::to_string(g.disc + 1) : "")});
         }
-        e.facts.push_back({"Size", size_name(g.size)}), e.facts.push_back({"File", g.file});
+        if (g.size) e.facts.push_back({"Size", size_name(g.size)});
+        e.facts.push_back({"File", g.file});
         view.all.push_back(std::move(e));
     }
     fresh = true;
@@ -140,7 +141,7 @@ std::string Front::choose() {
             head("Cachalote", n ? std::to_string(at + 1) + " of " + std::to_string(n) : "");
             if (!n) {
                 int y = 120;
-                for (const std::string &l : wrapped("No games were found.\n\nPut your own discs' images in the card's cachalote/games folder: .iso, .gcm, .ciso, .wbfs or .rvz files, and programs, .dol and .elf.\n\n"
+                for (const std::string &l : wrapped("No games were found.\n\nPut your own discs' images in the card's cachalote/games folder: .rvz, .iso, .gcm, .ciso, .wbfs or .wad files, .wua for the Wii U, and programs, .dol and .elf.\n\n"
                                                     "With  -  you can go through the card's folders to choose another one, where they are already."))
                     c.text(40, y, l.c_str(), S_TEXT), y += 28;
             }
@@ -326,59 +327,13 @@ int Front::own_settings() {
     }
 }
 
-// ---- a game's settings (input/options.h)
-Options options_of(const FrontHost &host, const std::string &path) {
-    Options o;
-    if (!o.load(settings_file(host, path))) o.load(host.home + "/settings/all.txt");
-    return o;
-}
+// ---- a game's settings (host.h)
 bool Front::settings(const Game &g) {
-    Options o = options_of(host, g.path);
-    const int asked = settings(host, o, g.path, g.wii || g.program, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); },
-        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr);
+    Options o = options_of(host, g.path, g.cafe);
+    const int asked = settings(host, o, g.path, g.wii || g.program || g.cafe, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); },
+        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe);
     fresh = true, in.held = ~0u;  // (the button that closed it isn't for what's under it)
     return asked == Menu::START && !over;
-}
-int Front::settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *)> &show, const std::function<bool(bool)> &home) {
-    std::vector<u32> px(1280 * 720);
-    Canvas c{px.data()};
-    Input in;
-    const bool docked = host.docked();
-    Menu m(o, wii, playing, docked);
-    m.alike = host.alike, m.effects = host.effects, m.home = home ? 1 + home(false) : 0;
-    std::vector<std::string> folders = {host.home + "/gba", host.home + "/roms/gba", host.home + "/roms", host.root + "/roms/gba", host.root + "/roms", host.root + "/gba", host.root + "/3ds-nx/roms/gba", host.root + "/3ds-nx/roms"};
-    if (!wii && k_gba) cartridges::open(folders);
-    int left = Menu::STAY;
-    g_font = host.font;
-    for (bool first = true;; first = false) {
-        if (m.changed) {
-            m.changed = false;
-            ui::Screen s = m.screen();
-            s.title = plain_name(title, 34), s.corner = k_corner, s.painted = true, s.bg = S_BG;
-            if (playing) c.clear(), c.glass(0, 0, 1280, 720, 0, S_BG, 243);
-            else theme::paint(c.px);
-            ui::draw(c, s), show(c.px);
-        } else show(nullptr);
-        u32 held = 0;
-        Touch t;
-        if (!host.read(held, t)) { left = Menu::LEAVE; break; }
-        if (first) in.held = held;
-        in.next(held, t);
-        const Menu::Asked asked = m.keys(in);
-        if (asked == Menu::ARRANGE && host.arrange) host.arrange(), m.changed = true;
-        if (asked == Menu::HOME) {
-            m.home = 1 + home(true), m.changed = true, in.held = ~0u;
-        }
-        if (asked == Menu::FOR_ALL) {
-            Options all = o;
-            for (std::string &c : all.cartridge) c.clear();
-            all.save(host.home + "/settings/all.txt"), m.changed = true;
-        }
-        if (const float ms = host.filter_cost ? host.filter_cost() : 0; ms != m.cost) m.cost = ms, m.changed = true;
-        if (asked == Menu::CLOSE || asked == Menu::LEAVE || asked == Menu::START) { left = asked; break; }
-    }
-    o.save(settings_file(host, path));
-    return left;
 }
 
 // ---- a game's window
@@ -402,7 +357,7 @@ void badge(Canvas &c, int x, int y, char key, u32 disc, u32 ink) {
     if (key == 'B') line(-3.6f, -6, -3.6f, 6), line(-3.6f, -6, 1, -6), line(1, -6, 3.4f, -3.1f), line(3.4f, -3.1f, 1, -0.2f), line(-3.6f, -0.2f, 1.4f, -0.2f), line(1.4f, -0.2f, 4, 2.9f), line(4, 2.9f, 1.4f, 6), line(-3.6f, 6, 1.4f, 6);
 }
 }  // namespace
-void Front::bar(int pressed) {
+void Front::bar(int pressed, const Game &g) {
     const u32 bed = theme::mix(S_BG, theme::dark(S_BG) ? 0xff000000u : S_TEXT, 0.2f), shade = theme::mix(bed, 0xff000000u, 0.25f);
     for (int k = 0; k < 10; k++) c.glass(0, BAR - 1 - k, 1280, 1, 0, 0xff000000u, 60 - 6 * k);  // its shadow on what's above
     c.rect(0, BAR, 1280, 720 - BAR, bed), c.rect(0, BAR, 1280, 2, shade);
@@ -429,11 +384,12 @@ void Front::bar(int pressed) {
         }
         c.text(ix + 50, iy - 16, label, ink, 2), badge(c, x + w - 36, y + 7 + d, key, ink, colour);
     };
-    if (host.link) wide(BACK_W, THIRD - 6, SETTINGS, S_ROW, S_ROW_TEXT, "Settings", 'Y'), wide(BACK_W + THIRD, THIRD - 6, OTHERS, S_ROW, S_ROW_TEXT, "Together", 'X'), wide(BACK_W + 2 * THIRD, THIRD - 6, START, S_HI, S_INK, "Start", 'A');
+    if (host.link && !g.cafe) wide(BACK_W, THIRD - 6, SETTINGS, S_ROW, S_ROW_TEXT, "Settings", 'Y'), wide(BACK_W + THIRD, THIRD - 6, OTHERS, S_ROW, S_ROW_TEXT, "Together", 'X'), wide(BACK_W + 2 * THIRD, THIRD - 6, START, S_HI, S_INK, "Start", 'A');
     else wide(BACK_W, MIDDLE - BACK_W - 6, SETTINGS, S_ROW, S_ROW_TEXT, "Settings", 'Y'), wide(MIDDLE, 1280 - MIDDLE - 8, START, S_HI, S_INK, "Start", 'A');
 }
 // A game whose disc has nothing that moves: its picture on a plate of glass that floats, its name over it and its maker's lines under it
-void Front::card(const Game &g, const Banner &b, float t) {
+void Front::card(const Game &g, const Shown &s, float t) {
+    const Banner &b = s.banner;
     theme::paint(c.px);
     const std::string name = plain_name(b.name.empty() ? g.name : b.name, 38);
     c.text((1280 - text_w(name, 2)) / 2, 34, name.c_str(), S_TEXT, 2);
@@ -461,6 +417,12 @@ bool Front::window(const Game &g) {
         plat_worker_starts();
         auto s = std::make_unique<Shown>();
         std::string w;
+        if (g.cafe) {
+            AboutCafe a;
+            about_cafe(path, host.home, a, &s->still, 1280, 720, CAFE_START), s->banner.maker = g.maker;
+            if (cafe_tune(path, host.home, s->tune.stereo, s->tune.again)) s->tune.rate = 48000;
+            return s;
+        }
         const auto d = open_disc(path, host.home + "/common.key", w);
         if (!d || !read_banner(*d, s->banner)) return s;
         if (!s->banner.channel.empty()) if (s->channel = std::make_unique<WiiLayout>(); !s->channel->load(s->banner.channel, host.font)) s->channel.reset();
@@ -471,28 +433,28 @@ bool Front::window(const Game &g) {
     u32 heard = 0, seen = 0;
     int pressed = NO_BUTTON, was = -2;
     bool started = false;
+    const bool link = host.link && !g.cafe;
     for (u32 frame = 0;; frame++) {
         if (coming.valid() && coming.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             s = coming.get();
             if (s->channel) stage.put(*s->channel), s->channel->begin();
         }
         WiiLayout *const channel = s->channel.get();
-        if (channel) {
-            // it comes out of the card, over a third of a second
+        if (channel || !s->still.empty()) {
+            // it comes out of the card, over a third of a second. (A Wii U's is what its television shows while it starts, and doesn't move)
             constexpr u32 FADE = 20;
             if (seen <= FADE || pressed != was) {
                 c.clear();
-                if (seen < FADE) {
-                    card(g, s->banner, frame / 60.0f);
-                    const u32 k = 255 - 255 * seen / FADE;
-                    for (u32 &p : picture) p = Canvas::over(0, p, k);
-                }
-                bar(pressed), fresh = true, was = pressed;
+                if (seen < FADE) card(g, *s, frame / 60.0f);
+                const u32 k = 255 * std::min(seen, FADE) / FADE;
+                if (!channel) for (size_t j = 0; j < picture.size(); j++) picture[j] = Canvas::over(picture[j], s->still[j], k);
+                else if (seen < FADE) for (u32 &p : picture) p = Canvas::over(0, p, 255 - k);
+                bar(pressed, g), fresh = true, was = pressed;
             }
-            if (seen++) channel->step();
+            if (seen++ && channel) channel->step();
         } else {
             // (it floats: one picture of two is enough for that)
-            if (frame % 2 == 0 || pressed != was) card(g, s->banner, frame / 60.0f), bar(pressed), fresh = true, was = pressed;
+            if (frame % 2 == 0 || pressed != was) card(g, *s, frame / 60.0f), bar(pressed, g), fresh = true, was = pressed;
         }
         // the sound, a tenth of a second ahead
         const Tune &t = s->tune;
@@ -504,15 +466,15 @@ bool Front::window(const Game &g) {
         zones.clear();
         if (started || !next(channel)) break;
         int x, y;
-        pressed = in.finger(x, y) ? button_at(x, y, host.link) : NO_BUTTON;
-        if (in.tap_x >= 0) switch (button_at(in.tap_x, in.tap_y, host.link)) { case BACK: in.down |= B; break; case SETTINGS: in.down |= Y; break; case OTHERS: in.down |= X; break; case START: in.down |= A; }
+        pressed = in.finger(x, y) ? button_at(x, y, link) : NO_BUTTON;
+        if (in.tap_x >= 0) switch (button_at(in.tap_x, in.tap_y, link)) { case BACK: in.down |= B; break; case SETTINGS: in.down |= Y; break; case OTHERS: in.down |= X; break; case START: in.down |= A; }
         if (in.down & A) pressed = START, started = true;
         if (in.down & B) break;
         if (in.down & Y) {
             started = settings(g), was = -2;
             if (channel) seen = 21;
         }
-        if (in.down & X && host.link) {
+        if (in.down & X && link) {
             started = others(g), was = -2, in.held = ~0u;
             if (channel) seen = 21;
             if (over) break;

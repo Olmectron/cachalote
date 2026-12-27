@@ -18,10 +18,10 @@ extern "C" int uam_compile_file(int vertex, const char *glsl, const char *dksh_p
     return 1;
 }
 
-// the same, the .dksh's bytes into memory (uam_free lets them go). vertex | 2: a multiplication by zero is zero whatever the other number is
+// the same, the .dksh's bytes into memory (uam_free lets them go). vertex | 2: a multiplication by zero is zero whatever the other number is; 4: a geometry shader
 extern "C" int uam_compile_mem(int vertex, const char *glsl, void **data, unsigned *size) {
     keep_frontend();
-    DekoCompiler compiler{vertex & 1 ? pipeline_stage_vertex : pipeline_stage_fragment};
+    DekoCompiler compiler{vertex & 4 ? pipeline_stage_geometry : vertex & 1 ? pipeline_stage_vertex : pipeline_stage_fragment};
     if (vertex & 2) compiler.MulZeroWins();
     if (!compiler.CompileGlsl(glsl)) return 0;
     std::string out;

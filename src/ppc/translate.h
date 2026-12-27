@@ -7,7 +7,7 @@
 
 #include "cpu.h"
 
-constexpr u32 k_translator = 3;  // raise it when the code made changes: what was kept on the card is made again
+constexpr u32 k_translator = 4;  // raise it when the code made changes: what was kept on the card is made again
 
 struct Code {
     u8 *rw = nullptr;       // the code's memory, to write
@@ -29,6 +29,7 @@ struct Code {
     struct Site { u32 at, away; };  // an access that may turn out not to be to memory, and what to do then: places in words
     std::vector<Site> sites;
     u32 sites_away = 0;     // those that did
+    u32 sites_busy = 0;     // somebody's looking or adding
 };
 
 void code_init(Code &k, u8 *rw, u8 *rx, u32 cap);  // writes the fixed parts
@@ -38,8 +39,12 @@ bool translate(Code &k, const u8 *mem, u32 lo, u32 hi, const std::vector<u32> &e
 void code_forget(Code &k, u32 lo, u32 hi);  // these addresses' code isn't used again (it stays where it is)
 // The code from an address found only at run time: what direct branches reach from it, a few thousand instructions at most
 bool translate_from(Code &k, const u8 *mem, u32 pc);
-inline u32 code_at(const Code &k, u32 pc) { return k.pages[(pc & PHYS) >> 12][pc >> 2 & 1023]; }
+inline u32 page_of(u32 pc) { return pc >> 12 & 0x3FFFF; }
+inline u32 code_at(const Code &k, u32 pc) { return k.pages[page_of(pc)][pc >> 2 & 1023]; }
 void code_flush(Code &k, u32 from, u32 size);  // the caches, after writing (the platform's)
 // The code touched something that isn't memory, at this host address: where to go on. That access goes to C++ from now on. 0: it isn't in the code
 u64 code_fault(Code &k, u64 pc);
+// (the Wii U) What an instruction that calls the system may call straight away, the code not left for it: a function of the host's, (Cpu *), that never waits
+// and wants no lock. As any function of the program's, it keeps no more than those have to. `floats`: it's given numbers with a fraction, or gives one. Null: it isn't one
+extern void *(*g_code_direct)(u32 w, bool &floats);
 inline void code_run(Code &k, Cpu &c) { ((void (*)(Cpu *))(k.rx + k.enter))(&c); }

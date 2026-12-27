@@ -1,0 +1,41 @@
+// What the menus have from whoever runs them, and the screen a game's settings are chosen on: before it starts and over it. The rest of them is front.h's.
+#pragma once
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "input.h"
+
+namespace icon { struct Shortcut; struct Net; struct Shot; }
+struct FrontHost {
+    std::string home, root;                                  // the program's folder, and where going through the folders begins
+    std::string other_theme;                                 // a theme.txt to begin with, when there's none in home
+    const u16 *font = nullptr;                               // 16x16, a bit a point, from the letter 0 on
+    std::function<bool(u32 &held, Touch &t)> read;           // once a picture. False: the program must end
+    std::function<void(const s16 *stereo, u32 frames, u32 rate)> sound;
+    std::function<u32()> sounding;                           // how many frames of it wait to be heard, at 48 kHz
+    std::function<void()> arrange;                           // the console's own screen of who is which player
+    std::function<s64()> now;                                // the clock on the wall, in seconds since 1970
+    bool link = false;                                       // there can be others (net/together.h)
+    std::function<bool()> docked = [] { return true; };      // the console is in its dock
+    bool effects = false;                                    // new effects can be made while the picture goes on (gx/paint.h)
+    bool alike = false;                                      // others are playing the same: the picture's shape is the room's
+    // A game's icon in the console's HOME menu: whether it's there, to put it (its picture, 256x256), to take it out. None: not on this console
+    std::function<bool(u64 id)> icon_there;
+    std::function<bool(const icon::Shortcut &s, const std::vector<u32> &picture, std::string &why)> put_icon;
+    std::function<bool(u64 id, std::string &why)> take_icon;
+    std::function<void(std::string &name, const char *what)> type;  // the console's keyboard
+    std::function<void()> miis;                              // the console's own editor of Miis
+    std::function<std::unique_ptr<icon::Net>()> net;         // null: it isn't on the internet
+    std::function<float()> filter_cost;                      // ms the graphics chip took to show the last picture; 0: not measured since something changed
+};
+
+struct Options;
+std::string short_name(const std::string &path);  // Game::file
+std::string settings_file(const FrontHost &host, const std::string &path);  // a game's
+Options options_of(const FrontHost &host, const std::string &path, bool cafe = false);  // a game's
+// The settings of a game, in the menus' design; Menu::Asked. playing: over its picture, which `show` draws with what it's given over it, once for each time it's called
+// home: of its icon in the HOME menu, whether it's there; true: once it has been put or taken out, if the player still wants. cafe: it's a Wii U's
+int show_settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *over)> &show,
+                  const std::function<bool(bool)> &home = {}, bool cafe = false);

@@ -7,19 +7,23 @@
 
 using namespace controls;
 enum { R_FPS, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_UPRIGHT, R_LEFT, R_OWN, R_LINKED, R_ARRANGE,
-       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT };
+       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_CAFE, R_CAFE_SWAPPED };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
+// A Wii U's two screens, by where they're seen
+static constexpr Options::Screens Options::*k_cafe[] = {&Options::cafe, &Options::cafe_with, &Options::cafe_there};
 
-Menu::Menu(Options &o, bool wii, bool playing, bool docked) : o(o), wii(wii), playing(playing), docked(docked), shape(o.shape) {
+Menu::Menu(Options &o, bool wii, bool playing, bool docked, bool cafe) : o(o), wii(wii), playing(playing), docked(docked), cafe(cafe), shape(o.shape) {
     pages = {P_GENERAL, P_GRAPHICS, P_SCREENS, P_CONTROLS, P_BUTTONS, P_TOGETHER, P_ADVANCED};
     if (wii) pages.insert(pages.begin() + 5, P_MOTION);
+    if (cafe) pages = {P_GENERAL, P_SCREENS, P_CONTROLS, P_BUTTONS, P_MOTION, P_TOGETHER};
     static const char *const title[] = {"General", "Graphics", "Screens", "Controls", "Buttons", "Motion, pointer", "Multiplayer", "Advanced options"};
     for (int p : pages) s.sections.push_back(title[p]);
     s.buttons = playing ? std::vector<std::string>{"Back to the game", "Close the game"} : std::vector<std::string>{"Start the game"};
 }
 Kind Menu::shown() const {  // the first player's, unless another was asked for
     if (kind != KINDS) return kind;
-    const Kind k = o.controls.of(0, wii);
+    const Kind k = cafe ? o.controls.of_cafe(0) : o.controls.of(0, wii);
+    if (cafe) return k == NOTHING ? GAMEPAD : k;
     return k >= AWAY ? wii ? NUNCHUK : GAMECUBE : k;
 }
 u32 Menu::advances() const { return wii || !k_gba ? 0 : std::popcount(o.plan(false).mask(JoyPlan::HERE)); }
@@ -39,11 +43,14 @@ std::vector<Menu::Row> Menu::rows() const {
     if (s.section >= (int)pages.size()) return r;
     switch (pages[s.section]) {
         case P_GENERAL:
-            add("Show FPS", on(o.show_fps), R_FPS, 0, "The frame rate, in a corner while the game plays. Many games draw 30 pictures a second and that's all of them: when the game itself is slower than it should be, its speed is beside it.");
-            add("Show resolution", on(o.show_size), R_RESOLUTION, 0, "The resolution the game is drawn at, under the frame rate.");
-            add("Show clocks and load", on(o.show_stats), R_STATS, 0, "The CPU's, the GPU's and the memory's clocks, and how busy each is, under the frame rate.");
+            if (cafe) add("Show FPS", on(o.show_fps), R_FPS, 0, "How many pictures a second the game shows, in a corner.");
+            else {
+                add("Show FPS", on(o.show_fps), R_FPS, 0, "The frame rate, in a corner while the game plays. Many games draw 30 pictures a second and that's all of them: when the game itself is slower than it should be, its speed is beside it.");
+                add("Show resolution", on(o.show_size), R_RESOLUTION, 0, "The resolution the game is drawn at, under the frame rate.");
+                add("Show clocks and load", on(o.show_stats), R_STATS, 0, "The CPU's, the GPU's and the memory's clocks, and how busy each is, under the frame rate.");
+            }
             if (home) add("Icon in the HOME menu", home == 2 ? "press A: take it out" : "press A: install it", R_HOME, 0, home == 2 ? "The game, its saves and its options stay on the card." : "To start the game from there, with a picture of your choice: the game's own, its cover from the internet or one of yours, in the card's cachalote/icons.");
-            add("Use these for every game", sure == R_ALL ? "done" : "press A", R_ALL, 0, "Games without options of their own begin with all of these from now on.");
+            add(cafe ? "Use these for every Wii U game" : "Use these for every game", sure == R_ALL ? "done" : "press A", R_ALL, 0, "Games without options of their own begin with all of these from now on.");
             add("Restore default options", sure == R_USUAL ? "press A again" : said.empty() ? "press A" : "done", R_USUAL, 0, "Puts every option of this game back as it was. Saves are not touched.");
             break;
         case P_GRAPHICS: {
@@ -58,6 +65,19 @@ std::vector<Menu::Row> Menu::rows() const {
             break;
         }
         case P_SCREENS: {
+            if (cafe) {
+                static const char *const where[] = {"Layout here", "Here, with Toronja Link", "On Toronja Link"},
+                    *const about[] = {"Where the television's picture and the GamePad's go on this console. A touch on the GamePad's picture is one on its screen.",
+                                      "The same, while another console is connected with Toronja Link: the GamePad's picture can be only there.",
+                                      "What's sent to the other console: the GamePad's picture, the television's, or both. The same buttons change it there."};
+                for (int k = 0; k < 3; k++) {
+                    const Options::Screens &c = o.*k_cafe[k];
+                    add(where[k], k_cafe_layouts[c.layout], R_CAFE, k, about[k]);
+                    if (c.layout > 1) add("   The other way around", on(c.swapped), R_CAFE_SWAPPED, k, "Each one goes in the other's place.");
+                }
+                add("Next layout, in the game", asking == k_next ? "Press them now..." : c.next_screens ? together(c.next_screens) : "-", R_NEXT, 0, "Goes through the layouts while you play. Held for a while, the two pictures change places. One button, or several together: A, and then press them all.");
+                break;
+            }
             if (const u32 n = advances()) {
                 add("Screen layout", screens::name(n, o.layout[n - 1]), R_LAYOUT, 0, "Where the game's picture and those of the Game Boy Advances go. There's another one for each number of them.");
                 add("Next layout, in the game", asking == k_next ? "Press them now..." : c.next_layout ? together(c.next_layout) : "-", R_NEXT, 0, "Goes through the layouts while you play, and says each one's name. One button, or several held together: A, and then press them all. The game doesn't get them then.");
@@ -71,7 +91,9 @@ std::vector<Menu::Row> Menu::rows() const {
             break;
         }
         case P_CONTROLS: {
-            for (u32 k = 0; k < 4; k++) {
+            if (cafe) for (u32 k = 0; k < 4; k++)
+                add(player(k), k_kinds[c.of_cafe(k)], R_PLAYER, (int)k, "What the game believes this player has. There's one GamePad; the others are Pro Controllers, or Wii Remotes for the games that ask for them. Whatever they really hold plays it, with the buttons of the Buttons section.");
+            else for (u32 k = 0; k < 4; k++) {
                 const Kind is = c.of(k, wii);
                 add(player(k), k_kinds[is], R_PLAYER, (int)k, wii ? "What the game believes this player has. Whatever they really hold plays it, with the buttons of the Buttons section."
                     : is == ADVANCE ? "A Game Boy Advance with its cable on this controller port, run here and seen beside the game (Screens says where). What this player holds plays it."
@@ -80,7 +102,7 @@ std::vector<Menu::Row> Menu::rows() const {
                 if (is == ADVANCE) add("   Its cartridge", o.cartridge[k].empty() ? "None" : cartridges::name(o.cartridge[k]), R_CARTRIDGE, (int)k, "With none, the game sends it what it has to run, which is what most do. A few look for a game of theirs in it: yours go in the card's cachalote/gba, or in roms/gba, as .gba.");
             }
             add("Who is which player", "press A", R_ARRANGE, 0, "The console's own screen, to connect controllers and put them in order: here a player's number is the console's.");
-            if (wii) add("Sound of the Wii Remotes", on(!o.remotes_silent), R_REMOTES, 0, "A Wii Remote has a speaker, and games play some voices and effects there. They're heard with the rest of the game.");
+            if (wii && !cafe) add("Sound of the Wii Remotes", on(!o.remotes_silent), R_REMOTES, 0, "A Wii Remote has a speaker, and games play some voices and effects there. They're heard with the rest of the game.");
             static const char *const held[] = {"Auto", "Upright", "Sideways"};
             add("A single Joy-Con is held", held[c.upright], R_UPRIGHT, 0, "Upright is as a remote, pointing at the screen. Sideways is as a small controller. Auto: upright for whoever has a Wii Remote that points, sideways for the rest.");
             if (wii) add("Of two Joy-Cons, the remote is", c.left_remote ? "The left one" : "The right one", R_LEFT, 0, "With both apart, one in each hand, one is the Wii Remote and the other the Nunchuk, and each feels its own shaking and turning. The buttons go with them.");
@@ -94,7 +116,8 @@ std::vector<Menu::Row> Menu::rows() const {
             add("Held as", one ? "A single Joy-Con" : "A full controller", R_HELD, 0, "A Joy-Con by itself has fewer buttons, so it has its own list.");
             const Actions a = actions(k);
             for (u32 j = 0; j < a.count; j++) add(a.list[j].name, asking == (int)j ? "Press them now..." : c.map[k][one][j] ? names(c.map[k][one][j]) : "-", R_ACTION, (int)j,
-                !strcmp(a.list[j].key, "next") ? "With fewer controllers here than players: it goes on to play the Game Boy Advance nobody holds, and then comes back. A touch on a screen does it too."
+                !strcmp(a.list[j].key, "point") ? "To touch the GamePad's screen without a touch screen: while it's held, the right stick moves a finger there. Pressed and let go alone, it's the button it is."
+                : !strcmp(a.list[j].key, "next") ? "With fewer controllers here than players: it goes on to play the Game Boy Advance nobody holds, and then comes back. A touch on a screen does it too."
                 : !strcmp(a.list[j].key, "hold-swing") ? "While it's held, the stick chosen below swings the remote: a flick of it is a stroke. With no button for this, it always does." : "Any of these does it. To choose them: A, and then press them all together.");
             const Sticks w = sticks(k);
             for (u32 j = 0; j < w.count; j++) add(w.list[j].name, k_sticks[c.stick[k][j]], R_STICK, (int)j,
@@ -105,8 +128,8 @@ std::vector<Menu::Row> Menu::rows() const {
         }
         case P_MOTION: {
             static const char *const motion[] = {"Off", "Only shaking", "All of it"};
-            add("Motion is the remote's", motion[c.motion], R_MOTION, 0, "Moving the controller moves the remote the game sees.");
-            add("Touch points", on(c.touch_points), R_TOUCH, 0, "Touching the screen points there, for the player who has the console's own controls.");
+            add(cafe ? "Motion is the game's" : "Motion is the remote's", motion[c.motion], R_MOTION, 0, cafe ? "Moving the controller, or the console, moves the GamePad or the remote the game sees." : "Moving the controller moves the remote the game sees.");
+            add("Touch points", on(c.touch_points), R_TOUCH, 0, cafe ? "For a Wii Remote: touching the television's picture points there." : "Touching the screen points there, for the player who has the console's own controls.");
             add("A mouse points", on(c.mouse_points), R_MOUSE, 0, "A Joy-Con 2 laid on its side on a table and slid, as a mouse, moves where it points. Its R is then Click, the remote's A, and its ZR is Click-2, B, unless Buttons says otherwise. Picked up, it's a controller again. A USB mouse does it too.");
             add("Moving points", on(c.motion_points), R_MOVE, 0, "Moving the controller, or the console, moves where it points. The button for the pointer's middle puts it back there.");
             add("Touch points, on Toronja Link", on(c.link_touch), R_LINK_TOUCH, 0, "The other console's touch screen points.");
@@ -117,6 +140,7 @@ std::vector<Menu::Row> Menu::rows() const {
         case P_TOGETHER: {
             static const char *const link[] = {"Off", "Wi-Fi network", "Local wireless"};
             add("Share screens", link[o.link], R_LINK, 0, "Shows the game on another console that runs Toronja Link, which can play on it too.");
+            if (cafe) break;
             if (!wii && k_gba) add("Game Boy Advances", o.wireless ? "Local wireless (LDN)" : "Local network", R_WAY, 0, "For the players whose controller is another console's Game Boy Advance. Local wireless: from console to console, with no router; the homebrew menu must be open over the same game on each. Screens can't be shared that way then. Local network: the router all are on.");
             break;
         }
@@ -191,7 +215,9 @@ void Menu::change(const Row &r, int by) {
         }
         case R_LINK: turn(o.link, by, 3); break;
         case R_WAY: o.wireless ^= 1; break;
-        case R_PLAYER: c.step(r.which, wii, by); break;
+        case R_PLAYER: if (cafe) c.step_cafe(r.which, by); else c.step(r.which, wii, by); break;
+        case R_CAFE: turn((o.*k_cafe[r.which]).layout, by, Options::CAFE_LAYOUTS); if ((o.*k_cafe[r.which]).layout < 2) (o.*k_cafe[r.which]).swapped = 0; break;
+        case R_CAFE_SWAPPED: (o.*k_cafe[r.which]).swapped ^= 1; break;
         case R_CARTRIDGE: o.cartridge[r.which] = cartridges::next(o.cartridge[r.which], by); break;
         case R_UPRIGHT: turn(c.upright, by, 3); break;
         case R_LEFT: c.left_remote ^= 1; break;
@@ -204,7 +230,12 @@ void Menu::change(const Row &r, int by) {
         case R_LINK_TOUCH: c.link_touch ^= 1; break;
         case R_LINK_MOVE: c.link_motion ^= 1; break;
         case R_SPEED: c.speed = std::clamp((int)c.speed + 10 * by, 20, 300); break;
-        case R_KIND: if (wii) { int v = k; turn(v, by, ADVANCE), kind = (Kind)v; } else kind = k == ADVANCE ? GAMECUBE : ADVANCE; break;
+        case R_KIND: if (cafe) {
+            static constexpr Kind list[] = {GAMEPAD, PRO, NUNCHUK, REMOTE, SIDEWAYS, CLASSIC};
+            int v = 0;
+            while (v < 5 && list[v] != k) v++;
+            turn(v, by, 6), kind = list[v];
+        } else if (wii) { int v = k; turn(v, by, ADVANCE), kind = (Kind)v; } else kind = k == ADVANCE ? GAMECUBE : ADVANCE; break;
         case R_HELD: one ^= 1; break;
         case R_STICK: turn(c.stick[k][r.which], by, 3); break;
     }
@@ -215,7 +246,7 @@ Menu::Asked Menu::press(const Row &r, u32 down) {
     if (r.what == R_ACTION && down & (X | Y)) {
         const Action &a = actions(shown()).list[r.which];
         c.map[shown()][one][r.which] = down & X ? 0 : one ? a.single : a.full;
-    } else if (r.what == R_NEXT && down & (X | Y)) c.next_layout = down & X ? 0 : R3;
+    } else if (r.what == R_NEXT && down & (X | Y)) (cafe ? c.next_screens : c.next_layout) = down & X ? 0 : cafe ? L3 | R3 : R3;
     else if (down & A) switch (r.what) {
         case R_NEXT: asking = k_next, ready = false, most = waited = 0; break;
         case R_ACTION: asking = r.which, ready = false, most = waited = 0; break;
@@ -238,7 +269,7 @@ Menu::Asked Menu::keys(const Input &now) {
         if (!ready) ready = !(held & ~SHAKE);
         else most |= held;
         if (!ready || (!most && waited < 400) || (most && held & most)) return STAY;
-        if (most && asking == k_next) can_be_held(most) ? void(o.controls.next_layout = most) : void(said = "+ and - open these settings: with those, it takes another button too.");
+        if (most && asking == k_next) can_be_held(most) ? void((cafe ? o.controls.next_screens : o.controls.next_layout) = most) : void(said = "+ and - open these settings: with those, it takes another button too.");
         else if (most) o.controls.map[shown()][one][asking] = most;
         return asking = -1, changed = true, STAY;
     }

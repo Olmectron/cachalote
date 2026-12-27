@@ -52,7 +52,7 @@ namespace
 		return Cmd(3D, RenderTarget::Addr{id},
 			Iova(info.m_iova),
 			info.m_horizontal, info.m_vertical,
-			info.m_format, info.m_tileMode, info.m_arrayMode, info.m_layerStride);
+			info.m_format, info.m_tileMode, info.m_arrayMode, info.m_layerStride, info.m_baseLayer);  // (SwitchWakerHD patch 4: the last)
 	}
 }
 
@@ -241,7 +241,7 @@ void dkCmdBufBindRenderTargets(DkCmdBuf obj, DkImageView const* const colorTarge
 	DK_ENTRYPOINT(obj);
 	DK_DEBUG_BAD_INPUT(numColorTargets > DK_MAX_RENDER_TARGETS);
 	CmdBufWriter w{obj};
-	w.reserve(2 + numColorTargets*9 + (8-numColorTargets)*1 + (depthTarget ? (12+14) : 1) + 4);
+	w.reserve(2 + numColorTargets*10 + (8-numColorTargets)*1 + (depthTarget ? (12+14) : 1) + 4);
 
 	w << Cmd(3D, RenderTargetControl{},
 		E::RenderTargetControl::NumTargets{numColorTargets} | (076543210<<4)
@@ -425,7 +425,7 @@ void Queue::decompressSurface(DkImage const* image)
 	rt.fromImageView(&view, ImageInfo::ColorRenderTarget);
 
 	CmdBufWriter w{&m_cmdBuf};
-	w.reserve(34);
+	w.reserve(36);
 
 	w << SetShadowRamControl(SRC::MethodPassthrough);
 	w << ColorTargetBindCmds(rt, 0);

@@ -30,6 +30,6 @@ struct Shortcut {                   // what whoever wants one says of it
     std::string name, author, game;  // the game's file
 };
 u64 id_of(const std::string &path);  // 01ff3f and a sum of the game's path: another file of the same game has another icon
-bool ours(u64 id);
+inline bool ours(u64 id) { return id >> 40 == 0x01FF3F; }
 bool make(const Icon &icon, const Keys &keys, Package &out, std::string &why);
 }  // namespace icon

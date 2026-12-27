@@ -783,9 +783,9 @@ struct DkPainter final : Painter {
         if (shared.busy) {
             if (dkFenceWait(&shared.fence, 0) != DkResult_Success) return;
             shared.busy = false, dkMemBlockFlushCpuCache(shared.mem, 0, 4 * W * H);
-            return sharing->give((const u8 *)dkMemBlockGetCpuAddr(shared.mem), true);
+            sharing->give((const u8 *)dkMemBlockGetCpuAddr(shared.mem), true);  // (it copies it: this one can be drawn on again)
         }
-        if (!sharing->wants()) return;
+        if (!sharing->wants(true)) return;
         if (!shared.mem) shared.mem = block(4 * W * H, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached), make_image(shared.to, W, H, 1, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender);
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
         const u32 h = tall(s);

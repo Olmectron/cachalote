@@ -7,8 +7,8 @@
 #include <cstdlib>
 
 namespace controls {
-const char *const k_kinds[KINDS] = {"GameCube controller", "Wii Remote + Nunchuk", "Wii Remote, pointing", "Wii Remote, sideways", "Classic Controller Pro", "Game Boy Advance, built in", "Game Boy Advance, another console", "Nothing"};
-const char *const k_kind_keys[KINDS] = {"gamecube", "nunchuk", "remote", "sideways", "classic", "advance", "away", "nothing"};
+const char *const k_kinds[KINDS] = {"GameCube controller", "Wii Remote + Nunchuk", "Wii Remote, pointing", "Wii Remote, sideways", "Classic Controller Pro", "Game Boy Advance, built in", "Game Boy Advance, another console", "Nothing", "Wii U GamePad", "Wii U Pro Controller"};
+const char *const k_kind_keys[KINDS] = {"gamecube", "nunchuk", "remote", "sideways", "classic", "advance", "away", "nothing", "gamepad", "pro"};
 const char *const k_sticks[3] = {"left stick", "right stick", "none"};
 
 static constexpr const char *k_names[BUTTONS] = {"A", "B", "X", "Y", "Up", "Down", "Left", "Right", "L", "R", "+", "-", "ZL", "ZR", "L3", "R3", "LS-up", "LS-down", "LS-left", "LS-right", "RS-up", "RS-down", "RS-left", "RS-right", "Shake", "Touch", "Click", "Click-2"};
@@ -35,15 +35,20 @@ static const Action k_classic[] = {{"A", "a", A, A}, {"B", "b", B, B}, {"X", "x"
 enum { A_NEXT = 10 };  // (the ten before are in the order of its own register)
 static const Action k_advance[] = {{"A", "a", A, A}, {"B", "b", B, B}, {"Select", "select", MINUS, L3}, {"Start", "start", PLUS, PLUS}, {"Pad right", "right", RIGHT | LS_RIGHT, LS_RIGHT}, {"Pad left", "left", LEFT | LS_LEFT, LS_LEFT},
     {"Pad up", "up", UP | LS_UP, LS_UP}, {"Pad down", "down", DOWN | LS_DOWN, LS_DOWN}, {"R", "r", R | ZR, R}, {"L", "l", L | ZL, L}, {"Play the next screen", "next", L3, 0}};
+// (the finger: while its button's held, the right stick moves it, and it touches with the other)
+#define BOTH {"A", "a", A, A}, {"B", "b", B, B}, {"X", "x", X, X}, {"Y", "y", Y, Y}, {"L", "l", L, L}, {"R", "r", R, R}, {"ZL", "zl", ZL, 0}, {"ZR", "zr", ZR, 0}, {"+", "plus", PLUS, PLUS}, {"-", "minus", MINUS, L3}, \
+    {"Pad up", "up", UP, 0}, {"Pad down", "down", DOWN, 0}, {"Pad left", "left", LEFT, 0}, {"Pad right", "right", RIGHT, 0}, {"Left stick, pressed", "l3", L3, 0}, {"Right stick, pressed", "r3", R3, 0}
+static const Action k_gamepad[] = {BOTH, {"A finger on its screen", "point", L3, 0}, {"The finger touches", "touch", ZR, 0}}, k_pro[] = {BOTH};
+#undef BOTH
 #define LIST(k) {k, (u32)std::size(k)}
 Actions actions(Kind k) {
-    static const Actions all[KINDS] = {LIST(k_gamecube), LIST(k_nunchuk), LIST(k_remote), LIST(k_sideways), LIST(k_classic), LIST(k_advance), {nullptr, 0}, {nullptr, 0}};
+    static const Actions all[KINDS] = {LIST(k_gamecube), LIST(k_nunchuk), LIST(k_remote), LIST(k_sideways), LIST(k_classic), LIST(k_advance), {nullptr, 0}, {nullptr, 0}, LIST(k_gamepad), LIST(k_pro)};
     return all[k];
 }
 Sticks sticks(Kind k) {
     static const StickOf gamecube[] = {{"Control Stick", "stick", LEFT_STICK}, {"C Stick", "c-stick", RIGHT_STICK}}, nunchuk[] = {{"Nunchuk's stick", "stick", LEFT_STICK}, {"Moves where it points", "pointer", RIGHT_STICK}, {"Swings the remote", "swing", NO_STICK}},
         remote[] = {{"Moves where it points", "pointer", RIGHT_STICK}, {"Swings the remote", "swing", RIGHT_STICK}}, sideways[] = {{"Tilts the remote", "swing", NO_STICK}, {"Lifts it to point", "pointer", RIGHT_STICK}}, classic[] = {{"Left stick", "left-stick", LEFT_STICK}, {"Right stick", "right-stick", RIGHT_STICK}};
-    static const Sticks all[KINDS] = {LIST(gamecube), LIST(nunchuk), LIST(remote), LIST(sideways), LIST(classic), {nullptr, 0}, {nullptr, 0}, {nullptr, 0}};
+    static const Sticks all[KINDS] = {LIST(gamecube), LIST(nunchuk), LIST(remote), LIST(sideways), LIST(classic), {nullptr, 0}, {nullptr, 0}, {nullptr, 0}, LIST(classic), LIST(classic)};
     return all[k];
 }
 
@@ -69,6 +74,19 @@ void Settings::step(u32 k, bool wii, int by) {
     while (at < n - 1 && list[at] != now) at++;
     at = (at + by + n) % n;
     kind[k] = list[at] == GAMECUBE && !wii ? NUNCHUK : list[at];  // (what it is for a Wii's program, too: the settings of every game are one)
+}
+Kind Settings::of_cafe(u32 k) const {
+    if (cafe[k] == GAMEPAD) for (u32 j = 0; j < k; j++) if (cafe[j] == GAMEPAD) return PRO;
+    return cafe[k] == ADVANCE || cafe[k] == AWAY || cafe[k] == GAMECUBE ? PRO : (Kind)cafe[k];
+}
+void Settings::step_cafe(u32 k, int by) {
+    static const Kind list[] = {GAMEPAD, PRO, NUNCHUK, REMOTE, SIDEWAYS, CLASSIC, NOTHING};
+    constexpr int n = std::size(list);
+    const Kind now = of_cafe(k);
+    int at = 0;
+    while (at < n - 1 && list[at] != now) at++;
+    for (u32 j = 0; j < 4; j++) cafe[j] = of_cafe(j);
+    if ((cafe[k] = list[(at + by + n) % n]) == GAMEPAD) for (u32 j = 0; j < 4; j++) if (j != k && cafe[j] == GAMEPAD) cafe[j] = PRO;
 }
 Settings::Settings() { for (u32 k = 0; k < KINDS; k++) usual((Kind)k); }
 
@@ -111,7 +129,9 @@ std::vector<std::pair<std::string, std::string>> write(const Settings &s) {
     static const Settings usual;
     std::vector<std::pair<std::string, std::string>> v;
     for (u32 k = 0; k < 4; k++) if (s.kind[k] != usual.kind[k]) v.push_back({"player" + std::to_string(k + 1), k_kind_keys[s.kind[k]]});
+    for (u32 k = 0; k < 4; k++) if (s.cafe[k] != usual.cafe[k]) v.push_back({"wiiu.player" + std::to_string(k + 1), k_kind_keys[s.cafe[k]]});
     if (s.next_layout != usual.next_layout) v.push_back({"screens.next", packed(s.next_layout)});
+    if (s.next_screens != usual.next_screens) v.push_back({"wiiu.screens.next", packed(s.next_screens)});
     for (const Whole &w : k_whole) if (w.get(s) != w.get(usual)) v.push_back({w.key, std::to_string(w.get(s))});
     for (u32 k = 0; k < KINDS; k++) {
         const Actions a = actions((Kind)k);
@@ -124,10 +144,15 @@ std::vector<std::pair<std::string, std::string>> write(const Settings &s) {
 }
 bool read(Settings &s, const std::string &key, const std::string &value) {
     if (key.size() == 7 && !key.compare(0, 6, "player") && key[6] >= '1' && key[6] <= '4') {
-        for (u32 k = 0; k < KINDS; k++) if (value == k_kind_keys[k]) return s.kind[key[6] - '1'] = k, true;
+        for (u32 k = 0; k < GAMEPAD; k++) if (value == k_kind_keys[k]) return s.kind[key[6] - '1'] = k, true;
+        return false;
+    }
+    if (key.size() == 12 && !key.compare(0, 11, "wiiu.player") && key[11] >= '1' && key[11] <= '4') {
+        for (u32 k = 0; k < KINDS; k++) if (value == k_kind_keys[k]) return s.cafe[key[11] - '1'] = k, true;
         return false;
     }
     if (u32 b; key == "screens.next") return unpacked(value, b) && (!b || can_be_held(b)) && (s.next_layout = b, true);
+    if (u32 b; key == "wiiu.screens.next") return unpacked(value, b) && (!b || can_be_held(b)) && (s.next_screens = b, true);
     for (const Whole &w : k_whole) if (key == w.key) return w.set(s, std::min<u32>(strtoul(value.c_str(), nullptr, 10), w.most)), true;
     const size_t dot = key.find('.');
     if (dot == key.npos) return false;
@@ -288,7 +313,7 @@ static void force(u8 motion, const float *down, const float *low, float level, b
 }
 void Player::wii(const Settings &s, Kind k, Hand h, WiiPad &to) {
     const bool sensing = to.sensing;
-    to = {}, to.connected = h.here && k != GAMECUBE && k != NOTHING;
+    to = {}, to.connected = h.here && k != GAMECUBE && k < ADVANCE;
     if (!to.connected) return;
     constexpr float dt = 0.005f;
     // Held sideways it sees no screen, and some programs ask for it now and then: a stick or a finger that points lifts it, and it's one that points, its

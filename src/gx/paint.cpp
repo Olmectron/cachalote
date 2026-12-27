@@ -461,9 +461,8 @@ struct GlPainter final : Painter {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, shared_buf);
             sharing->give((const u8 *)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4 * W * H, GL_MAP_READ_BIT), true);
             glUnmapBuffer(GL_PIXEL_PACK_BUFFER), glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-            return;
         }
-        if (!sharing->wants()) return;
+        if (!sharing->wants(true)) return;
         GLint bound;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
         if (!shared_tex) {

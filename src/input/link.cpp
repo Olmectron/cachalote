@@ -67,6 +67,13 @@ struct Sender final : Link {
     std::vector<s16> heard;
     std::string words;
     std::atomic<u32> newest{0}, whole{0};
+    // an amiibo there (mutex): the one it read, not taken yet; and what's asked to be written, sent until it's answered
+    Amiibo figure;
+    bool figure_here = false;
+    std::vector<u8> writing;
+    u32 write_number = 0;
+    int written = -1;
+    std::condition_variable answered;
     // the sound, on its way to the other's rate
     float place = 0;
     s16 last[2]{};
@@ -83,10 +90,10 @@ struct Sender final : Link {
     }
     ~Sender() override { on = false, wake.notify_all(), sender.join(); }
 
-    bool wants() override {
+    bool wants(bool ahead) override {
         std::lock_guard<std::mutex> l(mutex);
         const auto now = Clock::now();
-        if (!there || asked || given || now - asked_at < std::chrono::microseconds(1000000 / most_fps - 4000)) return false;
+        if (!there || asked || (given && !ahead) || now - asked_at < std::chrono::microseconds(1000000 / most_fps - 4000)) return false;
         return asked_at = now, asked = true;
     }
     void give(const u8 *rgba, bool up) override {
@@ -119,6 +126,18 @@ struct Sender final : Link {
         }
         if (heard.size() > 2 * 48 * SOUND) heard.erase(heard.begin(), heard.end() - 2 * 24 * SOUND);  // (it isn't taken: the newest of it)
         if (heard.size() >= 2 * SOUND) wake.notify_one();
+    }
+
+    bool amiibo(Amiibo &a) override { std::lock_guard<std::mutex> l(mutex); return figure_here && (a = figure, figure_here = false, true); }
+    int write_amiibo(bool create, u32 whose, const u8 *uid, const u8 *data, u32 n) override {
+        std::unique_lock<std::mutex> l(mutex);
+        if (!there || n > 0xD8) return -1;
+        writing.assign(HEAD + 18 + n, 0), written = -1;
+        u8 *p = writing.data(), *b = p + HEAD;
+        head(p, 9), wr32(b, ++write_number), b[4] = create, wr32(b + 5, whose), memcpy(b + 9, uid, 7), wr16(b + 16, n), memcpy(b + 18, data, n);
+        wake.notify_all();
+        answered.wait_for(l, std::chrono::seconds(8), [&] { return writing.empty(); });  // (a figure takes a second or two, and it may have to be held there again)
+        return writing.clear(), written;
     }
 
     // ---- what comes
@@ -160,6 +179,11 @@ struct Sender final : Link {
             if (n >= 25) newest = rd32(b + 21);
             if (n >= 52) whole = rd16(b + 50);
         } else if (type == 5 && n >= 2 && same && b[0] == 3) asked_menu = true;
+        else if (type == 8 && n >= sizeof figure.all + 14 && same) {
+            const u8 *t = b + sizeof figure.all;
+            memcpy(figure.all, b, sizeof figure.all), memcpy(figure.uid, t, 7), figure.character = rd16(t + 7), figure.variant = t[9], figure.type = t[10], figure.number = rd16(t + 11), figure.series = t[13];
+            figure_here = true;
+        } else if (type == 10 && n >= 5 && same && !writing.empty() && rd32(b) == write_number) written = b[4], writing.clear(), answered.notify_all();
     }
     void listen(int sock) {
         plat_link_starts(true);
@@ -244,7 +268,7 @@ struct Sender final : Link {
         std::vector<s16> pcm;
         u32 frame = 0, voice = 0, held_back = 0, coarse = 0, calm = 0, sent_before = 0, whole_before = 0, sent = 0;
         u64 encoding = 0, bytes = 0;
-        auto said_at = Clock::now(), looked = said_at, last_sent = said_at, told = said_at;
+        auto said_at = Clock::now(), looked = said_at, last_sent = said_at, told = said_at, wrote = said_at;
         while (on && !broken) {
             bool have = false, up = false;
             sockaddr_in to{};
@@ -255,6 +279,7 @@ struct Sender final : Link {
                 if (there && Clock::now() - seen > std::chrono::seconds(3)) there = given = asked = false, forget(), words = "Toronja Link went away", LOG("[link] nobody\n");
                 if (!there) { given = false, heard.clear(); continue; }
                 to = who, q = quality;
+                if (!writing.empty() && Clock::now() - wrote > milliseconds(300)) wrote = Clock::now(), sendto(sock, writing.data(), writing.size(), 0, (const sockaddr *)&to, sizeof to);
                 if (given) rgba.swap(picture), given = false, have = true, up = given_up;
                 const u32 whole_parts = heard.size() / (2 * SOUND) * 2 * SOUND;
                 pcm.assign(heard.begin(), heard.begin() + whole_parts), heard.erase(heard.begin(), heard.begin() + whole_parts);
@@ -268,7 +293,7 @@ struct Sender final : Link {
             if (now - said_at > milliseconds(400)) {
                 said_at = now;
                 u8 p[HEAD + 3];
-                head(p, 7), p[HEAD] = 8 | 16 | (pcm.empty() ? 0 : 2) | (wide ? 32 : 0), p[HEAD + 1] = 0, p[HEAD + 2] = std::min<u32>(fps, 255);
+                head(p, 7), p[HEAD] = 8 | 16 | (amiibo_wanted ? 1 : 0) | (pcm.empty() ? 0 : 2) | (wide ? 32 : 0), p[HEAD + 1] = 0, p[HEAD + 2] = std::min<u32>(fps, 255);
                 sendto(sock, p, sizeof p, 0, (const sockaddr *)&to, sizeof to);
                 if (wireless && !network_there()) broken = true;
             }

@@ -6,7 +6,7 @@
 
 struct Menu {
     enum Asked { STAY, CLOSE, LEAVE, START, ARRANGE, FOR_ALL, HOME };  // what whoever shows it must do
-    Menu(Options &o, bool wii, bool playing, bool docked);
+    Menu(Options &o, bool wii, bool playing, bool docked, bool cafe = false);  // cafe: a Wii U's, that has options of its own, and only some of the others'
     Asked keys(const Input &in);   // sixty times a second
     const ui::Screen &screen();    // as it is now
     bool changed = true;           // since it was last drawn
@@ -19,7 +19,7 @@ private:
     struct Row { std::string name, value; int what, which; const char *about; };
     enum { P_GENERAL, P_GRAPHICS, P_SCREENS, P_CONTROLS, P_BUTTONS, P_MOTION, P_TOGETHER, P_ADVANCED };
     Options &o;
-    const bool wii, playing, docked;
+    const bool wii, playing, docked, cafe;
     const u32 shape;                        // as the game has it
     ui::Screen s;
     Scroll scroll;

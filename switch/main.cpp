@@ -43,6 +43,8 @@
 #include "../src/input/options.h"
 #include "../src/net/together.h"
 #include "../src/version.h"
+#include "../wiiu/about.h"
+#include "cafe.h"
 #include "home.h"
 #include "memory.h"
 #include "pads.h"
@@ -385,9 +387,15 @@ static void go_at(u32 player, u32 port) {
     g_at[player] = port;
     g_said_at = "Player " + std::to_string(player + 1) + (port == player ? " is back" : " plays player " + std::to_string(port + 1) + "'s Game Boy Advance");
 }
+static u32 g_quiet[4];  // what closed the settings isn't the program's until it's let go
+static controls::Hand fingers_of(u32 k, controls::Kind is) {
+    controls::Hand h = pads::hand(k, g_options.controls, is);
+    g_quiet[k] &= h.buttons, h.buttons &= ~g_quiet[k];
+    return h;
+}
 // What a player holds, less what's held for the next layout: that isn't the program's
 static controls::Hand hand_of(u32 k, bool *next_layout = nullptr) {
-    controls::Hand h = pads::hand(k, g_options.controls, controls::GAMECUBE);
+    controls::Hand h = fingers_of(k, controls::GAMECUBE);
     const u32 all = g_plan.mask(JoyPlan::HERE) ? g_options.controls.next_layout : 0;
     const bool is = all && (h.buttons & all) == all;
     if (is) h.buttons &= ~all;
@@ -463,7 +471,7 @@ static void read_pad(int port, Pad &p) {
 static void read_wii_pad(int n, WiiPad &p) {
     if (n && !g_presses.empty()) return void(p = {});
     if (!n) pads::update();
-    controls::Hand h = pads::hand(n, g_options.controls, g_options.controls.of(n, true));
+    controls::Hand h = fingers_of(n, g_options.controls.of(n, true));
     bool joy = false;
     if (!n && g_kind >= 0 && g_system) for (const Press &k : g_presses) if (pressed(k)) {
         using namespace controls;
@@ -837,6 +845,7 @@ static bool stop(System &s, const Picture &p, const Chosen &c, Together *others)
     }
     use_link(s), use_shape(s, others), use_screens(r), use_loudness(s);
     for (controls::Player &w : g_players) w.settling = 30;
+    std::fill_n(g_quiet, 4, ~0u);
     return asked == Menu::LEAVE;
 }
 
@@ -1081,7 +1090,7 @@ int main(int argc, char **argv) {
     Chosen c;
     // (it asked to be started again: it had been chosen in the list, or its icon in the HOME menu was)
     const bool again = argc > 2 && (!strcmp(argv[2], "again") || !strcmp(argv[2], "itself"));
-    bool left = again && argv[2][0] == 'a';
+    bool left = again && argv[2][0] == 'a', cafe = false;
     if (no) why = no;
     else {
         appletSetCpuBoostMode(ApmCpuBoostMode_Normal), g_held = argc > 2 && strstr(argv[2], ":held");
@@ -1100,7 +1109,8 @@ int main(int argc, char **argv) {
             }
             c.title = short_name(c.path);
         }
-        if (!c.path.empty()) {
+        cafe = !c.path.empty() && (is_cafe_file(c.path) || is_cafe_folder(c.path));
+        if (!c.path.empty() && !cafe) {
             g_options = options_of(front_host(), c.path);
             if (again && argc > 3) c.inside = argv[3];
             if (argc > 2 && !again) read_presses(argv[2]);
@@ -1113,13 +1123,15 @@ int main(int argc, char **argv) {
     }
     if (g_jit_on) jitClose(&g_jit);
     memory::close_code(), memory::close();
+    bool next = false;  // a program of its own goes on
+    if (cafe && appletMainLoop()) why = cafe_next(k_home, c.path, left ? g_self : ""), next = why.empty(), left &= !next;
     if (!why.empty()) LOG("%s: %s\n", c.path.c_str(), why.c_str()), tell(why);
     // One program for each start, its memory and its code go with the process: after one that was chosen in the list, the list
     // again, or itself if it asked to be started again, as a console's button does, with the disc that was in
     if ((left || !g_again.empty()) && appletMainLoop() && envHasNextLoad() && !g_self.empty())
         envSetNextLoad(g_self.c_str(), ("\"" + g_self + (g_again.empty() ? "\"" : "\" \"" + c.path + (left ? "\" again \"" : "\" itself \"") + g_again + "\"")).c_str());
 #ifndef __SWITCH2__
-    else if (home::from_icon()) __nx_applet_exit_mode = 1;  // to HOME: its loader would start the same game again
+    else if (!next && home::from_icon()) __nx_applet_exit_mode = 1;  // to HOME: its loader would start the same game again
 #endif
     switch_sockets_close(), nvExit();
     if (scribe::file) fclose(scribe::file);

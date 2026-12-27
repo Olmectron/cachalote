@@ -344,7 +344,6 @@ u64 id_of(const std::string &path) {
     const Hash h = sha256(p.data(), p.size());
     return 0x01FF3F0000000000ull | (u64)h.b[0] << 32 | (u64)h.b[1] << 24 | (u64)h.b[2] << 16 | (h.b[3] & 0xE0) << 8;
 }
-bool ours(u64 id) { return id >> 40 == 0x01FF3F; }
 
 bool make(const Icon &icon, const Keys &keys, Package &out, std::string &why) {
     if (icon.nro.size() >= 512 || icon.args.size() >= 1024) return why = "the path is too long", false;

@@ -5,19 +5,16 @@
 
 #include <algorithm>
 
+#include "../../wiiu/about.h"
 #include "../hw/platform.h"
+#include "host.h"
 
 static bool ends(const std::string &s, const char *with) { const size_t n = strlen(with); return s.size() > n && !strcasecmp(s.c_str() + s.size() - n, with); }
-std::string short_name(const std::string &path) {
-    std::string f = path.substr(path.rfind('/') + 1);  // (npos + 1: all)
-    if (ends(f, ".part0")) f.resize(f.size() - 6);
-    return f;
-}
 bool is_game(const std::string &file) {
     if (file.empty() || file[0] == '.') return false;
     const std::string f = short_name(file);
     for (const char *x : {".iso", ".gcm", ".ciso", ".wbfs", ".rvz", ".wia", ".wad", ".dol", ".elf"}) if (ends(f, x)) return true;
-    return false;
+    return is_cafe_file(f);
 }
 
 std::vector<std::string> Games::folders() const {
@@ -53,12 +50,14 @@ void Games::look() {
             const std::string n = e->d_name, path = folder + "/" + n;
             struct stat st{};
             if (n[0] == '.') continue;
-            if (e->d_type == DT_DIR || (e->d_type != DT_REG && !stat(path.c_str(), &st) && S_ISDIR(st.st_mode))) { inside.push_back(path); continue; }
-            if (!is_game(n) || std::any_of(all.begin(), all.end(), [&](const Game &g) { return g.path == path; })) continue;
+            if (e->d_type == DT_DIR || (e->d_type != DT_REG && !stat(path.c_str(), &st) && S_ISDIR(st.st_mode))) { if (!is_cafe_folder(path)) { inside.push_back(path); continue; } }
+            else if (!is_game(n)) continue;
+            if (std::any_of(all.begin(), all.end(), [&](const Game &g) { return g.path == path; })) continue;
             Game g;
             g.path = path, g.file = short_name(n), g.name = g.file.substr(0, g.file.rfind('.')), g.program = ends(g.file, ".dol") || ends(g.file, ".elf");
             if (ends(g.name, ".nkit")) g.name.resize(g.name.size() - 5);
-            if (!stat(path.c_str(), &st)) g.size = st.st_size;
+            if (!stat(path.c_str(), &st)) g.cafe = S_ISDIR(st.st_mode) || is_cafe_file(n), g.size = S_ISDIR(st.st_mode) ? 0 : st.st_size;
+            if (g.cafe && !g.size) g.name = g.file;
             if (ends(n, ".part0")) for (u32 k = 1; !stat((path.substr(0, path.size() - 1) + std::to_string(k)).c_str(), &st); k++) g.size += st.st_size;
             for (Game &o : before) if (o.path == g.path && o.size == g.size && o.state == Game::KNOWN) { g = std::move(o); break; }
             all.push_back(std::move(g));
@@ -86,7 +85,7 @@ std::unique_ptr<Disc> Games::next_disc(const Disc &now) {
     if (all.empty()) look();
     const auto after = [&](int n) { return (n - now.number + 255) % 255; };  // (after the last one, the first)
     for (const auto *in : {&all, &rest}) for (const Game &g : *in) {
-        if (g.program || (g.state == Game::KNOWN && g.id != now.id)) continue;
+        if (g.program || g.cafe || (g.state == Game::KNOWN && g.id != now.id)) continue;
         std::string why;
         auto d = open_disc(g.path, home + "/common.key", why);
         if (d && !strcmp(d->id, now.id) && d->number != now.number && (!best || after(d->number) < after(best->number))) best = std::move(d);
@@ -94,12 +93,13 @@ std::unique_ptr<Disc> Games::next_disc(const Disc &now) {
     return best;
 }
 
-// ---- what was read other times: a file for each, named after the game's own and its size
+// ---- what was read other times: a file for each, named after the game's own and its size (a Wii U's, after where it is: whole discs are all as large,
+// and those who make them call them all "game")
 std::string Games::kept(const Game &g) const {
     u64 h = 14695981039346656037ull ^ g.size;
-    for (char c : g.file) h = (h ^ (u8)c) * 1099511628211ull;
+    for (char c : g.cafe ? g.path : g.file) h = (h ^ (u8)c) * 1099511628211ull;
     char name[32];
-    snprintf(name, sizeof name, "/cache/%016llx.game", (unsigned long long)h);
+    snprintf(name, sizeof name, g.cafe ? "/cache/%016llx.cafe" : "/cache/%016llx.game", (unsigned long long)h);
     return home + name;
 }
 static constexpr u32 k_kind = 0x32474754;  // goes up when the file, or how pictures are made, changes
@@ -167,6 +167,14 @@ void Games::read(const u16 *font) {
             if (g.file.empty()) continue;
             std::unique_ptr<WiiLayout> icon;
             if (g.program) g.state = Game::KNOWN;
+            else if (g.cafe) {
+                AboutCafe a;
+                if (about_cafe(g.path, home, a, &g.picture, list::PIC_W, list::PIC_H, CAFE_ICON)) {
+                    g.state = Game::KNOWN, g.id = a.id, g.maker = a.maker;
+                    if (!a.name.empty()) g.name = a.name;
+                    save(g);
+                } else g.state = Game::BAD, g.why = a.why;
+            }
             else if (const auto d = open_disc(g.path, home + "/common.key", g.why)) {
                 Banner b;
                 g.state = Game::KNOWN, g.wii = d->wii, g.id = d->id, g.disc = d->number;

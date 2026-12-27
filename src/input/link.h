@@ -10,7 +10,7 @@
 // Where a painter hands over the pictures it shows (gx/paint.h): asked once each; rows from the top, or from the bottom
 struct Sharing {
     virtual ~Sharing() = default;
-    virtual bool wants() = 0;
+    virtual bool wants(bool ahead = false) = 0;  // ahead: though the last one given is still to be taken
     virtual void give(const u8 *rgba, bool bottom_up) = 0;
     static constexpr u32 W = 640, H = 480;
 };
@@ -19,6 +19,13 @@ struct Link : Sharing {
     virtual bool menu() = 0;                   // the settings were asked for there
     virtual void sound(const s16 *stereo, u32 frames, u32 rate) = 0;
     virtual std::string said() = 0;            // something to tell the player, once
+    // An amiibo on that console's reader, while one's wanted: what nfp:dbg's GetAll says of it there, and what's on it for ever
+    struct Amiibo { u8 all[0x298], uid[7], variant, type, series; u16 character, number; };
+    std::atomic<bool> amiibo_wanted = false;
+    virtual bool amiibo(Amiibo &a) = 0;        // the one it has read, once
+    // A program's data written to the one with that number; create: made there. It waits for the answer: 0 it's done, 1 it isn't on the reader, 2 it couldn't, 3 it's
+    // another program's, 4 there's none yet, 5 there's one already; or -1, none
+    virtual int write_amiibo(bool create, u32 whose, const u8 *uid, const u8 *data, u32 n) = 0;
     bool wide = false;                         // the picture is 16:9
     std::atomic<u32> fps = 0;                  // shown there
 };

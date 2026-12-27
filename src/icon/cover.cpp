@@ -6,7 +6,7 @@
 namespace icon {
 static bool picture(const std::string &f) { return !f.rfind("\x89PNG", 0) || !f.rfind("\xff\xd8\xff", 0); }
 
-int find_covers(const std::string &code, Net &net, const std::function<void(Cover &&)> &found, std::string &why) {
+int find_covers(const std::string &code, bool cafe, Net &net, const std::function<void(Cover &&)> &found, std::string &why) {
     static constexpr struct { char region; const char *folders; } k_regions[] = {{'E', "US"}, {'J', "JA"}, {'K', "KO"}, {'Q', "KO"}, {'T', "KO"}, {'W', "ZH"}, {'R', "RU,EN"}, {'D', "DE,EN"},
         {'F', "FR,EN"}, {'S', "ES,EN"}, {'I', "IT,EN"}, {'H', "NL,EN"}, {'U', "AU,EN"}, {'A', "US,EN,JA"}};
     static constexpr struct { const char *folder, *name; } k_languages[] = {{"US", "American"}, {"EN", "English"}, {"FR", "French"}, {"DE", "German"}, {"ES", "Spanish"}, {"IT", "Italian"},
@@ -17,14 +17,16 @@ int find_covers(const std::string &code, Net &net, const std::function<void(Cove
     folders += ",other";
     std::vector<std::string> had;
     bool lost = false, first = true;  // lost: the net is gone, or the player is
-    const auto take = [&](const char *kind, const std::string &folder, const std::string &what) {
+    // (a Wii U's papers are JPEGs, and there's one of the front alone that's large enough)
+    const char *const large = cafe ? "coverHQ" : "coverfull", *const paper = cafe ? ".jpg" : ".png";
+    const auto take = [&](const char *kind, const std::string &folder, const std::string &what, const char *end) {
         std::string file;
         if (lost || net.stopped) return lost = true, false;
-        const int says = net.get(k_gametdb, std::string("/wii/") + kind + "/" + folder + "/" + code + ".png", file, why);
+        const int says = net.get(k_gametdb, std::string(cafe ? "/wiiu/" : "/wii/") + kind + "/" + folder + "/" + code + end, file, why);
         if (!says) return lost = true, false;
         if (says != 200 || !picture(file)) return false;
         // (many languages have the very same)
-        if (std::find(had.begin(), had.end(), file) == had.end()) had.push_back(file), found({what, std::move(file), !strcmp(kind, "coverfull")});
+        if (std::find(had.begin(), had.end(), file) == had.end()) had.push_back(file), found({what, std::move(file), !cafe && kind == large});
         return true;
     };
     for (size_t at = 0; at < folders.size() && !lost;) {
@@ -33,8 +35,8 @@ int find_covers(const std::string &code, Net &net, const std::function<void(Cove
         std::string language;
         for (const auto &l : k_languages) if (folder == l.folder) language = std::string(" (") + l.name + ")";
         at = e + 1;
-        if (!take("coverfull", folder, "Its cover" + language) && !take("cover", folder, "Its cover" + language)) continue;
-        if (std::exchange(first, false)) take("cover3D", folder, "Its box" + language), take("disc", folder, "Its disc" + language);
+        if (!take(large, folder, "Its cover" + language, paper) && !take("cover", folder, "Its cover" + language, paper)) continue;
+        if (std::exchange(first, false)) take("cover3D", folder, "Its box" + language, ".png"), take("disc", folder, "Its disc" + language, ".png");
     }
     return (int)had.size();
 }

@@ -26,7 +26,7 @@ if [ -n "$GBA" ]; then
 else
     OUT_OF() { echo $OUT/$(echo ${1%.cpp} | tr / _).o; }
 fi
-OURS="$(ls switch/*.cpp)"
+OURS="$(ls switch/*.cpp wiiu/about.cpp wiiu/zar.cpp wiiu/disc.cpp)"  # (of the Wii U, what the list says of its games: another program runs them, carried in this one's file)
 # (what consoles that play together must have alike: net/together.h)
 echo "extern const char k_build[]; const char k_build[] = \"$(cat src/common.h src/disc/* src/gx/* src/hw/* src/net/* src/ppc/* | cksum | tr ' ' -)\";" > $OUT/build_id.cpp
 $CXX $FLAGS -c $OUT/build_id.cpp -o $OUT/build_id.o
@@ -37,12 +37,17 @@ for f in $THEIRS; do
 done | xargs -P ${JOBS:-4} -I{} sh -c '{}'
 for f in src/*/*.cpp $OURS; do
     o=$(OUT_OF $f); L+=($o)
-    if [ ! -e $o ] || [ -n "$(find src switch $f -newer $o \( -name '*.h' -o -path $f \))" ]; then echo "$CXX $FLAGS -c $f -o $o"; fi
+    if [ ! -e $o ] || [ -n "$(find src switch wiiu/*.h $f -newer $o \( -name '*.h' -o -path $f \))" ]; then echo "$CXX $FLAGS -c $f -o $o"; fi
 done | xargs -P ${JOBS:-4} -I{} sh -c '{}'
 for f in src/*/*.cpp $OURS $THEIRS; do L+=($(OUT_OF $f)); done
 [ $TARGET = switch2 ] || LIBS="-Wl,--wrap=__libnx_exception_entry $LIBS"  # (faults in translated code: switch/memory.cpp)
 $CXX -specs=$NX/switch.specs $ARCH ${L[@]} -Wl,--gc-sections $LIBS -o $OUT/cachalote.elf
 VERSION=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' src/version.h)
 $D/tools/bin/nacptool --create "Cachalote" "Olmectron" "$VERSION" $OUT/cachalote.nacp
-$D/tools/bin/elf2nro $OUT/cachalote.elf $OUT/cachalote.nro --nacp=$OUT/cachalote.nacp --icon=switch/icon.jpg
+CARRIED=
+if [ $TARGET = switch ]; then
+    OUT=build/wiiu bash wiiu/switch/build.sh
+    mkdir -p $OUT/romfs; cp build/wiiu/cachalote-u.nro $OUT/romfs/; cksum < build/wiiu/cachalote-u.nro | tr -d '\r\n' > $OUT/romfs/cachalote-u.txt; CARRIED=--romfsdir=$OUT/romfs
+fi
+$D/tools/bin/elf2nro $OUT/cachalote.elf $OUT/cachalote.nro --nacp=$OUT/cachalote.nacp --icon=switch/icon.jpg $CARRIED
 ls -la $OUT/cachalote.nro

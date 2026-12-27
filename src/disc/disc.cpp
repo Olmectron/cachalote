@@ -1,3 +1,6 @@
+#ifdef __ARM_FEATURE_AES
+#include <arm_neon.h>
+#endif
 #include "disc.h"
 
 #include <algorithm>
@@ -191,6 +194,26 @@ void aes_decrypt(const u8 key[16], u8 iv[16], const u8 *from, u8 *to, u32 n) {
     }
     auto mix = [&](u32 v) { return a.m[v & 255] ^ rol(a.m[v >> 8 & 255], 8) ^ rol(a.m[v >> 16 & 255], 16) ^ rol(a.m[v >> 24], 24); };
     for (u32 k = 4; k < 40; k++) w[k] = mix(w[k]);
+#ifdef __ARM_FEATURE_AES  // the host's processor has it, and four blocks go through at once
+    uint8x16_t keys[11], last = vld1q_u8(iv);
+    for (u32 k = 0; k < 11; k++) keys[k] = vld1q_u8((const u8 *)(w + 4 * k));
+    const auto rounds = [&]<class... B>(B &...b) {
+        for (u32 k = 10; k > 1; k--) ((b = vaesimcq_u8(vaesdq_u8(b, keys[k]))), ...);
+        ((b = veorq_u8(vaesdq_u8(b, keys[1]), keys[0])), ...);
+    };
+    for (; n >= 64; n -= 64, from += 64, to += 64) {
+        const uint8x16_t a0 = vld1q_u8(from), a1 = vld1q_u8(from + 16), a2 = vld1q_u8(from + 32), a3 = vld1q_u8(from + 48);
+        uint8x16_t b0 = a0, b1 = a1, b2 = a2, b3 = a3;
+        rounds(b0, b1, b2, b3);
+        vst1q_u8(to, veorq_u8(b0, last)), vst1q_u8(to + 16, veorq_u8(b1, a0)), vst1q_u8(to + 32, veorq_u8(b2, a1)), vst1q_u8(to + 48, veorq_u8(b3, a2)), last = a3;
+    }
+    for (; n >= 16; n -= 16, from += 16, to += 16) {
+        const uint8x16_t a0 = vld1q_u8(from);
+        uint8x16_t b0 = a0;
+        rounds(b0), vst1q_u8(to, veorq_u8(b0, last)), last = a0;
+    }
+    vst1q_u8(iv, last);
+#endif
     for (; n >= 16; n -= 16, from += 16, to += 16) {
         u32 s[4], r[4];
         u8 in[16];

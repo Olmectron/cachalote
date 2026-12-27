@@ -387,7 +387,7 @@ All in `src/front`, the same on the PC and the console: a `FrontHost` gives it t
 
 - `scroll.h` moves the text under the options when it's longer than its place
 - `home.cpp` is the chooser of a game's icon in the Switch's HOME menu, on what's in `src/icon`: `shot.h` (a picture, and the icon made of it: whole over itself out of
-  focus, or cut), `game.h` (those the game has), `cover.h` (those of the net) and `package.h` (the title that's installed: a small program with two arguments in it, a name and a
+  focus, or cut), `game.h` (those the game has; a Wii U's come from `wiiu/about.h`), `seen.h` (the last one when it was left), `cover.h` (those of the net) and `package.h` (the title that's installed: a small program with two arguments in it, a name and a
   picture, encrypted and signed; the same bytes as Toronja Loader's maker gives for the same icon). A thread opens the disc and another asks the net; what a channel shows is drawn on
   the menus' thread, at twelve moments, and those with little in them or alike are left out. `switch/home.cpp` installs it, `switch/net.cpp` asks by the console's own https.
   The HOME menu keeps the name and picture a title had when it first saw it, whatever is installed after: so a game has eight titles, and each time its icon takes the next one.
@@ -428,7 +428,7 @@ over a recorded picture. On the console, the arguments `front` and the same list
   Switch has more hair, eyes, mouths and colors than the Wii, and the nearest takes their place. The console's own editor is opened from the list's settings
 - the remote's speaker: reports of 20 bytes, samples of four bits each a step from the one before, some 6000 a second by its registers. The library's mixer makes that
   sound itself: each voice has a volume for each remote (`ax_sound.cpp`). What comes is mixed with the rest at 0.6 of its level (`Ipc::speakers`)
-- `src/input/link` is Toronja Link's other end: the picture at 640 by 480, as JPEG, some 26 a second; the sound; and what's held there, which joins a player's. The
+- `src/input/link` is Toronja Link's other end: the picture at 640 by 480, as JPEG, some 20 a second at the clocks of the hands; the sound; and what's held there, which joins a player's. The
   painter draws the picture once more at that size and hands it over when the chip is done with it, pictures later, so nothing waits. `tests/linktest.py` is a pretend one
 
 ## Discs
@@ -498,6 +498,8 @@ then is what the program had no place for: the chip got all), and 64 KB go and c
 - `tests/controls.cpp` and `tests/between.cpp` try the controllers and the pictures in between with what's made up there.
 - `tests/icontest.sh` tries what an icon for the HOME menu is made of: the title against a sum that Toronja Loader's maker gives too, servers' answers in pieces, and
   files with broken pictures, with the compiler's checks on.
+- `tests/wiidisc.py` makes encrypted Wii discs and a title of the shop's, with keys made up, in each kind of file and in parts, and what the reader (`tests/wiidisc.cpp`) says of them
+  has to be what went in. `tests/aestest.cpp` tries the decryption by itself, by tables and by the processor's own instructions.
 - `tests/zstdtest.cpp` compares the decoder with the system's library.
 - `tools/examples.sh` runs a folder of example programs and leaves a picture of each.
 - The runner (`pc/main.cpp`) takes buttons by field (`--keys`), so a run can be repeated: its clock is fixed and two runs leave the same
