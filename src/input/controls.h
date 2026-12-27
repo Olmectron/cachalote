@@ -46,7 +46,7 @@ Actions actions(Kind k);
 enum StickUse : u8 { LEFT_STICK, RIGHT_STICK, NO_STICK };
 extern const char *const k_sticks[3];
 struct StickOf { const char *name, *key; u8 full; };  // what a stick of the console's does
-struct Sticks { const StickOf *list; u32 count; };    // (two at most)
+struct Sticks { const StickOf *list; u32 count; };    // (three at most)
 Sticks sticks(Kind k);
 
 struct Settings {
@@ -61,7 +61,7 @@ struct Settings {
     bool upright = false;          // a single Joy-Con is held as a remote is
     u32 next_layout = R3;          // held together, by any player: the next way to lay the screens. 0: none
     u32 map[KINDS][2][ACTIONS];    // by kind, for a full controller and a single Joy-Con
-    u8 stick[KINDS][2];
+    u8 stick[KINDS][3];
     Settings();
     void usual(Kind k);            // that kind's buttons, as they come
 };
@@ -71,18 +71,29 @@ bool can_be_held(u32 buttons);     // a button or several for the program itself
 std::vector<std::pair<std::string, std::string>> write(const Settings &s);  // only what isn't as it comes
 bool read(Settings &s, const std::string &key, const std::string &value);
 
+// ---- a hand that isn't there: what a remote would feel in one that takes its front where it's asked to
+struct Arm {
+    float at[3]{}, speed[3]{}, was[3]{};  // its front to the left and up, its top to the right; and how it was turning
+    float down[3]{0, 0, -1};
+    void move(const float *to, float slow, float dt, Motion &m);  // slow: seconds, more or less, to get there
+    void follow(float x, float y, bool wheel, float dt, Motion &m);  // a stick: down is to the floor, and so on; as a wheel, it only leans
+    bool still() const;
+};
+
 // ---- one player, as time goes
 struct Player {
     float point[2]{};
+    float away[2]{};                                // how far its front is from there, by its own turning: 1 is half the screen
+    Arm arm;                                        // the one a stick moves
     float low[3]{0, 0, -1}, low_left[3]{0, 0, -1};  // where down is, without the shaking
     float level = 0;                                // how far up its front is, at rest
-    u32 settling = 30, shaken = 0, pushes = 0;      // hundredths of a second
+    u32 settling = 30, shaken = 0, pushes = 0;      // two hundredths of a second
     bool recentred = false, felt = false;
     u32 held(Hand &h, float dt);                    // the buttons, with those that are found here
-    void motion(const Settings &s, const Hand &h, float dt);
+    void motion(const Settings &s, const Hand &h, bool points, float dt);
     void gamecube(const Settings &s, Hand h, Pad &to);
     u32 advance(const Settings &s, Hand h);                   // the keys an Advance has pressed, in its own order
     bool wants_next(const Settings &s, Kind k, Hand h);       // the button that hands these controls on to the next screen
-    void wii(const Settings &s, Kind k, Hand h, WiiPad &to);  // a hundred times a second
+    void wii(const Settings &s, Kind k, Hand h, WiiPad &to);  // two hundred times a second
 };
 }  // namespace controls

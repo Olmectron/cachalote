@@ -88,6 +88,7 @@ class Wide {
 public:
     bool on = false;
     u32 widened = 0;  // draws, for the log
+    bool works() const { return on || wide; }
 
     void before(Packet &p) {
         if (!on && !wide) { idle = true; return; }

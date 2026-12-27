@@ -59,19 +59,44 @@ int main() {
         for (int up = 0; up < 2; up++) {
             Player p;
             h = {}, h.here = h.turns = h.motion.here = true, h.motion.down[1] = up ? -1 : 0, h.motion.down[2] = up ? 0 : -1;
-            h.motion.turn[up ? 1 : 2] = -30 / 360.0f, run(p, REMOTE, to, 40);
+            h.motion.turn[up ? 1 : 2] = -30 / 360.0f, run(p, REMOTE, to, 80);
             is(near(to.point_x, 0.8f) && near(to.point_y, 0), up ? "pointing to the right, a console upright" : "pointing to the right, flat");
-            h.motion.turn[up ? 1 : 2] = 0, h.motion.turn[0] = 30 / 360.0f, run(p, REMOTE, to, 25);
+            h.motion.turn[up ? 1 : 2] = 0, h.motion.turn[0] = 30 / 360.0f, run(p, REMOTE, to, 50);
             is(near(to.point_x, 0.8f) && near(to.point_y, 0.5f), "and up");
-            h.turns = false, run(p, REMOTE, to, 25), is(near(to.point_y, 0.5f), "only if it's asked for");
+            h.turns = false, run(p, REMOTE, to, 50), is(near(to.point_y, 0.5f), "only if it's asked for");
             h.touching = true, h.touch[0] = -0.3f, h.touch[1] = 0.1f, run(p, REMOTE, to), h.touching = false, run(p, REMOTE, to);
             is(near(to.point_x, -0.3f) && near(to.point_y, 0.1f), "a touch, and it stays there");
         }
         Player p;
-        h = {}, h.here = true, h.stick[1][0] = 1, run(p, NUNCHUK, to, 20), is(near(to.point_x, 0.5f), "the right stick points too");
+        h = {}, h.here = true, h.stick[1][0] = 1, run(p, NUNCHUK, to, 45), is(near(to.point_x, 0.5f), "the right stick points too");
         h = {}, h.here = h.motion.here = true, run(p, NUNCHUK, to, 60), h.motion.down[0] = 2.5f, p.held(h, 0.01f), is(h.buttons & SHAKE, "shaken");
         h = {}, h.here = h.motion.here = h.left.here = true, h.left.down[1] = 1, h.left.down[2] = 0;
         run(p, NUNCHUK, to, 1), is(at(to.nunchuk_force, 0, -1 * -1.0f * -1, 0) || at(to.nunchuk_force, 0, 1, 0), "the left Joy-Con is the Nunchuk's");
+    }
+    {  // swung with a stick: to the side, as far as it goes, and back
+        Player p;
+        float most = 0, felt = 0, turned = 0, back = 0;
+        h = {}, h.here = true, h.buttons = L, run(p, REMOTE, to), h.stick[1][0] = -1;
+        for (int k = 0; k < 100; k++) run(p, REMOTE, to), most = std::max(most, to.turn[2]), felt = std::max(felt, std::hypot(to.force[0], to.force[1])), turned += to.turn[2] / 200 * 360;
+        is(most > 1.5f && most < 4 && felt > 2, "swung to the left: how fast, and what it feels");
+        is(near(turned, 83, 3) && !to.pointing && at(to.force, 0, 0, 1), "how far, and there it's still, with its front away from the screen");
+        h.stick[1][0] = 0;
+        for (int k = 0; k < 400; k++) run(p, REMOTE, to), back = std::min(back, to.turn[2]), turned += to.turn[2] / 200 * 360;
+        is(back > -most / 3 && near(turned, 0, 3) && to.pointing && near(to.point_x, 0), "it comes back slowly");
+        h.stick[1][1] = -1, run(p, REMOTE, to, 200), is(to.force[1] > 0.95f && !to.pointing, "down is to the floor");
+        h.buttons = 0, h.stick[1][1] = 1, run(p, REMOTE, to, 600), is(near(to.point_y, 1), "without its button, the stick points");
+        s.stick[SIDEWAYS][0] = LEFT_STICK, h.stick[0][0] = 0.5f, h.stick[1][1] = 0;
+        Player w;
+        run(w, SIDEWAYS, to, 300), is(to.force[1] < -0.5f && near(to.force[0], 0), "a wheel, by the stick"), s = {};
+        // the same swing by a Joy-Con: what its meters feel is what the remote's say, and where down is isn't lost on the way
+        Arm hand;
+        Player j;
+        h = {}, h.here = h.points = true, turned = 0;
+        const auto swing = [&](float x, float y, int n) { while (n--) hand.follow(x, y, false, 0.005f, h.motion), j.wii(s, REMOTE, h, to), turned += to.turn[2] / 200 * 360; };
+        swing(0, 0, 100), swing(-1, 0, 100), is(near(turned, 83, 3) && at(j.low, 0, 0, -1), "a Joy-Con swung to the left");
+        to.sensing = true, swing(-1, 0, 1), is(!to.pointing, "its front isn't to the screen, if that's asked of it");
+        swing(1, 0, 60), swing(0, -1, 100), to.sensing = true, swing(0, -1, 1), is(near(j.low[1], -1 * -1, 0.1f) && !to.pointing, "then down");
+        swing(0, 0, 500), to.sensing = true, swing(0, 0, 1), is(to.pointing && at(j.low, 0, 0, -1), "and back");
     }
     {  // a Classic Controller, and two consoles for one player
         Player p;

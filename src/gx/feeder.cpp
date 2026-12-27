@@ -23,7 +23,8 @@ void Feeder::send(const u8 *p, u32 n) {
     if (filled + n > room) block = (u8 *)realloc(block, room = std::max(filled + n, 6144u));
     memcpy(block + filled, p, n), filled += n;
     walk(stream, p, n, 0);
-    if (filled >= 4096 || !reader.background) hand_over();
+    if (new_picture) new_picture = false, finish();
+    else if (filled >= 4096 || !reader.background) hand_over();
 }
 
 u32 Feeder::vertex_size(u32 f) {
@@ -64,12 +65,27 @@ void Feeder::foresee(u32 from, u32 size) {
     calls[called++ & 4095] = {from, size};
 }
 
+// A picture is copied to memory at `to`. One a program makes field after field has nothing special. One made now, a face put together from its eyes and
+// its mouth, is a program preparing something: it may make six in a row in the same memory, waiting for nobody, for the chip would read those eyes before
+// the next ones are written. So must the reader.
+void Feeder::copied(u32 to) {
+    Place *p = &places[0];
+    for (Place &q : places) {
+        if (q.to == to) { p = &q; break; }
+        if (q.last < p->last) p = &q;
+    }
+    if (p->to != to || sys.frames - p->last > 6) p->to = to, p->since = sys.frames;
+    p->last = sys.frames, new_picture |= sys.frames - p->since < 4;
+}
+
 void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
     const u8 *end = p + n;
     const auto painting = [&](const u8 *h) {  // a register of the painting's part
         const u32 r = h[1], v = be32(h + 1) & mask;
         mask = r == 0xFE ? be32(h + 1) & 0xFFFFFF : 0xFFFFFF, cost += 6;
         if (r == 0x45 && v & 2) sys.pe_later(true, 0, cost), cost = 0, tellings++;
+        else if (r == 0x4B) copy_to = v;
+        else if (r == 0x52 && !(v >> 14 & 1)) copied(copy_to);
         else if (r == 0x47 || r == 0x48) sys.pe_later(false, (v & 0xFFFF) | (r == 0x48) << 16, cost), cost = 0, tellings++;
     };
     while (p < end) {

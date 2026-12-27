@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
 void System::Ipc::boot_state(System &s) {
     auto w = [&](u32 a, u32 v) { put32(s.ram(a), v); };
@@ -40,8 +41,33 @@ void System::Ipc::write(System &s, u32 r, u32 v) {
     if (on) flags |= 0x40000000;
     s.irq(INT_IPC, flags & mask);
 }
+std::vector<u8> System::Ipc::about(System &s, u64 from) {
+    u8 w[8] = {};
+    const auto word = [&](u32 k) { return be32(w + 4 * k); };
+    if (!s.disc) return {};
+    s.worker.finish();
+    if (!from && s.disc->whole(0x40000, w, 8)) {  // how many partitions, and where it's said which: where each one is, and what for (0: the game)
+        const u64 list = (u64)word(1) << 2;
+        for (u32 k = 0, n = std::min(word(0), 8u); k < n && !from; k++) if (s.disc->whole(list + 8 * k, w, 8) && !word(1)) from = (u64)word(0) << 2;
+    }
+    if (!from || !s.disc->whole(from + 0x2A4, w, 8) || word(0) > 0x49E4) return {};
+    std::vector<u8> t(word(0));
+    return s.disc->whole(from + ((u64)word(1) << 2), t.data(), t.size()) ? t : std::vector<u8>();
+}
+void System::Ipc::restart(System &s, u32 version) {
+    LOG("[ios] the system starts again: %u\n", version);
+    for (const Reading &r : reading) s.worker.wait(r.job);
+    reading.clear(), replies.clear(), devices.clear(), bt = {};
+    starting = version, s.schedule(E_IPC, s.hz() / 20);
+}
 void System::Ipc::event(System &s) {
     u32 &control = regs[1], &flags = regs[12];
+    if (starting) {  // it says it's there as it does that it took a request
+        put32(s.ram(0x3140), starting << 16 | (be32(s.ram(0x3140)) & 0xFFFF)), starting = 0;
+        control |= 2, regs[13] |= 0x40000000;
+        if (control & 0x20) flags |= 0x40000000;
+        return s.irq(INT_IPC, flags & regs[13]);
+    }
     if (control & 4) return s.schedule(E_IPC, s.hz() / 20000);  // the last answer wasn't seen yet
     if (replies.empty()) return;
     regs[2] = replies.front(), replies.pop_front(), control |= 4;
@@ -92,8 +118,16 @@ void System::Ipc::request(System &s, u32 a) {
     if (it->second.file) return answer(s, a, fs_file(s, it->second, cmd, a0, a1, a3, a4));
     if (cmd == 7) {  // vectors: a1 in, a2 out, at a3: address and length each
         auto vec = [&](u32 k) { const u8 *v = ram(a3 + 8 * k, 8); return std::pair<u32, u32>{be32(v), be32(v + 4)}; };
+        // Another program is started. If it's another version of the system itself, this one goes on, without an answer but with everything it had open
+        // closed. (A disc with several programs, when one starts another)
+        if (const u32 t = vec(0).first; d == "/dev/es" && a0 == 0x08 && s.is_ram(t, 8) && be32(s.ram(t)) == 1 && be32(s.ram(t) + 4) > 2) return restart(s, be32(s.ram(t) + 4));
         if (d == "/dev/es") return answer(s, a, es(s, a0, a1, a2, vec));
-        if (d == "/dev/di" && a0 == 0x8B) { memset(ram(vec(3).first, 0x20), 0, 0x20); return answer(s, a, 1); }  // (the partition's open already)
+        if (d == "/dev/di" && a0 == 0x8B) {  // the partition's open already. But what's said of it is looked at when one of the disc's programs starts another
+            const auto [to, n] = vec(3);
+            const std::vector<u8> t = about(s, (u64)be32(ram(vec(0).first, 32) + 4) << 2);
+            if (s.is_ram(to, n)) memset(s.ram(to), 0, n), memcpy(s.ram(to), t.data(), std::min<size_t>(t.size(), n));
+            return answer(s, a, 1);
+        }
         if (d == "/dev/fs") return answer(s, a, fs_vectors(s, a0, a1, a2, vec));
         if (d == "/dev/net/ncd/manage") {  // the network's settings: there are none, and nothing's plugged in
             for (u32 k = 0; k < a2; k++) if (const auto [to, n] = vec(a1 + k); n && s.is_ram(to, n)) memset(s.ram(to), 0, n);
@@ -107,9 +141,11 @@ void System::Ipc::request(System &s, u32 a) {
     } else if (cmd == 6) {  // in: a1, a2 bytes; out: a3, a4 bytes
         if (d == "/dev/stm/eventhook" && a0 == 0x1000) return;  // (answered when the console's buttons are pressed: never)
         if (d == "/dev/stm/immediate") {
-            if (a0 == 0x2001 || a0 == 0x2003) s.quit = true, s.end_slice();
+            if (a0 == 0x2001 || a0 == 0x2003) LOG("[ios] the console is to be %s\n", a0 == 0x2001 ? "started again" : "turned off"), s.quit = true, s.end_slice();
             return answer(s, a, 0);
         }
+        // (libraries of its last years try one past the disc's end, that only the drive of a console changed to read others would do)
+        if (d == "/dev/di" && a0 == 0x8D && s.is_ram(a1, 32) && be32(s.ram(a1) + 8) >= (s.ram(0x319C)[0] == 0x81 ? 0x7ED38000u : 0x46090000u)) return s.di_error = 0x00052100, answer(s, a, 2);
         if (d == "/dev/di" && (a0 == 0x71 || a0 == 0x8D) && s.disc && a4 && s.is_ram(a3, a4) && s.is_ram(a1, 32)) {
             const u8 *in = s.ram(a1);
             const u32 n = std::min(be32(in + 4), a4);
@@ -117,7 +153,8 @@ void System::Ipc::request(System &s, u32 a) {
             auto right = std::make_shared<std::atomic<bool>>(false);
             u8 *to = s.ram(a3);
             Disc *disc = s.disc;
-            reading.push_back({a, s.worker.post([=] { *right = disc->read(from, to, n); }), n, right});
+            const bool whole = a0 == 0x8D;  // (the disc as it is, partitions and all)
+            reading.push_back({a, s.worker.post([=] { *right = whole ? disc->whole(from, to, n) : disc->read(from, to, n); }), n, right});
             if (reading.size() == 1) disc_next(s);
             return;
         }
@@ -141,11 +178,20 @@ s32 System::Ipc::es(System &s, u32 what, u32 ins, u32, const std::function<std::
     auto out = [&](u32 k, u32 v) { const u32 p = vec(k).first; if (s.is_ram(p, 4)) put32(s.ram(p), v); };
     switch (what) {
         case 0x07: out(0, 0x02000001); return 0;                        // the console's number: a made up one
-        case 0x08: s.quit = true, s.end_slice(); return 0;              // another program is started
+        case 0x08: {                                                   // another program is started
+            const u32 p = vec(0).first;
+            if (s.is_ram(p, 8)) LOG("[ios] it starts %08x%08x\n", be32(s.ram(p)), be32(s.ram(p) + 4));
+            s.quit = true, s.end_slice();
+            return 0;
+        }
         case 0x20: out(0, title[0]); if (s.is_ram(vec(0).first + 4, 4)) put32(s.ram(vec(0).first + 4), title[1]); return 0;
         case 0x1D: { const u32 p = vec(1).first; if (s.is_ram(p, 32)) snprintf((char *)s.ram(p), 32, "/title/%08x/%08x/data", title[0], title[1]); return 0; }
         case 0x0C: out(1, 0); return 0;
+        case 0x12: out(1, 1); return 0;                                 // of any title, one ticket: what's asked for is there
+        case 0x13: { const auto [p, n] = vec(2); const u32 t = vec(0).first; if (n >= 0x18 && s.is_ram(p, n) && s.is_ram(t, 8)) memset(s.ram(p), 0, n), memcpy(s.ram(p) + 0x10, s.ram(t), 8); return 0; }
         case 0x0E: out(0, 0); return 0;
+        case 0x39: out(ins, about(s, 0).size()); return 0;
+        case 0x3A: { const std::vector<u8> t = about(s, 0); const auto [p, n] = vec(ins); if (s.is_ram(p, n)) memcpy(s.ram(p), t.data(), std::min<size_t>(n, t.size())); return 0; }
         case 0x16: out(2, 0); return 0;                                 // how often a title was played
         case 0x1B: { const auto [p, n] = vec(ins); if (n >= 0x18 && s.is_ram(p, n)) memset(s.ram(p), 0, n), put32(s.ram(p) + 0x10, title[0]), put32(s.ram(p) + 0x14, title[1]); return 0; }
     }
@@ -162,10 +208,12 @@ s32 System::Ipc::drive(System &s, u32 what, u32 in, u32 out, u32 room) {
         case 0x71: case 0x8D: {
             const u32 n = m ? std::min(be32(m + 4), room) : 0;
             s.worker.finish();
-            return o && s.disc && s.disc->read((u64)be32(m + 8) << 2, o, n) ? 1 : 2;
+            const u64 from = m ? (u64)be32(m + 8) << 2 : 0;
+            return o && s.disc && (what == 0x8D ? s.disc->whole(from, o, n) : s.disc->read(from, o, n)) ? 1 : 2;
         }
         case 0x88: case 0x7A: if (o && room >= 4) put32(o, what == 0x88 ? s.disc ? 2 : 1 : s.disc ? 0 : 1); return 1;
-        case 0xE0: if (o && room >= 4) put32(o, 0); return 1;
+        case 0xE0: if (o && room >= 4) put32(o, std::exchange(s.di_error, 0)); return 1;
+        case 0xA4: return s.di_error = 0x00052000, 2;                   // (its films' key: a game's disc has none)
         case 0x8A: case 0x86: case 0x8C: case 0xAB: case 0xE3: case 0x79: return 1;
     }
     LOG("[ios] /dev/di: %x\n", what);

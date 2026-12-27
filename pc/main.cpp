@@ -312,8 +312,8 @@ static int usage() {
          "  --shape F:S,...    from field F on a GameCube's picture is 0: 4:3, 1: 16:9 as it is, 2: 16:9 with more at the sides\n"
          "  --link             the picture and the controller to Toronja Link, on UDP port 28300\n"
          "  --remote           a Wii Remote with a Nunchuk instead of the controller\n"
-         "  --kind K           nunchuk, remote, sideways or classic, held as the console's full controller holds it: a b x y, l r (its ZL ZR), z (its R)\n"
-         "  --wii              the program is a Wii's\n"
+         "  --kind K           nunchuk, remote, sideways or classic, held as the console's full controller holds it: a b x y, l r (its ZL ZR), z (its R), swing (its L),\n"
+         "                     pl pr pd pu (its right stick); and joy: a Joy-Con instead, whose front goes where that stick says\n"         "  --wii              the program is a Wii's\n"
          "  --disc FILE        a disc in the drive of a program that isn't on it\n"
          "  --key FILE         the Wii's common key, 16 bytes, from your own console\n"
          "  --saves FOLDER     memory cards\n"
@@ -381,7 +381,7 @@ int main(int argc, char **argv) {
 #endif
     Host host;
     host.clock = 1700000000;  // (always the same, so that two runs are)
-    static const std::map<std::string, u32> names{{"ra", 0x100000}, {"rb", 0x200000}, {"r1", 0x400000}, {"r2", 0x800000}, {"plus", 0x1000000}, {"home", 0x2000000}, {"pl", 0x4000000}, {"pr", 0x8000000}, {"pd", 0x10000000}, {"pu", 0x20000000}, {"sl", 0x10000}, {"sr", 0x20000}, {"sd", 0x40000}, {"su", 0x80000}, {"a", Pad::A}, {"b", Pad::B}, {"x", Pad::X}, {"y", Pad::Y}, {"z", Pad::Z}, {"start", Pad::START}, {"up", Pad::UP},
+    static const std::map<std::string, u32> names{{"ra", 0x100000}, {"rb", 0x200000}, {"r1", 0x400000}, {"r2", 0x800000}, {"plus", 0x1000000}, {"home", 0x2000000}, {"pl", 0x4000000}, {"pr", 0x8000000}, {"pd", 0x10000000}, {"pu", 0x20000000}, {"swing", 0x40000000}, {"joy", 0x80000000}, {"sl", 0x10000}, {"sr", 0x20000}, {"sd", 0x40000}, {"su", 0x80000}, {"a", Pad::A}, {"b", Pad::B}, {"x", Pad::X}, {"y", Pad::Y}, {"z", Pad::Z}, {"start", Pad::START}, {"up", Pad::UP},
                                                   {"down", Pad::DOWN}, {"left", Pad::LEFT}, {"right", Pad::RIGHT}, {"l", Pad::L}, {"r", Pad::R}};
 #ifndef __aarch64__
     reference = true;  // (the translator makes AArch64 code)
@@ -594,6 +594,10 @@ int main(int argc, char **argv) {
             for (auto [from, to] : has) if (held & from) h.buttons |= to;
             h.stick[0][0] = held & 0x10000 ? -1 : held & 0x20000 ? 1 : 0, h.stick[0][1] = held & 0x40000 ? -1 : held & 0x80000 ? 1 : 0;
             h.stick[1][0] = held & 0x4000000 ? -1 : held & 0x8000000 ? 1 : 0, h.stick[1][1] = held & 0x10000000 ? -1 : held & 0x20000000 ? 1 : 0;
+            if (held & 0x40000000) h.buttons |= controls::L;
+            // (a Joy-Con that's moved: "joy" for as long as it's in somebody's hand, which goes where the right stick says; with "swing", a wheel)
+            static controls::Arm hand;
+            if (held & 0x80000000) hand.follow(h.stick[1][0], h.stick[1][1], held & 0x40000000, 0.005f, h.motion), h.points = true, h.stick[1][0] = h.stick[1][1] = 0, h.buttons &= ~controls::L;
             static const controls::Settings usual;
             if (controls::Hand o; other && other->hand(o)) h.add(o);
             return who.wii(usual, kind, h, p);

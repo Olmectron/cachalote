@@ -89,6 +89,7 @@ struct Gx {
     u8 tmem[1 << 20]{};                 // only palettes live here: textures are read where they are
     u32 texture_time = 0;               // goes up when the program says textures changed
     bool dirty_xf = true, dirty_bp = true, dirty_reg = true;  // the matrices and lights, the BP registers, the XF registers
+    u64 xf_new = ~0ull;  // which matrices and lights: 32 words a bit
     u32 draws = 0, vertices = 0, tellings = 0;  // tellings: the commands to tell the program something, which the Feeder counts too
     // A recording: the registers and the memory at one moment, then the commands from there on. What the translated code draws under an
     // emulated ARM64 processor, which has no OpenGL here, is seen by playing it on the PC's own.

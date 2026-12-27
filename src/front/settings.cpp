@@ -92,9 +92,11 @@ std::vector<Menu::Row> Menu::rows() const {
             add("Held as", one ? "A single Joy-Con" : "A full controller", R_HELD, 0, "A Joy-Con by itself has fewer buttons, so it has its own list.");
             const Actions a = actions(k);
             for (u32 j = 0; j < a.count; j++) add(a.list[j].name, asking == (int)j ? "Press them now..." : c.map[k][one][j] ? names(c.map[k][one][j]) : "-", R_ACTION, (int)j,
-                !strcmp(a.list[j].key, "next") ? "With fewer controllers here than players: it goes on to play the Game Boy Advance nobody holds, and then comes back. A touch on a screen does it too." : "Any of these does it. To choose them: A, and then press them all together.");
+                !strcmp(a.list[j].key, "next") ? "With fewer controllers here than players: it goes on to play the Game Boy Advance nobody holds, and then comes back. A touch on a screen does it too."
+                : !strcmp(a.list[j].key, "hold-swing") ? "While it's held, the stick chosen below swings the remote: a flick of it is a stroke. With no button for this, it always does." : "Any of these does it. To choose them: A, and then press them all together.");
             const Sticks w = sticks(k);
-            for (u32 j = 0; j < w.count; j++) add(w.list[j].name, k_sticks[c.stick[k][j]], R_STICK, (int)j, "The stick that moves it.");
+            for (u32 j = 0; j < w.count; j++) add(w.list[j].name, k_sticks[c.stick[k][j]], R_STICK, (int)j,
+                strcmp(w.list[j].key, "swing") ? "The stick that moves it." : "For games played by moving the remote, without moving anything: its front goes where the stick goes, down to the floor and up to the sky.");
             add("Every button back to its own", sure == R_KIND_USUAL ? "done" : "press A", R_KIND_USUAL, 0, "This controller's buttons and sticks go back to what they were at first.");
             break;
         }

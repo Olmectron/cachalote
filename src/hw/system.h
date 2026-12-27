@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../disc/disc.h"
+#include "miis.h"
 #include "still.h"
 #include "store.h"
 #include "stream.h"
@@ -43,6 +44,8 @@ struct WiiPad {  // a Wii Remote, and what's plugged into it
     float stick_x = 0, stick_y = 0;                 // the Nunchuk's, or the Classic Controller's left one
     float right_x = 0, right_y = 0;                 // and its right one
     float force[3]{0, 0, 1}, nunchuk_force[3]{0, 0, 1};  // in g, to the left, back and up: at rest, face up
+    float turn[3]{};                                // turns a second, for its Motion Plus: its front up, its top to the right, its front to the left
+    bool sensing = false;                           // told, not said: that Motion Plus is being used
 };
 
 struct Picture {  // what the video interface shows
@@ -59,6 +62,7 @@ struct Host {
     std::function<void(const char *text, u32 n)> console;    // what programs write to the serial console
     s64 clock = 0;                                           // the time it starts at, in seconds since 1970; 0: now's
     s64 ahead = 0;                                           // and what the clock on the wall is ahead of Greenwich's, for now's
+    std::vector<Mii> miis;                                   // the console's, for the programs that ask for them; none: some of our own
     std::string saves;                                       // a folder for memory cards, settings and the Wii's memory; none: nothing kept
 };
 
@@ -118,6 +122,7 @@ struct System {
     u32 read(u32 addr, u32 size);
     void write(u32 addr, u64 v, u32 size);
     void code_changed(u32 addr);
+    void code_forgotten();  // none was told, any may have
     void end_slice();
     void end_slice_at(u64 t);  // no later than then
 
@@ -131,6 +136,8 @@ struct System {
 
     struct Range { u32 lo, hi; };
     std::vector<Range> text;
+    bool text_gone = false;  // it isn't what it was: another program may start
+    bool another_program();  // of the disc's, at its start
     u32 entry = 0;
     u32 frames = 0;
     FILE *trace = nullptr;  // with the reference: every call, indented by the stack's depth

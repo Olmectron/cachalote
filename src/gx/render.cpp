@@ -32,23 +32,23 @@ u64 hash_bytes(const u8 *p, u32 n, u64 h = 0x9E3779B97F4A7C15ull) {
 }
 
 // A quarter of it, in strips of 128 bytes
-u64 hash_quarter(const u8 *p, u32 n, u32 which) {
+u64 hash_part(const u8 *p, u32 n, u32 which, u32 of) {
     u64 h = 1;
-    for (u32 at = 128 * which; at < n; at += 512) h = hash_bytes(p + at, std::min(128u, n - at), h);
+    for (u32 at = 128 * which; at < n; at += 128 * of) h = hash_bytes(p + at, std::min(128u, n - at), h);
     return h;
 }
 
 struct FrontRenderer final : Renderer {
     const std::unique_ptr<Painter> painter;
     std::unique_ptr<Packet> packet = std::make_unique<Packet>();
-    Uniforms uniforms;
+    Uniforms uniforms, told;  // now, and what the packet's made of
+    bool fills = false;
     ShaderKey keys[2];
     bool was_at_once = false;      // the first of them is with the constant alpha
     bool stale[2] = {true, true};  // the registers changed since each key was made
-    bool new_picture = true;
     u32 frame = 0, copy_count = 0;
 
-    struct Tex { u32 id = 0; u64 hash = 0; u32 checked = ~0u, used = 0, bytes = 0, same = 0; u64 quarters[4]{}; };  // same: how many times in a row it was found as it was
+    struct Tex { u32 id = 0; u64 hash = 0; u32 checked = ~0u, used = 0, bytes = 0, same = 0; u64 quarters[4]{}, eighths[8]{}; };  // same: how many times in a row it was found as it was
     struct KeyHash { size_t operator()(const TextureKey &k) const { return hash_bytes((const u8 *)&k, sizeof k); } };
     std::unordered_map<TextureKey, Tex, KeyHash> cache;
     std::vector<u32> free_ids;
@@ -70,7 +70,9 @@ struct FrontRenderer final : Renderer {
     Wide wider;
     // One packet, and what comes back empty: it, or another if it's kept for the pictures in between
     std::unique_ptr<Packet> paint_one(std::unique_ptr<Packet> p) {
-        wider.on = widen, wider.before(*p);
+        wider.on = widen;
+        if (wider.works() || between || !painter->by_changes) p->whole();
+        wider.before(*p);
         if (!between) return painter->paint(*p), p->clear(), std::move(p);
         middle.before(*p), painter->paint(*p);
         middle.late = late, p = middle.after(std::move(p), [&](const Packet &q) { painter->paint(q); });
@@ -177,15 +179,20 @@ struct FrontRenderer final : Renderer {
             x.checked = g.texture_time;
             if (!s.is_ram(k.addr, x.bytes)) return bind(t, 0, false, g, false);
             // One that hasn't changed for a while is looked at by quarters, a different one each time: what changes a texture seldom leaves a
-            // quarter of it alone, and never four
-            const u32 which = x.same & 3;
-            if (x.same >= 36) {
+            // quarter of it alone, and never four. After five seconds, by eighths
+            const u32 which = x.same & 3, eighth = x.same & 7;
+            const u8 *const from = s.ram(k.addr);
+            if (x.same >= 300 && x.bytes >= 4096) {
+                g_spent.hashed += x.bytes / 8;
+                if (hash_part(from, x.bytes, eighth, 8) == x.eighths[eighth]) return x.same++, bind(t, x.id, false, g, k.levels > 1);
+            } else if (x.same >= 36) {
                 g_spent.hashed += x.bytes / 4;
-                if (hash_quarter(s.ram(k.addr), x.bytes, which) == x.quarters[which]) return x.same++, bind(t, x.id, false, g, k.levels > 1);
+                if (x.same >= 292) x.eighths[eighth] = hash_part(from, x.bytes, eighth, 8);
+                if (hash_part(from, x.bytes, which, 4) == x.quarters[which]) return x.same++, bind(t, x.id, false, g, k.levels > 1);
             }
-            const u64 h = hash_bytes(s.ram(k.addr), x.bytes) | 1;
+            const u64 h = hash_bytes(from, x.bytes) | 1;
             x.same = h == x.hash && x.same < 36 ? x.same + 1 : 0;
-            if (x.same > 32) x.quarters[which] = hash_quarter(s.ram(k.addr), x.bytes, which);
+            if (x.same > 32) x.quarters[which] = hash_part(from, x.bytes, which, 4);
             g_spent.hashed += x.bytes;
             if (h != x.hash) {
                 x.hash = h;
@@ -198,7 +205,7 @@ struct FrontRenderer final : Renderer {
                 add(Op::UPLOAD, packet->uploads.size());
                 packet->uploads.push_back({x.id, k.width, k.height, k.format, k.levels, k.tlut_format, (u32)packet->raw.size(), (u32)packet->raw.size() + x.bytes});
                 u8 *raw = packet->raw.add(x.bytes + colors);
-                memcpy(raw, s.ram(k.addr), x.bytes);
+                memcpy(raw, from, x.bytes);
                 if (colors) memcpy(raw + x.bytes, tlut, colors);
             }
         }
@@ -220,10 +227,12 @@ struct FrontRenderer final : Renderer {
         for (u32 t = 0; t < 8; t++) if (used >> t & 1) texture(g, t);
         if (g.dirty_bp || g.dirty_reg) stale[0] = stale[1] = true;
         s32 changed = -1;
-        if (new_picture || g.dirty_xf || g.dirty_bp || g.dirty_reg) {  // (each picture brings its own: the painter's memory is used again)
-            new_picture = false;
-            fill_uniforms(g, uniforms, g.dirty_xf, g.dirty_bp || g.dirty_reg), g.dirty_xf = g.dirty_bp = g.dirty_reg = false;
-            changed = packet->uniforms.size(), packet->uniforms.push_back(uniforms);
+        if (packet->changes.from.empty() || g.dirty_xf || g.dirty_bp || g.dirty_reg) {
+            const u64 matrices = g.dirty_xf ? std::exchange(g.xf_new, 0) : 0;
+            const bool registers = g.dirty_bp || g.dirty_reg;
+            fill_uniforms(g, uniforms, matrices, registers), g.dirty_xf = g.dirty_bp = g.dirty_reg = false;
+            changed = packet->changes.from.size(), packet->changes.add(uniforms, told, matrices, registers);
+            fills = std::fabs(uniforms.view[0]) > 0.75f && std::fabs(uniforms.view[1]) > 0.6f;
         }
         if (tell()) {
             g.share.all();
@@ -248,7 +257,7 @@ struct FrontRenderer final : Renderer {
             LOG(", alpha test %x, fog %x\n", g.bp[0xF3], g.bp[0xF1]);
         }
         Draw d{gen, z, blend, g.bp[0x42], g.bp[0x43], {g.bp[0x20], g.bp[0x21], g.bp[0x59]}, {g.xf_reg[0x1F], g.xf_reg[0x1C]}, g.mode, g.layout.mask, g.layout.size,
-               (u32)g.vb_from, (u32)(g.vb.size() - g.vb_from), (u32)g.ib_from, (u32)(g.ib.size() - g.ib_from), {-1, -1}, changed, false, used};
+               (u32)g.vb_from, (u32)(g.vb.size() - g.vb_from), (u32)g.ib_from, (u32)(g.ib.size() - g.ib_from), {-1, -1}, changed, false, used, fills};
         // (what isn't blended has no other use for its own alpha: the constant is written with the color)
         const bool constant = (d.pixel & 7) == 1 && blend >> 4 & 1 && d.alpha >> 8 & 1, at_once = constant && !(blend & 0x803);
         d.constant = constant && !at_once;
@@ -265,7 +274,7 @@ struct FrontRenderer final : Renderer {
     // (the vertices are made where the packet that takes them will have them; it leaves its own empty ones)
     void send_drawn(Gx &g, bool picture = false) {
         g.share.all();
-        packet->vb.swap(g.vb), packet->ib.swap(g.ib), new_picture |= picture;
+        packet->vb.swap(g.vb), packet->ib.swap(g.ib);
         send(picture);
         g.vb.clear(), g.ib.clear(), g.vb_from = g.ib_from = 0;
     }
@@ -289,7 +298,7 @@ struct FrontRenderer final : Renderer {
             new_one = true;
             same_way = way == last_way && v >> 11 & 1 ? same_way + 1 : 0, last_way = way, way = 0;
             skipping = hurry && same_way >= 8 && !left_out, skipped += skipping;
-            if (between) keys[0].n = keys[1].n = 0, stale[0] = stale[1] = new_picture = true;  // (each picture must stand by itself)
+            if (between) keys[0].n = keys[1].n = 0, stale[0] = stale[1] = true;  // (each picture must stand by itself)
         }
         if (left_out) {
             if (Copy &c = copies[to]; c.stride) c.old = true, c.used = frame, c.hash = sample_hash(g.sys, to, stride, lines);

@@ -16,16 +16,72 @@ static void plug(Ipc::Remote &r) {
     for (u32 k = 0; k < 14; k++) sum += c[k];
     c[14] = sum, c[15] = sum + 0x55, memcpy(c + 16, c, 16), memcpy(r.extension + 0xFA, id[r.plugged], 6);
 }
+// The Motion Plus: every remote has one here. It's asleep, at A6, until FE is written: then it takes the place of what's plugged in, at A4, and says how
+// fast the remote turns; what's plugged in is heard through it, every other time.
+constexpr u32 STILL = 0x8000, FAST = 0x4800, SLOW = 0x3C00;  // of 16 bits: not turning, and what's added at 1200 degrees a second, or at 270 when it's told finely
+static void motion_is(Ipc::Remote &r, u8 how) {
+    u8 *m = r.motion;
+    const u8 id[6] = {0, 0, (u8)(how ? 0xA4 : 0xA6), 0x20, how, 5};
+    r.woken = how, r.behind = false, memcpy(m + 0xFA, id, 6);
+    if (m[0x2C] != 1200 / 6) {  // as the maker measures each: around its top, its front and its side, twice, and a sum of it all
+        for (u32 k = 0; k < 2; k++) {
+            u8 *c = m + 0x20 + 16 * k;
+            for (u32 j = 0; j < 3; j++) put16(c + 2 * j, STILL), put16(c + 6 + 2 * j, STILL + (k ? SLOW : FAST));
+            c[12] = (k ? 270 : 1200) / 6, c[13] = 0x0B;
+        }
+        u32 sum = ~0u;
+        for (u32 k = 0; k < 28; k++) {
+            sum ^= m[0x20 + k + (k < 14 ? 0 : 2)];
+            for (u32 j = 0; j < 8; j++) sum = sum >> 1 ^ (sum & 1 ? 0xEDB88320 : 0);
+        }
+        put16(m + 0x2E, ~sum >> 16), put16(m + 0x3E, ~sum);
+    }
+    memcpy(m + 0x40, r.extension + 0x20, 16);
+}
+// Programs make sure it's a real one: it shows a number, is told 0 or 1, and shows a root of that number, or of its product with another one that's
+// the maker's (what's left of them, divided by a third). Only a real one has the root of the maker's; a number that fits is easily made by whoever
+// knows which of the two will be asked. Here that's known late: the number, which fits a 1, is changed for a 0 where the program keeps it.
+// F7 tells how far it is: 2 when it has just woken up (one that isn't there yet is taken for one left half way, and put to sleep), 14 with its number
+// ready, 26 with the root.
+static const u8 k_root[64] = {0x5B, 0x39, 0x35, 0x17, 0x8D, 0xAC, 0xE9, 0x81, 0x3C, 0xEE, 0xF5, 0x5C, 0xFD, 0x97, 0x37, 0x9C, 0xA6, 0xF7, 0x21, 0xF2, 0xAE, 0xA3, 0x6D, 0x08, 0x46, 0x57, 0xD3, 0xDF, 0xD5, 0x1E, 0xFA};
+static const u8 k_shown[64] = {0x18, 0x95, 0xD9, 0x24, 0x4B, 0xE3, 0x46, 0x44, 0x0F, 0x9E, 0x43, 0x70, 0x3E, 0x5A, 0x9B, 0xE0, 0x9E, 0x7A, 0x59, 0xC9, 0x7B, 0xDA, 0x37, 0x20, 0x48, 0xE8, 0x8D, 0x88, 0x77, 0xA2, 0x8C, 0x16,
+                               0xCB, 0x91, 0x9F, 0xF4, 0xCE, 0xE9, 0x59, 0xB8, 0xF6, 0xF5, 0x98, 0x58, 0xFE, 0x23, 0xB0, 0xDB, 0x02, 0xC0, 0x3D, 0xDC, 0x33, 0xEF, 0xDE, 0x31, 0x40, 0x32, 0x01, 0x0E, 0x61, 0x01, 0x69, 0x75};
+static void show_other(System &s) {
+    u8 square[64], was[64], is[64];
+    for (u32 k = 0, carry = 0; k < 64; k++) {
+        for (u32 j = 0; j <= k; j++) carry += k_root[j] * k_root[k - j];
+        square[k] = carry, carry >>= 8;
+    }
+    for (u32 k = 0; k < 64; k++) was[k] = k_shown[k ^ 3], is[k] = square[k ^ 3];  // (kept as words)
+    u32 n = 0;
+    for (auto [from, size] : {std::pair<u32, u32>{0, 0x01800000}, {0x10000000, 0x04000000}})
+        for (u32 a = from; a < from + size; a += 4) if (s.mem[a] == was[0] && !memcmp(s.mem + a, was, 64)) memcpy(s.mem + a, is, 64), n++;
+    if (!n) LOG("[remote] the number its Motion Plus showed isn't in memory\n");
+}
+void Ipc::motion_hears(System &s, Remote &r, u32 at, u8 v) {
+    u8 *m = r.motion;
+    if (at == 0xFE && (v == 4 || v == 5 || v == 7)) {
+        const bool was = r.woken;
+        motion_is(r, v);
+        if (!was) memcpy(m + 0x50, k_shown, 64), m[0xF7] = 2, r.preparing = 200, r.tell_state = true, r.mode = 0;
+    } else if (at == 0xF0 && v == 0x55 && r.woken) motion_is(r, 0), r.tell_state = true, r.mode = 0;
+    else if (at == 0xF1 && r.woken) {
+        if (!v) show_other(s);
+        memcpy(m + 0x50, k_root, 64), m[0xF7] = 0x1A;
+    }
+}
 static u8 *remote_memory(Ipc::Remote &r, u32 a) {
     // the calibration the maker leaves in each: where the camera saw four lights (here just around its middle, 512 and 384), and the
     // accelerometer's zero and one, each twice
     if (r.eeprom[0x16] != 0x82) {
         static const u8 camera[11] = {0x83, 0x9B, 0x8B, 0x7D, 0x9B, 0x7D, 0x65, 0x30, 0x83, 0x65, 0x10}, still[10] = {0x82, 0x82, 0x82, 0x15, 0x9C, 0x9C, 0x9E, 0x38, 0x40, 0x3E};
+        motion_is(r, 0);
         memcpy(r.eeprom, camera, 11), memcpy(r.eeprom + 11, camera, 11), memcpy(r.eeprom + 0x16, still, 10), memcpy(r.eeprom + 0x20, still, 10);
     }
     if (!(a >> 24 & 4)) return a % 0x1000000 < 0x1700 ? r.eeprom + (a & 0x1FFF) : nullptr;
     switch (a >> 16 & 0xFE) {
-        case 0xA4: return r.plugged ? r.extension + (a & 255) : nullptr;
+        case 0xA4: return r.woken ? r.motion + (a & 255) : r.plugged ? r.extension + (a & 255) : nullptr;
+        case 0xA6: return r.woken ? nullptr : r.motion + (a & 255);
         case 0xA2: return r.speaker + (a & 255);
         case 0xB0: return r.camera + (a & 255);
     }
@@ -76,7 +132,9 @@ void Ipc::remote_hears(System &s, Remote &r, const u8 *p, u32 n) {
                 if ((a & 255) == 0xF0) r.secret = false;
                 if ((a & 255) + k == 0x50 && r.extension[0xF0] == 0xAA) cipher(s, r);
             }
-            return heard(to ? 0 : 7);
+            heard(to ? 0 : 7);
+            if (to >= r.motion && to < r.motion + 256) for (u32 j = 0; j < k; j++) motion_hears(s, r, (a + j) & 255, p[6 + j]);
+            return;
         }
         case 0x17: {
             if (n < 7) return;
@@ -91,6 +149,7 @@ void Ipc::remote_hears(System &s, Remote &r, const u8 *p, u32 n) {
                 remote_send(s, r, v), a += k, left -= std::min(left, k);
                 if (!from) return;
             } while (left);
+            if (r.preparing && p[2] == 0xA4 && p[4] <= 0xF7 && p[4] + (p[5] << 8 | p[6]) > 0xF8) r.preparing = 1;  // (it has been seen: no need to keep it waiting)
             return;
         }
         case 0x18: if (n > 2) remote_speaks(r, p + 2, std::min<u32>({(u32)p[1] >> 3, 20, n - 2})); return;
@@ -135,10 +194,14 @@ void Ipc::remote_says(System &s, Remote &r, const WiiPad &now) {
     remote_memory(r, 0);
     u8 b[2];
     buttons(now, b);
-    if (plugged) r.plugged = now.plugged, plug(r), r.tell_state = true, r.mode = 0;  // (what it says changes: it stops until it's asked again)
+    if (plugged) {
+        r.plugged = now.plugged, plug(r), memcpy(r.motion + 0x40, r.extension + 0x20, 16);
+        if (!r.woken) r.tell_state = true, r.mode = 0;  // (what it says changes: it stops until it's asked again)
+    }
+    if (r.preparing && !--r.preparing) r.motion[0xF7] = 0x0E;
     if (r.tell_state) {
         r.tell_state = false;
-        return remote_send(s, r, {0x20, b[0], b[1], (u8)(r.lights << 4 | (r.camera_on ? 8 : 0) | (r.speaks ? 4 : 0) | (r.plugged ? 2 : 0)), 0, 0, 0xC0});
+        return remote_send(s, r, {0x20, b[0], b[1], (u8)(r.lights << 4 | (r.camera_on ? 8 : 0) | (r.speaks ? 4 : 0) | (r.plugged || r.woken ? 2 : 0)), 0, 0, 0xC0});
     }
     if (r.mode < 0x30 || (!r.often && !other && r.mode == 0x30)) return;
     r.changed = false;
@@ -180,8 +243,29 @@ void Ipc::remote_says(System &s, Remote &r, const WiiPad &now) {
             const u32 x = g(now.nunchuk_force[0], 0x80, 0xB3), y = g(now.nunchuk_force[1], 0x80, 0xB3), z = g(now.nunchuk_force[2], 0x80, 0xB3);
             e[0] = stick(now.stick_x), e[1] = stick(now.stick_y), e[2] = x >> 2, e[3] = y >> 2, e[4] = z >> 2, e[5] = (z & 3) << 6 | (y & 3) << 4 | (x & 3) << 2 | (now.c ? 0 : 2) | (now.z ? 0 : 1);
         }
-        for (u32 k = 0; k < part[2]; k++) v.push_back(r.plugged ? told(r, k, k < 6 ? e[k] : 0) : 0xFF);
-        memcpy(r.extension, e, 6);
+        if (r.woken) {
+            const bool behind = r.woken != 4 && r.plugged;
+            if (behind && (r.behind = !r.behind)) {  // a few of its last bits give their places to what tells who's speaking
+                if (r.plugged == WiiPad::CLASSIC) e[0] = (e[0] & 0xFE) | (e[5] & 1), e[1] = (e[1] & 0xFE) | (e[5] >> 1 & 1), e[4] |= 1, e[5] &= 0xFC;
+                else e[5] = (e[4] << 7 & 0x80) | (e[5] >> 1 & 0x40) | (e[5] & 0x20) | (e[5] << 1 & 0x10) | (e[5] & 3) << 2, e[4] |= 1;
+            } else {
+                const float around[3] = {-now.turn[2], -now.turn[1], now.turn[0]};
+                u32 t[3];
+                bool fine[3];
+                for (u32 k = 0; k < 3; k++) {
+                    const float d = around[k] * 360;
+                    fine[k] = std::fabs(d) < 500;
+                    t[k] = (u32)std::clamp((int)std::lrint((STILL + d * (fine[k] ? SLOW / 270.0f : FAST / 1200.0f)) / 4), 0, 0x3FFF);
+                }
+                e[0] = t[0], e[1] = t[1], e[2] = t[2];
+                e[3] = t[0] >> 8 << 2 | fine[0] << 1 | fine[2], e[4] = t[1] >> 8 << 2 | fine[1] << 1 | behind, e[5] = t[2] >> 8 << 2 | 2;
+            }
+            for (u32 k = 0; k < part[2]; k++) v.push_back(k < 6 ? e[k] : 0);
+            memcpy(r.motion, e, 6);
+        } else {
+            for (u32 k = 0; k < part[2]; k++) v.push_back(r.plugged ? told(r, k, k < 6 ? e[k] : 0) : 0xFF);
+            memcpy(r.extension, e, 6);
+        }
     }
     remote_send(s, r, v);
 }

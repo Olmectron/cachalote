@@ -40,7 +40,7 @@ constexpr u32 spr_off(u32 n) {
         case SPR_CTR: return OFF(ctr);
         case SPR_SRR0: return OFF(srr0);
         case SPR_SRR1: return OFF(srr1);
-        case SPR_SPRG0: case SPR_SPRG0 + 1: case SPR_SPRG0 + 2: case SPR_SPRG0 + 3: case SPR_HID0: case SPR_HID2: case SPR_DMAU: return OFF(spr) + 4 * n;
+        case SPR_SPRG0: case SPR_SPRG0 + 1: case SPR_SPRG0 + 2: case SPR_SPRG0 + 3: case SPR_HID2: case SPR_DMAU: return OFF(spr) + 4 * n;
     }
     if ((n & ~15u) == 528 || (n & ~15u) == 560) return OFF(spr) + 4 * n;  // (the memory's blocks: a program reads one a million times to pass the time)
     return n >= SPR_GQR0 && n < SPR_GQR0 + 8 ? OFF(gqr) + 4 * (n - SPR_GQR0) : ~0u;
@@ -1756,6 +1756,7 @@ void call(Tr &t, u32 field) { t.e(ldrx(T1, CTX, field)), t.e(BLR | T1 << 5); }
 
 void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     k.rw = rw, k.rx = rx, k.cap = cap, k.size = 0;
+    if (k.pages) for (u32 p = 0; p < 1u << 18; p++) if (k.pages[p] != k.none) free(k.pages[p]);
     if (!k.pages) {
         k.none = (u32 *)calloc(1024, 4);
         k.pages = (u32 **)malloc(sizeof(u32 *) << 18);
@@ -1764,7 +1765,7 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         u8 *const room = (u8 *)calloc(1, 3 * 8192);
         k.ring = (u64 *)(((uintptr_t)room + 8191) & ~(uintptr_t)8191) + 1024, k.ring[-2] = ~0ull;
     }
-    for (u32 p = 0; p < 1u << 18; p++) k.pages[p] = k.none;  // (what was there before stays: only tests start twice)
+    for (u32 p = 0; p < 1u << 18; p++) k.pages[p] = k.none;
     k.units.clear(), k.in_page.clear(), k.sites.clear();
     memset(k.ring, 0xFF, 4096);
     Tr t{k, nullptr, 0, 0, 0, (u32 *)rw, (u32 *)rw, (u32 *)(rw + cap)};

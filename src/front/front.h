@@ -29,6 +29,7 @@ struct FrontHost {
     std::function<bool(const icon::Shortcut &s, const std::vector<u32> &picture, std::string &why)> put_icon;
     std::function<bool(u64 id, std::string &why)> take_icon;
     std::function<void(std::string &name, const char *what)> type;  // the console's keyboard
+    std::function<void()> miis;                              // the console's own editor of Miis
     std::function<std::unique_ptr<icon::Net>()> net;         // null: it isn't on the internet
     std::function<float()> filter_cost;                      // ms the graphics chip took to show the last picture; 0: not measured since something changed
 };

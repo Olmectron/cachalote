@@ -59,6 +59,20 @@ happens. Its places are remembered, so the next times it's seen at once. Such ro
 there's anything to load. In a game of the list that was 9 ms of each field, in another's fights 12. The first round may differ from the rest in a flag that nobody reads, so the state it's
 compared with is taken anew after 64 instructions, 128, 256...
 
+- *Loops that look at the clock*, to give up after so long. What they make of the time differs in each round, so they never come back to the same. Such a round is done again as if
+  some lines of the picture had gone by, and once more with the registers that may hold the time spoilt: if both come back to the same, nothing depends on them till then, and that
+  much is saved; twice as much is tried the next time
+- *Words that change by themselves*, and may be nobody's: registers an interrupt left where a thread keeps its own. One is tried with another number in it, with the one it had before,
+  with 0 and with all its bits; if the round goes on in all four, it isn't looked at again. With just any other number it wasn't enough: a program waited for its count of pictures on their way
+  to be 0, went on waiting with nearly every number but that one, and was left asleep for two fields when it came. It went at thirty pictures a second for the rest of the game, in two runs of five.
+  And since a word may matter only when another says so, those are tried again whenever a round is looked for. The doubts are tried one by one, and only those that change something
+  are blamed: tried all at once, a guilty one took the innocent with it
+- *The same wait with other values.* What it reads may take turns among a few: whose the floating point registers are, for one. The last sixteen rounds are remembered, several of them maybe of
+  the same place, and the one that fits what's there now is taken. With one form of each, a program looked for its waits 15 times a field, 3.4 ms; with several, 2 times, and 1.1 ms
+- *After an interrupt* the program comes back, as a rule, to the same wait. The place where the round starts is left without code meanwhile, so it's seen on arriving there, with
+  nothing to go through. The floating point registers aren't compared if the round doesn't use them: they may be another thread's by then. With both, looking for the waits of a game that has
+  thousands of interrupts a second went from 3 ms a field to 0.6
+
 ## The hardware
 
 Not emulated below what programs can see:
@@ -155,6 +169,8 @@ Measured on a Switch 2 in a race of 450 draws and 67000 vertices a field; the fi
 
 - **Vertices** are read by columns: one part of all of a primitive's vertices at a time, by a function made for its format, count and kind of
   index (`Plan`, `Column` in gx.h). A plan is kept until the program changes the format.
+- **Uniforms go as changes** (`Changes`). A draw's are 4 KB, of which some hundreds of bytes are new. Written whole by one core and read by another, those of 1500 draws were a third of
+  the painter's time; now a packet has the first ones whole and then only what's new, and deko3d has one buffer that's changed on the way between draws. 18 ms a picture went to 15
 - **OpenGL** gets vertices, indexes and uniforms through rings that stay mapped (`Stream`), and is told only what changed. A texture unit is
   looked at again only when its registers, the textures' time or the frame buffer's copies changed. Now 8 ms for graphics.
 - **Programs.** The driver makes what the chip runs at the first draw, some 30 ms each. `programs.bin` in the game's folder has the keys of
@@ -201,7 +217,10 @@ Measured on a Switch 2 in a race of 450 draws and 67000 vertices a field; the fi
 
   To tell of a token only what was sent until then must have been read, not all.
 - **Textures** may change without a word, so those a picture uses are looked at in each. One that was the same 36 times in a row is looked at
-  by quarters, in strips, a different one each time.
+  by quarters, in strips, a different one each time; after five seconds, by eighths. (An island seen from the sky: 1100 KB of them a picture, 555 so)
+- **A picture made to be a texture is waited for the first times.** The reader reads the program's memory after it's been told to, and some programs use the
+  same piece again without waiting, trusting the chip to have drawn already: six faces made in a row had the eyes of none. So a copy to an address that
+  wasn't being copied to field after field makes the program wait for the reader; one that is, as most effects are, doesn't
 
 So on the console: the program on one core, reading its commands on another, painting on a third with the disc and the saves. The Switch 1 went
 from 33-37 fields a second to 51-57 in the race, and from 30-32 to 57-60 in a light fight, with this and a lighter translation.
@@ -374,8 +393,17 @@ over a recorded picture. On the console, the arguments `front` and the same list
   is written to the game's settings when its name goes, not at each press
 - the remote's accelerometer is the Switch's, turned to how a remote is held; its camera sees two points where the sensor bar would be, turned as the remote is. A
   touch puts them so that the program works out that place on the screen. By motion, fifteen degrees go from the middle to the edge
+- a remote swung by a stick is an arm (`controls::Arm`): the stick says where the hand goes, it gets there in a few hundredths of a second, and what the remote's
+  meters would feel is worked out from its turning: gravity, what pulls outwards, and what pushes when it starts and stops. It goes on through the same
+  code as a real controller's sensors. They're read 200 times a second, as often as a remote tells: at 60 a stroke was three readings, and wasn't one
+- the Motion Plus (`remote.cpp`) is at A6 while it sleeps, and in the extension's place once it's woken, with what's plugged into it every other report. It's
+  asked to prove it's a real one by the console maker's library: it shows a number, is told 0 or 1, and shows a root that only fits if the number was made for
+  what it was told. Just woken it isn't ready for a moment, and must say so (F7): one that's ready at once is taken for one another program left half way, and
+  put to sleep. Its three speeds are 14 bits each, slow or fast
 - what's plugged into a remote speaks in cipher if the program asks: it writes a key, and what's sent must be undone with two tables made from it. The
   maker's library keeps key and tables together in its memory, before sending the key; they're read there
+- **Miis** are the Switch's (`miis.cpp`): those made on it, or the six it always has, are written in the file the Wii's own programs look for them in, each turned into the Wii's 74 bytes. The
+  Switch has more hair, eyes, mouths and colors than the Wii, and the nearest takes their place. The console's own editor is opened from the list's settings
 - the remote's speaker: reports of 20 bytes, samples of four bits each a step from the one before, some 6000 a second by its registers. The library's mixer makes that
   sound itself: each voice has a volume for each remote (`ax_sound.cpp`). What comes is mixed with the rest at 0.6 of its level (`Ipc::speakers`)
 - `src/input/link` is Toronja Link's other end: the picture at 640 by 480, as JPEG, some 26 a second; the sound; and what's held there, which joins a player's. The
@@ -396,6 +424,11 @@ over a recorded picture. On the console, the arguments `front` and the same list
 Programs load modules over other modules, and say so with `icbi`, a line of 32 bytes at a time. Each unit of translated code keeps the words
 it was made from. If one line of them is different, the whole unit goes: a block goes on from a line that's the same into one that isn't, and
 blocks of a unit jump to each other without asking. (Forgetting the lines alone left old code behind: a program stopped once in some runs.)
+
+**A disc with several programs.** One starts another by loading it over itself, on a GameCube, or by asking the system to start again, on a Wii. It throws away the whole instruction
+cache first (HID0), and then every unit whose words aren't in memory any more is forgotten. If that's more than a megabyte of code, the disc's programs are compared with what's in memory, and the
+one that's there is translated whole, as at the start: 2.5 s. What a Wii program is told by the system on the way (the title's papers, the partition's) is made from the disc's own (`ios.cpp`); and
+its library reads a bit past the disc's end, to see that the drive says no.
 
 ## One game on several consoles
 

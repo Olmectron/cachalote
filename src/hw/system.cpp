@@ -136,7 +136,9 @@ void System::run_until(u64 t) {
                 continue;
             }
             const u64 t0 = code_at(code, cpu.pc) ? 0 : ticks_now();
+            if (t0 && still.comes_back(*this)) { cpu.cycles = -1; break; }
             if (static bool told = false; t0 && !told && (cpu.pc & 0x1FFFFFFF) < 0x100) told = true, LOG("[lost]\n"), tell_state();  // (no code is ever there)
+            if (t0 && text_gone && another_program()) text_gone = false, still.let_go(code), still = Still(), translate_all();
             if (!code_at(code, cpu.pc) && !translate_from(code, mem, cpu.pc)) {
                 LOG("[code] its memory is full: the program is translated again\n");
                 translate_all();
@@ -162,7 +164,7 @@ void System::run_frame() {
 
 // ---- exceptions and interrupts
 void System::exception(u32 v) {
-    still.happened();
+    still.happened(*this);
     cpu.srr0 = v == 0xC00 ? cpu.pc + 4 : cpu.pc;
     cpu.srr1 = cpu.msr & 0x87C0FFFF;
     cpu.msr &= ~(MSR_EE | MSR_PR | MSR_FP | MSR_IR | MSR_DR | MSR_RI | 0x0D00);
@@ -193,6 +195,7 @@ void sys_set_decrementer(Cpu &c, u32 v) {
 void sys_syscall(Cpu &c) { system_of(c).exception(0xC00); }
 void sys_check_interrupts(Cpu &) {}  // (run_until looks after each return, and the reference after each instruction)
 void sys_code_changed(Cpu &c, u32 a) { system_of(c).code_changed(a); }
+void sys_code_forgotten(Cpu &c) { system_of(c).code_forgotten(); }
 void sys_illegal(Cpu &c, u32 inst) {
     System &s = system_of(c);
     static u32 told = 0;
@@ -211,6 +214,7 @@ void sys_locked_dma(Cpu &c) {
 }
 
 void System::code_changed(u32 a) {
+    still.let_go(code);
     if (reference || code.pages[(a & PHYS) >> 12] == code.none) return;
     a &= PHYS & ~31u;
     std::vector<u32> &here = code.in_page[a >> 12];
@@ -222,9 +226,49 @@ void System::code_changed(u32 a) {
         const u32 from = std::max(a, lo), to = std::min(a + 32, lo + n);
         if (!memcmp((u8 *)u.words.data() + (from - lo), mem + from, to - from)) continue;
         // All that was translated with it goes: blocks go on from one line into the next, and jump to each other without asking
-        if (n > 1 << 20) LOG("[code] %08x to %08x is translated again by parts: %08x changed\n", u.lo, u.hi, a);
+        if (n > 1 << 20) text_gone = true, LOG("[code] %08x to %08x is translated again by parts: %08x changed\n", u.lo, u.hi, a);
         code_forget(code, lo, lo + n), u.words.clear();
     }
+}
+void System::code_forgotten() {
+    if (reference) return;
+    still.let_go(code);
+    for (Code::Unit &u : code.units) {
+        const u32 lo = u.lo & PHYS, n = u.hi - u.lo;
+        if (u.words.empty() || !memcmp(u.words.data(), mem + lo, n)) continue;
+        if (n > 1 << 20) text_gone = true, LOG("[code] %08x to %08x is something else now\n", u.lo, u.hi);
+        code_forget(code, lo, lo + n), u.words.clear();
+    }
+}
+// A disc may have several programs, and one put another in its place. It's known by where it starts, and by what's in the memory then
+bool System::another_program() {
+    if (!disc) return false;
+    worker.finish();
+    std::vector<u64> all;
+    u8 h[0x100];
+    if (disc->read(0x420, h, 4)) all.push_back((u64)be32(h) << (disc->wii ? 2 : 0));
+    for (const Disc::File &f : disc->files()) if (f.path.size() > 4 && !strcasecmp(f.path.c_str() + f.path.size() - 4, ".dol")) all.push_back(f.at);
+    for (const u64 at_ : all) {
+        if (!disc->read(at_, h, sizeof h) || be32(h + 0xE0) != cpu.pc) continue;
+        std::vector<Range> its;
+        bool same = true;
+        for (u32 k = 0; k < 7 && same; k++) {
+            const u32 from = be32(h + 4 * k), to = be32(h + 0x48 + 4 * k), n = be32(h + 0x90 + 4 * k) & ~3u;
+            if (!n) continue;
+            u8 part[0x400];
+            for (const u32 p : {0u, n / 2 & ~31u, n - std::min(n, 0x400u)}) {
+                const u32 m = std::min<u32>(sizeof part, n - p);
+                same = same && is_ram(to, n) && disc->read(at_ + from + p, part, m) && !memcmp(part, ram(to + p), m);
+            }
+            its.push_back({to, to + n});
+        }
+        if (!same || its.empty()) continue;
+        text = its, entry = cpu.pc;
+        LOG("[code] another of the disc's programs starts, at %08x\n", entry);
+        if (!wii) widen_program();
+        return true;
+    }
+    return false;
 }
 
 // ---- the registers
@@ -249,7 +293,8 @@ u32 System::read(u32 a, u32 n) {
             if (cpu.wgp != pipe.data()) flush_pipe();
             if (r == 0) {
                 const u32 d = cp32(0x30);
-                return (d > cp32(0x28)) | (d < cp32(0x2C)) << 1 | (d == 0) << 2 | 8 | (cp_at_break ? 16 : 0);
+                if (same) feeder->finish();
+                return (d > cp32(0x28)) | (d < cp32(0x2C)) << 1 | (d == 0) << 2 | (feeder->read(feeder->last()) ? 8 : 0) | (cp_at_break ? 16 : 0);
             }
             return r < 0x80 ? cp[r / 2] : 0;
         }
@@ -1062,6 +1107,7 @@ bool System::boot_disc() {
 
 void System::translate_all() {
     if (reference) return;
+    if (code.pages) still.let_go(code);
     plat_code_memory(code);
     cpu.pages = code.pages, cpu.code = code.rx, cpu.ring = cpu.ring_at = code.ring;
     for (const Range &r : text) {

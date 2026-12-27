@@ -255,7 +255,8 @@ int Front::own_settings() {
             m.rows.clear(), m.about.clear(), m.bg = S_BG, m.painted = true;
             if (m.section == 0) {
                 m.rows = {{"View", list::k_views[t.view]}, {"Look for games again", ""}, {"Look in another folder", ""}};
-                m.about.push_back({row == 0 ? std::string(list::k_views_about[t.view]) + " In the list, pressing a stick changes it too." : row == 1 ? "After copying more of them, or taking some away." : "To choose where else on the card the games are."});
+                if (host.miis) m.rows.push_back({"Make or change Miis", ""});
+                m.about.push_back({row == 3 ? "In the console's own editor. The Wii's games find in their list the ones made there, when they start." : row == 0 ? std::string(list::k_views_about[t.view]) + " In the list, pressing a stick changes it too." : row == 1 ? "After copying more of them, or taking some away." : "To choose where else on the card the games are."});
             } else if (m.section == 1) {
                 for (int i = 0; i < k_count; i++) {
                     ui::Row r;
@@ -310,7 +311,8 @@ int Front::own_settings() {
         if (m.section == 2 && m.item != was && m.item < 12 && (m.item / 3 != was / 3 || was >= 12)) hsv = to_hsv(t.colour(m.item / 3));
         if (m.section == 0) {
             if (m.item == 0 && (step || down & A)) t.view = (t.view + list::VIEWS + (step ? step : 1)) % list::VIEWS, view.renew();
-            if (m.item && down & A) return done(m.item);
+            if (m.item == 3 && down & A) host.miis(), in.held = ~0u;
+            else if (m.item && down & A) return done(m.item);
         } else if (m.section == 1) {
             if (down & A) t.at = m.item, std::fill(t.own, t.own + COLOURS, 0), apply();
         } else if (m.item == 12) {

@@ -1,24 +1,56 @@
 // A program that waits by going round and round, whatever the round's shape: a list of tasks looked at again and again, say. (The translator knows
 // the simplest ones by their instructions: idle_loop and still_loop.) Now and then its instructions are done one by one: back at the same place with
-// the same registers, with what it wrote as it was and nothing asked of the hardware, it'll do just that until something happens, and the time till
-// then is saved.
+// the same registers, with what it read as it was and nothing asked of the hardware, it'll do just that until something it reads changes, and the time
+// till then is saved. (What it writes before reading it is nobody's: a thread that lets others go first has its registers written to memory and back.)
+// Some look at the clock meanwhile, to give up after so long: then what they make of the time differs in each round. Such a round is done twice more
+// as if some time had gone by, by one with those registers spoilt too: if both come back to the same, nothing depends on them till then. (The same is
+// done with what changes by itself and may be nobody's: registers an interrupt left where a thread keeps its own.)
 #pragma once
+#include <cstring>
 #include <vector>
 
 #include "../ppc/cpu.h"
 
 struct System;
+struct Code;
 struct Still {
     bool waits(System &s);  // at a slice's start, with no interrupt waiting; it may leave the program a bit further on
-    void happened() { holds = 0; }
+    void happened(System &s);   // an interrupt. It comes back, as a rule, to where it was: the round's start, that's left without code till then
+    bool comes_back(System &s); // at a place without code: whether it's that one, and it goes on waiting
+    void let_go(Code &k);       // (its code's back)
     u32 rounds = 0;  // found, for the log
+    struct Word { u32 at, was, how; };
+    struct Round {
+        u32 pc = 0, length = 0;
+        u64 until = 0;                   // the time it's known to go on till
+        u64 used = 0;
+        bool clock = false;              // it looks at it
+        bool floats = false;             // it does something with the floating point registers: if not, they may be another thread's by now
+        std::vector<u8> start;           // the registers there
+        std::vector<Word> seen;          // all it depends on
+        std::vector<u32> places;         // its instructions, by address
+    };
 
 private:
+    enum : u32 { READ = 1, WRITTEN = 2, WHOLE = 4 };  // (READ: before it was written)
+    bool look(System &s, bool known);
     bool round(System &s, u32 most);
-    bool keep(const Cpu &c, u32 at, u32 bytes);  // what's there before it's written; false: not in memory, or too much
-    std::vector<u32> places, now;  // the rounds' instructions, in order; and this one's
-    struct Word { u32 at, was; };
-    std::vector<Word> wrote;
-    u32 longest = 0, steps = 0, holds = 0;   // `holds`: slices it's taken for granted, as memory may change with no interrupt
-    u64 next_look = 0, next_try = 0;         // where no round is known, and where one is
+    bool step(System &s);                // false: something that may not be repeated, or a register of the system's
+    bool later(System &s, const u8 *was);
+    bool touch(const Cpu &c, u32 at, u32 bytes, u32 how);  // before it's read or written; false: written and not in memory, or too much
+    void clear() { words.clear(), memset(slots, 0, sizeof slots); }
+    bool as_it_was(const Cpu &c) const;
+    std::vector<u32> places, now;        // the rounds' instructions, in order; and this one's
+    std::vector<Word> words, seen;       // what a round reads and writes, as it was; and all it depends on
+    u16 slots[1024];                     // where in `words`, + 1, by address
+    struct Doubt { u32 at, a, b; bool fresh; };  // a word it reads that changes by itself, maybe for nothing; and two things it has said
+    std::vector<Doubt> doubtful;
+    std::vector<u32> nobodys, matter;    // those that were for nothing, and those that do matter: each with its round's place
+    Round last[16];                      // (the same one may be there with other things in what it reads: whose the floating point registers are, say)
+    Round *holds = nullptr;        // it's at that one's start now
+    u32 comes = 0, had = 0;              // where it's to come back to, and the place of its code
+    bool clock = false, floats = false;
+    u64 until = 0;
+    u32 ahead = 32, longest = 0, steps = 0;  // lines of the screen to save, when it looks at the clock
+    u64 next_look = 0, next_try = 0;     // where no round is known, and where one is
 };

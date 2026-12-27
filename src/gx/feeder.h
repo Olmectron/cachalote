@@ -13,6 +13,7 @@ struct Feeder {
     void send(const u8 *p, u32 n);
     void finish() { hand_over(), reader.finish(); }  // until all that was sent is read: Gx is the caller's again
     u64 next() const { return reader.count() + 1; }   // the number of what's being filled
+    u64 last() const { return reader.count() + (filled != 0); }  // and of the last there's something in
     bool read(u64 job) { if (!reader.background) return true; if (reader.count() < job) hand_over(); return reader.ended(job); }  // is it?
     void finish(u64 job) { if (!reader.background) return; if (reader.count() < job) hand_over(); reader.wait(job); }  // until that much of it is
     u32 tellings = 0;                    // so far: Gx must count the same
@@ -31,6 +32,10 @@ private:
     struct Call { u32 from, size; } calls[4096]{};
     u32 called = 4096, same = 0, lost = 0;  // how many; which one of before is the next; how many weren't it
     void foresee(u32 from, u32 size);
+    struct Place { u32 to = ~0u, since = 0, last = 0; } places[64];  // where the frame buffer was copied to: since which field, one after another
+    u32 copy_to = 0;
+    bool new_picture = false;            // one was copied to where there was none
+    void copied(u32 to);
     alignas(64) List lists[2048][2];     // (two for each place, side by side: hundreds in use)
     u32 vcd_lo = 0, vcd_hi = 0, vat[3][8]{}, sizes[8]{}, mask = 0xFFFFFF;  // sizes: a vertex's bytes; 0: not known
     u64 cost = 0;                        // processor cycles the chip will take for what was walked since the last event

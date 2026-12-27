@@ -486,16 +486,18 @@ std::string fragment_shader(const ShaderKey &k) {
     return o.s;
 }
 
-void fill_uniforms(const Gx &g, Uniforms &u, bool matrices, bool registers) {
+void fill_uniforms(const Gx &g, Uniforms &u, u64 matrices, bool registers) {
     auto color = [](float *o, u32 v) { for (u32 k = 0; k < 4; k++) o[k] = (v >> (24 - 8 * k) & 255) / 255.0f; };
-    if (matrices) {
-    memcpy(u.mtx, g.xf, sizeof u.mtx), memcpy(u.post, g.xf + 0x500, sizeof u.post);
-    for (u32 k = 0; k < 32; k++) memcpy(u.nrm[k], g.xf + 0x400 + 3 * k, 12);
-    for (u32 l = 0; l < 8; l++) {
-        const float *x = g.xf + 0x600 + 16 * l;
-        color(u.lights[l][0], g.light_color[l]);
-        for (u32 p = 0; p < 4; p++) memcpy(u.lights[l][1 + p], x + 4 + 3 * p, 12);
-    }
+    for (u64 left = matrices & 0xFFFFFFFFFFFFFull; left; left &= left - 1) {
+        const u32 bit = std::countr_zero(left);
+        if (bit < 8) memcpy((u8 *)u.mtx + 128 * bit, g.xf + 32 * bit, 128);
+        else if (bit >= 40 && bit < 48) memcpy((u8 *)u.post + 128 * (bit - 40), g.xf + 32 * bit, 128);
+        else if (bit >= 32 && bit < 35) for (u32 k = 32 * (bit - 32) / 3; k <= (32 * (bit - 32) + 31) / 3; k++) memcpy(u.nrm[k], g.xf + 0x400 + 3 * k, 12);
+        else if (bit >= 48) for (u32 l = 2 * (bit - 48); l < 2 * (bit - 48) + 2; l++) {
+            const float *x = g.xf + 0x600 + 16 * l;
+            color(u.lights[l][0], g.light_color[l]);
+            for (u32 p = 0; p < 4; p++) memcpy(u.lights[l][1 + p], x + 4 + 3 * p, 12);
+        }
     }
     if (!registers) return;
     for (u32 c = 0; c < 2; c++) color(u.amb[c], g.xf_reg[0x0A + c]), color(u.mat[c], g.xf_reg[0x0C + c]);

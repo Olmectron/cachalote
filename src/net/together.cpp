@@ -29,7 +29,7 @@ using gbx::Net;
 using gbx::Put;
 using gbx::Take;
 using gbx::net_seconds;
-constexpr u32 VERSION = 1;
+constexpr u32 VERSION = 2;
 constexpr u8 ROOM_ALIKE = 0x47, ROOM_CABLE = 0x48;  // (Net::Room::kind: Toronja Loader's own are below)
 enum : u8 { M_HELLO = 1, M_NO, M_ROOM, M_COUNT, M_START, M_FILE, M_FIELD, M_HELD, M_STOPPED, M_OUT, M_FRAME };
 constexpr u32 PART = 256 << 10, FAR = 3, MOST_PEEKS = 256;  // FAR: fields a guest may be behind, besides what the link takes
@@ -37,7 +37,7 @@ constexpr double FIELD = 1 / 60.0;
 
 struct In { Pad pad; WiiPad wii; };  // what one player holds
 // ---- as it travels: small, and the same numbers on every console, the one it's held on too
-constexpr float FORCE = 4096, UNIT = 32767;
+constexpr float FORCE = 4096, UNIT = 32767, TURN = 2048;
 void put(Put &p, float v, float by) { p << (s16)std::clamp<long>(std::lround(v * by), -32768, 32767); }
 void write(Put &p, const In &in) {
     const Pad &a = in.pad;
@@ -50,6 +50,7 @@ void write(Put &p, const In &in) {
     for (float v : {w.stick_x, w.stick_y, w.right_x, w.right_y}) put(p, v, UNIT);
     for (float v : w.force) put(p, v, FORCE);
     for (float v : w.nunchuk_force) put(p, v, FORCE);
+    for (float v : w.turn) put(p, v, TURN);
 }
 void read(Take &t, In &in) {
     in = {};
@@ -66,6 +67,7 @@ void read(Take &t, In &in) {
     for (float *v : {&w.stick_x, &w.stick_y, &w.right_x, &w.right_y}) *v = t.get<s16>() * (1 / UNIT);
     for (float &v : w.force) v = t.get<s16>() * (1 / FORCE);
     for (float &v : w.nunchuk_force) v = t.get<s16>() * (1 / FORCE);
+    for (float &v : w.turn) v = t.get<s16>() * (1 / TURN);
 }
 // Two of the same player, one after the other, as one: what was pressed in the first is still seen
 void merge(In &to, const In &before) {
@@ -127,6 +129,7 @@ struct Real final : Together {
     std::deque<std::vector<In>> own_late;
     double field_took = 0, waited_all = 0;
     u32 waits = 0, left_out = 0;
+    u8 sensing = 0;  // which remotes' Motion Plus is being used
     u32 late = 0, calm = 0;  // late: how many fields the room's console holds its own hand back
     std::atomic<u32> told_delay = 0;
     std::vector<u32> agreed, seen_here;  // pixels read back: those all are given, and this field's, of the room's console
@@ -608,7 +611,8 @@ struct Real final : Together {
     bool pad(u32 port, Pad &p) override { return state == PLAYING && is == ALIKE && (p = field_now.in[port & 3].pad, true); }
     bool remote(u32 n, WiiPad &p) override {
         if (state == ALONE || is == CABLE) return false;
-        if (!n && held_remote) for (u32 k = 0; k < own.size(); k++) own[k].wii = {}, held_remote(k, own[k].wii);
+        sensing = (sensing & ~(1 << (n & 3))) | p.sensing << (n & 3);
+        if (!n && held_remote) for (u32 k = 0; k < own.size(); k++) own[k].wii = {}, own[k].wii.sensing = sensing, held_remote(k, own[k].wii);
         return p = field_now.in[n & 3].wii, true;
     }
     u32 peek(System &s, u32 at) override {

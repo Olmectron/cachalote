@@ -19,6 +19,9 @@ struct System::Ipc {
     void event(System &s);
     void request(System &s, u32 addr);
     void answer(System &s, u32 addr, s32 result);
+    void restart(System &s, u32 version);
+    static std::vector<u8> about(System &s, u64 from);  // what a partition of the disc says of itself (its TMD); from 0: the game's
+    u32 starting = 0;         // the version of the system that's starting instead of the one there was
     using Vectors = std::function<std::pair<u32, u32>(u32)>;  // each one's address and length
     struct Open { std::string name; u32 at = 0, mode = 0; bool file = false; };
     std::set<std::string> missing;  // what was asked for and isn't here
@@ -62,7 +65,10 @@ struct System::Ipc {
         bool secret = false;                              // what's plugged in speaks in cipher, by these two
         u8 add[8]{}, flip[8]{};
         WiiPad pad;
-        u8 eeprom[0x2000]{}, extension[256]{}, camera[256]{}, speaker[256]{};
+        u8 eeprom[0x2000]{}, extension[256]{}, camera[256]{}, speaker[256]{}, motion[256]{};
+        u8 woken = 0;                                     // its Motion Plus: 0 asleep, 4 alone, 5 with a Nunchuk behind it, 7 with a Classic Controller
+        bool behind = false;                              // whose turn it was
+        u32 preparing = 0;                                // two hundredths of a second until it can be asked whether it's a real one
         // its speaker: what's still to be heard, and where in it
         bool speaks = false, silent = false, going = false;
         s32 level = 0, step = 127;
@@ -87,6 +93,7 @@ struct System::Ipc {
     void bt_tick(System &s);
     // ---- remote.cpp
     void remote_send(System &s, Remote &r, std::vector<u8> v);
+    void motion_hears(System &s, Remote &r, u32 at, u8 v);
     void remote_hears(System &s, Remote &r, const u8 *p, u32 n);
     void remote_says(System &s, Remote &r, const WiiPad &now);
     void remote_speaks(Remote &r, const u8 *p, u32 n);

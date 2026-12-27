@@ -8,18 +8,20 @@ other chips did (graphics, sound, disc, controllers, storage) is done by this pr
 
 It is a sister of Toronja Loader, which does the same for the 3DS. It shares its idea and the design of its menus, not what runs the games.
 
-**It is young.** It has been run on two Switch 1, with nineteen discs of seventeen games, and an earlier version on a Switch 2 with two of them, most for a few
+**It is young.** It has been run on two Switch 1, with twenty-two discs of twenty games, and an earlier version on a Switch 2 with two of them, most for a few
 minutes at a time. None has been played to its end.
 
 No games, keys or system files come with it, and it can't get any. Use images of the discs you own.
 
 ## What works
 
-Tried with fourteen example programs, twelve GameCube games and five Wii ones:
+Tried with fourteen example programs, twelve GameCube games and eight Wii ones:
 
-- all seventeen start, go through their menus and were played for some minutes on a Switch 1: fights, races, a village, an island, a mansion, a forest
+- all of them start, go through their menus and were played for some minutes on a Switch 1: fights, races, a village, an island, a mansion, a forest
 - games of more than one disc: when one asks for another, it's put in by itself if it's in the list's folders. The discs themselves say which
   game and number they are, so the files' names don't matter, and the list shows one entry for all
+- discs with several programs, that start one another: a collection of three games in one, with its own menu
+- Miis: the ones made on the Switch are those the Wii's games see, and its editor can be opened from the list's settings
 - sound tracks played straight from the disc
 - a game's own way to start over (B, X and Start held, in most)
 - pictures: the whole of the graphics chip's texture stages, lights, fog, indirect textures, copies to textures, mipmaps
@@ -27,8 +29,12 @@ Tried with fourteen example programs, twelve GameCube games and five Wii ones:
   spectrum; nobody has listened to it yet
 - controllers for four players, and whatever they hold on the Switch becomes what each one's told to have: a GameCube controller, or a Wii Remote
   alone, sideways, with a Nunchuk or with a Classic Controller. Motion, shaking and the pointer included. Tried on a Switch 1 with a test
-  controller: as a GameCube's, as a remote with a Nunchuk, the pointer by the right stick, and changed from one to another in the middle of a game. Real
-  motion, the touch screen and Joy-Cons by themselves, not yet
+  controller: as a GameCube's, as a remote with a Nunchuk, the pointer by the right stick, and changed from one to another in the middle of a game. The
+  touch screen and Joy-Cons by themselves, not yet
+- swinging a remote: with a Joy-Con (or any controller that feels motion) in the hand, or with none, by a stick: hold L and move the right one, for a remote
+  alone. The program gets what a remote moved like that would feel, its Motion Plus too, for those that want one. Tried on a Switch 1 with two collections of
+  sports, one of each kind: serves, strokes, golf drives and a sword that follows the hand, by the stick and with a pretended Joy-Con. Not yet with a
+  real one in somebody's hand
 - [Toronja Link](https://github.com/Olmectron/toronja) on another console: the picture, the sound, and its controls, touch and motion here.
   Tried on a Switch 1 with a pretend one on a PC: 20 pictures a second, with the game at 60
 - the Wii Remote's speaker, heard with the rest of the game. Tried on a PC only
@@ -95,7 +101,7 @@ The Switch 2, by OpenGL, both at 60. (Measured before the graphics commands were
 
 ## What doesn't, yet
 
-- rumble, guitars and the like, MotionPlus, the Balance Board
+- rumble, guitars and the like, the Balance Board
 - the Wii's network, SD cards, its channels and its menu
 - sound programs other than those two families
 - code a program loads while it runs is translated when it's first reached: short stops are likely there
@@ -206,15 +212,17 @@ same version of this program; the kinds and buttons of each one's players are th
 
 What they do unless you change it, with a full controller:
 
-| Switch | GameCube | Wii Remote and Nunchuk | Remote sideways | Classic Controller |
-|---|---|---|---|---|
-| A, B | A, B | A, B | 2, 1 | a, b |
-| X, Y | X, Y | 1, 2 | A, 1 | x, y |
-| L, R | Z (R) | C, shake | shake | L, R |
-| ZL, ZR | L, R | Z, B | B | ZL, ZR |
-| +, − | Start, | +, − | +, − | +, − |
-| left stick | stick | the Nunchuk's | the cross | left stick |
-| right stick | C stick | the pointer | | right stick |
+| Switch | GameCube | Wii Remote and Nunchuk | Remote alone | Remote sideways | Classic Controller |
+|---|---|---|---|---|---|
+| A, B | A, B | A, B | A, B | 2, 1 | a, b |
+| X, Y | X, Y | 1, 2 | 1, 2 | A, 1 | x, y |
+| L, R | Z (R) | C, shake | swing (held, with the right stick), shake | shake | L, R |
+| ZL, ZR | L, R | Z, B | B | B | ZL, ZR |
+| +, − | Start, | +, − | +, − | +, − | +, − |
+| left stick | stick | the Nunchuk's | the cross | the cross | left stick |
+| right stick | C stick | the pointer | the pointer | | right stick |
+
+With a Nunchuk or sideways there's a button for swinging too ("Swing it with the stick"), with none given to it.
 
 ## Building
 

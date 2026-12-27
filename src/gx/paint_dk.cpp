@@ -519,8 +519,7 @@ struct DkPainter final : Painter {
         if (c) can = c->shown ? c->clear && c->clear_color : std::find(copied.begin(), copied.end(), c->to) != copied.end();
         else for (const Draw &d : p.draws) {
             const auto from = [&](u32 n) { return d.scissor[n] >> 12 & 0x7FF; };
-            if (d.uniforms >= 0) { const float *v = p.uniforms[d.uniforms].view; fills = std::fabs(v[0]) > 0.75f && std::fabs(v[1]) > 0.6f; }
-            can = can && fills && from(1) - from(0) > 480;
+            can = can && d.fills && from(1) - from(0) > 480;
         }
         for (const Copied &x : p.copies) {
             if (x.shown) { cleared = x.clear && x.clear_color; continue; }
@@ -529,7 +528,6 @@ struct DkPainter final : Painter {
         }
         return can;
     }
-    bool fills = false;
     void remember(const std::string &path) {
         const std::string file = path.substr(0, path.rfind('/')) + "/shaders.bin";
         const u64 ours = fnv(uam_id(), strlen(uam_id()));
@@ -560,7 +558,7 @@ struct DkPainter final : Painter {
     }
 
     // ---- drawing
-    enum { S_SCISSOR, S_CULL, S_DEPTH, S_RANGE, S_BLEND, S_MASK, S_PROGRAM, S_LAYOUT, STATES };
+    enum { S_SCISSOR, S_CULL, S_DEPTH, S_RANGE, S_BLEND, S_MASK, S_PROGRAM, S_LAYOUT, S_UNIFORMS, STATES };
     u64 told[STATES];
     bool drawing = false;
     template <class F> void tell_once(u32 what, u64 v, F f) { if (told[what] != v) told[what] = v, f(); }
@@ -572,6 +570,16 @@ struct DkPainter final : Painter {
         scissor_box(p.at(x0), p.at(y0), p.to(x1) - p.at(x0), p.to(y1) - p.at(y0));
     }
     void viewport(float x, float w, float h, float near, float far, float y = 0) { const DkViewport v = {x, y, w, h, near, far}; dkCmdBufSetViewports(cmd, 0, &v, 1); }
+    // The draws' uniforms: one buffer, changed on the way from draw to draw
+    static constexpr u32 CONSTANTS = (sizeof(Uniforms) + DK_UNIFORM_BUF_ALIGNMENT - 1) & ~(DK_UNIFORM_BUF_ALIGNMENT - 1);
+    DkGpuAddr constants = 0;
+    Uniforms told_uniforms;
+    void change(u32 at, u32 n, const void *p) { dkCmdBufPushConstants(cmd, constants, CONSTANTS, at, n, p), memcpy((u8 *)&told_uniforms + at, p, n); }
+    void uniforms(const Uniforms &u) {
+        if (constants) return Changes::differ(u, told_uniforms, 0, sizeof u, [&](u32 at, u32 n) { change(at, n, (const u8 *)&u + at); });
+        constants = dkMemBlockGetGpuAddr(block(CONSTANTS, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached));
+        change(0, sizeof u, &u);
+    }
     void masks(u32 m) { const DkColorWriteState s = {m}; dkCmdBufBindColorWriteState(cmd, &s); }
     void cull(DkFace f) { DkRasterizerState s; dkRasterizerStateDefaults(&s), s.cullMode = f, dkCmdBufBindRasterizerState(cmd, &s); }
     void depth_state(bool test, u32 func, bool write) {
@@ -650,9 +658,10 @@ struct DkPainter final : Painter {
         tell_once(S_BLEND, (blend & 0xFFE3) | kept << 16, [&] { blending(blend, kept); });
         for (u32 k = 0; k < 2; k++) if (d.key[k] >= 0) program[k] = program_for(want[k] = p.keys[d.key[k]]);
         if (d.uniforms >= 0) {
-            const DkGpuAddr u = put(&p.uniforms[d.uniforms], sizeof(Uniforms), DK_UNIFORM_BUF_ALIGNMENT);
-            for (const DkStage s : {DkStage_Vertex, DkStage_Fragment}) dkCmdBufBindUniformBuffer(cmd, s, 0, u, up(sizeof(Uniforms), DK_UNIFORM_BUF_ALIGNMENT));
+            if (!p.uniforms.empty()) uniforms(p.uniforms[d.uniforms]);
+            else p.changes.each(d.uniforms, [&](u32 at, u32 n, const u8 *x) { n == sizeof(Uniforms) ? uniforms(*(const Uniforms *)x) : change(at, n, x); });
         }
+        tell_once(S_UNIFORMS, 1, [&] { for (const DkStage s : {DkStage_Vertex, DkStage_Fragment}) dkCmdBufBindUniformBuffer(cmd, s, 0, constants, CONSTANTS); });
         tell_once(S_LAYOUT, d.mask, [&] { bind_layout(layout_of(d.mask)); });
         // (each draw's vertexes are bound where they start: a base for the indexes would stay for the draws after it, by a fault of deko3d's)
         const DkBufExtents v = {put(p.vb.data() + d.vb, d.vb_size, 4), d.vb_size};
@@ -922,6 +931,7 @@ struct DkPainter final : Painter {
     // ---- start and end
     static void error(void *, const char *where, DkResult r, const char *what) { LOG("[dk] %s: %d, %s\n", where, (int)r, what); }
     DkPainter(u32 s, void *screen, std::function<void()> b, std::function<void()> a) : window(screen), before(b), after(a) {
+        by_changes = true;
         size.start(4 * s), writer.background = true, writer.waited = &not_waited;
         DkDeviceMaker m;
         dkDeviceMakerDefaults(&m);

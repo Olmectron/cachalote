@@ -194,6 +194,7 @@ void Ipc::bt_tick(System &s) {
     for (u32 k = 0; k < 4; k++) {
         Remote &r = bt.remotes[k];
         WiiPad now;
+        now.sensing = r.woken;
         if (s.host.wii_pad) s.host.wii_pad(k, now);
         if (r.wait) { r.wait--; continue; }
         switch (r.state) {

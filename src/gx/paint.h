@@ -14,9 +14,10 @@ struct Draw {
     u32 gen, z, blend, alpha, pixel, scissor[3], range[2];
     u32 mode, mask, size;
     u32 vb, vb_size, ib, ib_count;  // bytes, bytes, indexes, indexes
-    s32 key[2], uniforms;           // -1: as the draw before
+    s32 key[2], uniforms;           // -1: as the draw before; uniforms: which of `changes`
     bool constant;                  // a constant alpha is written by a second pass, its own is for the blending
     u32 used;                       // the texture units it reads, a bit each
+    bool fills;                     // what's drawn goes all over the picture, not a part of it
 };
 struct Upload { u32 id, width, height, format, levels, tlut_format, raw, tlut; };  // raw, tlut: places in Packet::raw
 struct Bind { u32 unit, id, mode0, mode1; bool copy, mips; };                      // id: a texture's, 0 for black, or a copy's address
@@ -44,6 +45,55 @@ struct Note { u32 raw, w, h; bool whole; u32 corner; };  // w 0: no more; corner
 struct Tiles { u32 n; Place at[4]; };             // the Advances' places, y from below
 struct Tile { u32 which, raw; };
 struct Op { enum Kind : u32 { UPLOAD, DROP, BIND, DRAW, COPY, DROP_COPY, SHOW, PEEK, REMEMBER, KEEP, NOTE, LOOK, FILTER, AROUND, TILES, TILE } kind; u32 at; };  // at: in its list, or what's dropped or kept
+// The programs' uniforms as they change from draw to draw. They're 4 KB, of which a draw has some hundreds of bytes that are new: the first of a packet is whole, and
+// each other only what's new in it. (Written whole by one core and read by another, those of 1500 draws were a third of the painter's time)
+struct Changes {
+    struct Part { u32 at, n, pad[2]; };  // bytes of the block, that follow it; n: 0 at the end
+    Pile<u8> bytes;
+    std::vector<u32> from;
+    void put(const Uniforms &u, u32 at, u32 n) {
+        const Part p = {at, n, {}};
+        u8 *const to = bytes.add(sizeof p + n);
+        memcpy(to, &p, sizeof p), memcpy(to + sizeof p, (const u8 *)&u + at, n);
+    }
+    static constexpr u32 STEP = 16;
+    static_assert(sizeof(Uniforms) % STEP == 0);
+    template <class F> static void differ(const Uniforms &u, const Uniforms &last, u32 at, u32 to, F f) {  // f(from, bytes): the pieces of it that do
+        const u8 *const a = (const u8 *)&u, *const b = (const u8 *)&last;
+        const auto same = [&](u32 k) {
+            u64 x[2], y[2];
+            memcpy(x, a + k, STEP), memcpy(y, b + k, STEP);
+            return !((x[0] ^ y[0]) | (x[1] ^ y[1]));
+        };
+        while (at < to) {
+            if (same(at)) { at += STEP; continue; }
+            u32 end = at + STEP, next = end;  // (a piece takes as much as two steps to announce: those with no more than that between them are one)
+            for (; next < to && next < end + 3 * STEP; next += STEP) if (!same(next)) end = next + STEP;
+            f(at, end - at), at = next;
+        }
+    }
+    // What's in `u` and not in `last`, which will have it. matrices: which may have changed (Gx::xf_new)
+    void add(const Uniforms &u, Uniforms &last, u64 matrices, bool registers) {
+        const bool first = from.empty();
+        from.push_back(bytes.size());
+        const auto one = [&](u32 at, u32 n) { put(u, at, n), memcpy((u8 *)&last + at, (const u8 *)&u + at, n); };
+        if (first) one(0, sizeof u);
+        else {
+            for (u64 left = matrices & 0xFFFFFFFFFFFFFull; left; left &= left - 1) { const Reach r = reach_of(std::countr_zero(left)); differ(u, last, r.from, r.to, one); }
+            if (registers) differ(u, last, offsetof(Uniforms, amb), sizeof u, one);
+        }
+        put(u, 0, 0);
+    }
+    template <class F> void each(u32 k, F f) const {  // f(at, bytes, data)
+        for (const u8 *p = bytes.data() + from[k];;) {
+            Part x;
+            memcpy(&x, p, sizeof x), p += sizeof x;
+            if (!x.n) return;
+            f(x.at, x.n, p), p += x.n;
+        }
+    }
+    void clear() { bytes.clear(), from.clear(); }
+};
 struct Packet {
     std::vector<Op> ops;
     std::vector<Draw> draws;
@@ -59,14 +109,20 @@ struct Packet {
     std::vector<Tiles> tiles;
     std::vector<Tile> tile;
     std::vector<ShaderKey> keys;
-    std::vector<Uniforms> uniforms;
+    Changes changes;
+    std::vector<Uniforms> uniforms;  // the same, each whole, for who wants them so: after whole()
+    void whole() {
+        Uniforms now;
+        uniforms.clear();
+        for (u32 k = 0; k < changes.from.size(); k++) changes.each(k, [&](u32 at, u32 n, const u8 *p) { memcpy((u8 *)&now + at, p, n); }), uniforms.push_back(now);
+    }
     std::string path;
     const Copied *next = nullptr;  // the first copy after it, if it has none and that one is waiting to be painted too
     Pile<u8> vb, raw;
     Pile<u16> ib;
     void clear() {
         ops.clear(), draws.clear(), uploads.clear(), binds.clear(), copies.clear(), shown.clear(), peeks.clear(), looks.clear(), notes.clear(), texts.clear(), arounds.clear(), tiles.clear(), tile.clear(), keys.clear(), uniforms.clear();
-        vb.clear(), raw.clear(), ib.clear();
+        vb.clear(), raw.clear(), ib.clear(), changes.clear();
     }
 };
 constexpr u32 TILE_W = 240, TILE_H = 160;
@@ -74,6 +130,7 @@ constexpr u32 Sharing_H = 480;
 struct Painter {
     virtual ~Painter() = default;
     virtual void paint(const Packet &p) = 0;
+    bool by_changes = false;  // it takes the uniforms so, if they aren't whole
     std::atomic<u32> programs = 0, missing = 0;
     std::atomic<u64> gpu_ns = 0;  // that the chip worked, where it says
     std::atomic<u32> showing_ns = 0;  // the last picture shown, from its place in memory to the screen, without what's written over it

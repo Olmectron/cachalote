@@ -9,6 +9,7 @@
 struct Disc {
     virtual ~Disc() = default;
     virtual bool read(u64 at, void *to, u32 n) = 0;  // past the end or never written: zeros. False: the file can't be read
+    virtual bool whole(u64 at, void *to, u32 n) { return read(at, to, n); }  // the disc itself, on the Wii too (what isn't in a partition)
     // what the program sees: the disc itself on the GameCube, the game partition's decrypted data on the Wii
     bool wii = false;
     char id[7]{};

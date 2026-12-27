@@ -37,6 +37,7 @@ u32 sys_decrementer(Cpu &) { return 0; }
 void sys_set_decrementer(Cpu &, u32) {}
 void sys_syscall(Cpu &c) { stopped = true; c.cycles = -1; }
 void sys_code_changed(Cpu &, u32) {}
+void sys_code_forgotten(Cpu &) {}
 double sys_shape(Cpu &, u32) { return 1; }
 void sys_check_interrupts(Cpu &) {}
 void sys_locked_dma(Cpu &) {}

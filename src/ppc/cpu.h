@@ -88,6 +88,7 @@ u32 sys_decrementer(Cpu &c);
 void sys_set_decrementer(Cpu &c, u32 v);
 void sys_syscall(Cpu &c);
 void sys_code_changed(Cpu &c, u32 addr);  // icbi
+void sys_code_forgotten(Cpu &c);  // all of it: HID0's ICFI
 double sys_shape(Cpu &c, u32 addr);       // System::widen_program's instruction: how much wider than what it reads there
 void sys_check_interrupts(Cpu &c);        // after MSR changed: the slice ends now if one is waiting
 void sys_locked_dma(Cpu &c);

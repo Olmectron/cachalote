@@ -86,6 +86,7 @@ struct WiiData : Disc {
     u8 key[16];
     std::list<std::pair<u64, std::vector<u8>>> cache;  // the last groups read, decrypted
     std::unordered_map<u64, decltype(cache)::iterator> index;
+    bool whole(u64 at, void *to, u32 n) override { return raw->read(at, to, n); }
     const u8 *group(u64 n) {
         if (auto it = index.find(n); it != index.end()) return cache.splice(cache.begin(), cache, it->second), cache.front().second.data();
         std::vector<u8> in(0x8000), out(0x7C00);
@@ -113,6 +114,7 @@ struct ClearData : Disc {
     std::unique_ptr<Disc> raw;
     u64 data = 0;
     bool hashes = false;
+    bool whole(u64 at, void *to, u32 n) override { return raw->read(at, to, n); }
     bool read(u64 at, void *to, u32 n) override {
         if (!hashes) return raw->read(data + at, to, n);
         for (u8 *p = (u8 *)to; n;) {
@@ -127,6 +129,7 @@ struct ClearData : Disc {
 struct PackedData : Disc {
     std::unique_ptr<Disc> raw;
     int part = 0;
+    bool whole(u64 at, void *to, u32 n) override { return raw->read(at, to, n); }
     bool read(u64 at, void *to, u32 n) override { return static_cast<Packed *>(raw.get())->part_read(part, at, to, n); }
 };
 

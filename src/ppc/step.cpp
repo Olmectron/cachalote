@@ -111,6 +111,10 @@ void spr_set(Cpu &c, u32 n, u32 v) {
         case SPR_TBL_W: return sys_set_timebase(c, v, false);
         case SPR_TBU_W: return sys_set_timebase(c, v, true);
         case SPR_PVR: return;
+        case SPR_HID0:
+            c.spr[n] = v & ~0xC00u;  // (the caches' invalidation is over at once)
+            if (v & 0x800) sys_code_forgotten(c);
+            return;
         case SPR_DMAL:
             c.spr[n] = v;
             if (v & 2) sys_locked_dma(c), c.spr[n] &= ~2u;

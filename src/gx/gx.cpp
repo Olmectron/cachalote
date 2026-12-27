@@ -46,7 +46,7 @@ bool Gx::play(const std::vector<u8> &all) {
     const auto take = [&](void *to, u32 n) { memcpy(to, p, n), p += n; };
     take((u8 *)this + STATE_FROM, STATE_SIZE), take(sys.mem, 0x01800000);
     if (sys.wii) take(sys.mem + 0x10000000, 0x04000000);
-    dirty_xf = dirty_bp = dirty_reg = true, texture_time++;
+    dirty_xf = dirty_bp = dirty_reg = true, xf_new = ~0ull, texture_time++;
     for (const Plan *&p : plans) p = nullptr;
     bases_known = false;
     for (; p < end; p += std::min<size_t>(end - p, 1 << 16)) feed(p, std::min<size_t>(end - p, 1 << 16));
@@ -149,12 +149,13 @@ void Gx::load_cp(u32 r, u32 v) {
 void Gx::load_xf(u32 r, u32 n, const u8 *p) {
     for (u32 k = 0; k < n; k++, r++, p += 4) {
         const u32 v = be32(p);
-        if (r < 0x700) {
+        if (r >= 0x680 && r < 0x1000) continue;  // (nothing's there)
+        if (r < 0x680) {
             const float f = std::bit_cast<float>(v);
             if (r >= 0x600 && (r & 15) == 3) {
                 u32 &c = light_color[(r - 0x600) >> 4 & 7];
-                if (c != v) flush(), c = v, dirty_xf = true;
-            } else if (std::bit_cast<u32>(xf[r]) != v) flush(), xf[r] = f, dirty_xf = true, dirty_reg |= r >= 0x5F4 && r < 0x600;  // (shader_key looks at that one)
+                if (c != v) flush(), c = v, dirty_xf = true, xf_new |= 1ull << (r >> 5);
+            } else if (std::bit_cast<u32>(xf[r]) != v) flush(), xf[r] = f, dirty_xf = true, xf_new |= 1ull << (r >> 5), dirty_reg |= r >= 0x5F4 && r < 0x600;  // (shader_key looks at that one)
         } else if (r >= 0x1000 && r < 0x1060) {
             u32 &x = xf_reg[r - 0x1000];
             if (x != v) flush(), x = v, dirty_reg = true;
@@ -189,7 +190,7 @@ void Gx::load_bp(u32 w) {
         case 0x47: case 0x48: flush(), tellings++; return;
         case 0x52:
             flush(), bp[r] = v;
-            if (render) { const u64 t0 = ticks_now(); render->copy(*this), g_spent.drawing += ticks_now() - t0, g_spent.copies++; }
+            if (render) { const u64 t0 = ticks_now(); render->copy(*this), g_spent.drawing += ticks_now() - t0, g_spent.copies++, g_spent.pictures += bp[0x52] >> 14 & 1; }
             return;
         case 0x65: {
             flush();

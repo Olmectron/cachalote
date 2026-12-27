@@ -1,6 +1,7 @@
 // What Gx asks of the renderer, and what the renderer's parts share.
 #pragma once
 #include <atomic>
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <vector>
@@ -121,7 +122,16 @@ struct Uniforms {
     s32 index[3][4];     // the matrices of vertices that don't name theirs: the place's, then each coordinate's
     float fog[4], fog_color[4];
 };
-void fill_uniforms(const Gx &g, Uniforms &u, bool matrices, bool registers);  // (lights' places go with the matrices)
+void fill_uniforms(const Gx &g, Uniforms &u, u64 matrices, bool registers);  // matrices: Gx::xf_new
+// Where each bit of it goes, in bytes of the block: from, to
+struct Reach { u32 from, to; };
+inline Reach reach_of(u32 bit) {
+    if (bit < 8) return {(u32)offsetof(Uniforms, mtx) + 128 * bit, (u32)offsetof(Uniforms, mtx) + 128 * bit + 128};
+    if (bit >= 32 && bit < 35) return {(u32)offsetof(Uniforms, nrm) + 16 * (32 * (bit - 32) / 3), (u32)offsetof(Uniforms, nrm) + 16 * ((32 * (bit - 32) + 31) / 3 + 1)};
+    if (bit >= 40 && bit < 48) return {(u32)offsetof(Uniforms, post) + 128 * (bit - 40), (u32)offsetof(Uniforms, post) + 128 * (bit - 40) + 128};
+    if (bit >= 48 && bit < 52) return {(u32)offsetof(Uniforms, lights) + 160 * (bit - 48), (u32)offsetof(Uniforms, lights) + 160 * (bit - 48) + 160};
+    return {0, 0};
+}
 
 // ---- texture.cpp
 u32 texture_bytes(u32 format, u32 w, u32 h);  // one level's

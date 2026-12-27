@@ -323,7 +323,7 @@ static controls::Player g_players[4];
 static std::unique_ptr<Link> g_link;  // Toronja Link
 static bool g_wii;
 // (tests: a second argument has the first controller's buttons by fields, FROM-TO:NAME,..., as the PC's --keys has them)
-struct Press { u32 from, to; u16 buttons; s8 x, y; };
+struct Press { u32 from, to; u16 buttons; s8 x, y, right, up; };
 static std::vector<Press> g_presses;
 static u32 g_clock;   // the time a program starts at, for runs that must be the same; 0: now
 static bool g_gl;     // OpenGL even where there's deko3d
@@ -336,11 +336,12 @@ static s32 g_kind = -1;      // what the first player has; what's pressed is the
 static s32 g_others = -1;    // a program started by its name is played with others: how many come to this console's room, or 0: it goes to theirs
 static Together::Way g_way;
 static bool g_lan;           // and each has its own, joined by the network adapter
-constexpr u16 k_next = 0x2000;  // (no button of a GameCube's: "Play the next screen")
+constexpr u16 k_next = 0x2000, k_hold = 0x4000, k_joy = 0x8000;  // (no buttons of a GameCube's: "Play the next screen", "Swing it with the stick", and a Joy-Con that goes where the right stick says; with L, as a wheel)
 static void read_presses(const char *list) {
     static const struct { const char *name; Press press; } k_names[] = {{"a", {0, 0, Pad::A}}, {"b", {0, 0, Pad::B}}, {"x", {0, 0, Pad::X}}, {"y", {0, 0, Pad::Y}}, {"z", {0, 0, Pad::Z}},
         {"start", {0, 0, Pad::START}}, {"up", {0, 0, Pad::UP}}, {"down", {0, 0, Pad::DOWN}}, {"left", {0, 0, Pad::LEFT}}, {"right", {0, 0, Pad::RIGHT}}, {"l", {0, 0, Pad::L}}, {"r", {0, 0, Pad::R}},
-        {"sl", {0, 0, 0, -100, 0}}, {"sr", {0, 0, 0, 100, 0}}, {"sd", {0, 0, 0, 0, -100}}, {"su", {0, 0, 0, 0, 100}}, {"next", {0, 0, k_next}}};
+        {"sl", {0, 0, 0, -100, 0}}, {"sr", {0, 0, 0, 100, 0}}, {"sd", {0, 0, 0, 0, -100}}, {"su", {0, 0, 0, 0, 100}}, {"next", {0, 0, k_next}},
+        {"pl", {0, 0, 0, 0, 0, -100, 0}}, {"pr", {0, 0, 0, 0, 0, 100, 0}}, {"pd", {0, 0, 0, 0, 0, 0, -100}}, {"pu", {0, 0, 0, 0, 0, 0, 100}}, {"swing", {0, 0, k_hold}}, {"joy", {0, 0, k_joy}}};
     u32 from, to;
     char name[8];
     g_record = 0;
@@ -355,6 +356,8 @@ static void read_presses(const char *list) {
     else if (!strcmp(name, "gba")) { g_options.wireless = to; for (u32 k = 0; k < 4; k++) if (from >> k & 1) g_options.controls.kind[k] = controls::AWAY; }
     else if (!strcmp(name, "own")) { for (u32 k = 0; k < 4; k++) { g_options.layout[k] = to; if (from >> k & 1) g_options.controls.kind[k] = controls::ADVANCE; } }
     else if (!strcmp(name, "show")) g_options.show_fps = from & 1, g_options.show_size = from >> 1 & 1, g_options.show_stats = from >> 2 & 1;
+    else if (!strcmp(name, "shape")) g_options.shape = std::min(from, 3u);
+    else if (!strcmp(name, "between")) g_options.between = from;
     else if (!strcmp(name, "with")) g_others = from, g_way = to == 2 ? Together::NETWORK : Together::WIRELESS;
     else if (!strcmp(name, "lan")) g_lan = true;
     else if (!strcmp(k.name, name)) {
@@ -449,7 +452,7 @@ static void read_pad(int port, Pad &p) {
     g_players[port].gamecube(g_options.controls, h, p);
     if (kind != controls::GAMECUBE) p = {};
     else if (!port && !g_at[0]) for (const Press &k : g_presses) if (pressed(k)) {
-        p.buttons |= k.buttons & ~k_next;
+        p.buttons |= k.buttons & ~(k_next | k_hold | k_joy);
         if (k.x) p.x = 128 + k.x;
         if (k.y) p.y = 128 + k.y;
         if (k.buttons & Pad::L) p.l = 255;
@@ -460,13 +463,19 @@ static void read_wii_pad(int n, WiiPad &p) {
     if (n && !g_presses.empty()) return void(p = {});
     if (!n) pads::update();
     controls::Hand h = pads::hand(n, g_options.controls);
+    bool joy = false;
     if (!n && g_kind >= 0 && g_system) for (const Press &k : g_presses) if (pressed(k)) {
         using namespace controls;
-        static const std::pair<u16, u32> is[] = {{Pad::A, A}, {Pad::B, B}, {Pad::X, X}, {Pad::Y, Y}, {Pad::UP, UP}, {Pad::DOWN, DOWN}, {Pad::LEFT, LEFT}, {Pad::RIGHT, RIGHT}, {Pad::L, ZL}, {Pad::R, ZR}, {Pad::Z, R}, {Pad::START, PLUS}};
+        static const std::pair<u16, u32> is[] = {{Pad::A, A}, {Pad::B, B}, {Pad::X, X}, {Pad::Y, Y}, {Pad::UP, UP}, {Pad::DOWN, DOWN}, {Pad::LEFT, LEFT}, {Pad::RIGHT, RIGHT}, {Pad::L, ZL}, {Pad::R, ZR}, {Pad::Z, R}, {Pad::START, PLUS}, {k_hold, L}};
         for (auto [from, to] : is) if (k.buttons & from) h.buttons |= to;
+        joy |= k.buttons & k_joy;
+        if (k.right) h.stick[1][0] = k.right / 100.0f;
+        if (k.up) h.stick[1][1] = k.up / 100.0f;
         if (k.x) h.stick[0][0] = k.x / 100.0f;
         if (k.y) h.stick[0][1] = k.y / 100.0f;
     }
+    static controls::Arm hand;
+    if (joy) hand.follow(h.stick[1][0], h.stick[1][1], h.buttons & controls::L, 0.005f, h.motion), h.points = true, h.stick[1][0] = h.stick[1][1] = 0, h.buttons &= ~controls::L;
     g_players[n].wii(g_options.controls, g_options.controls.of(n, true), h, p);
 }
 
@@ -516,6 +525,26 @@ static void type(std::string &text, const char *what) {  // the console's keyboa
     if (R_SUCCEEDED(swkbdShow(&k, to, sizeof to)) && to[0]) text = to;
     swkbdClose(&k);
 }
+// The console's Miis, for the Wii's programs (hw/miis.h): those made in its editor, or if there are none, the six it always has
+static std::vector<Mii> console_miis() {
+    std::vector<Mii> all;
+    Result rc = miiInitialize(MiiServiceType_User);
+    s32 n = 0;
+    bool stock = false;
+    if (R_SUCCEEDED(rc)) {
+        if (MiiDatabase db; R_SUCCEEDED(rc = miiOpenDatabase(&db, MiiSpecialKeyCode_Normal))) {
+            std::vector<MiiCharInfo> have(100);
+            static_assert(sizeof(MiiCharInfo) == 0x58);
+            rc = miiDatabaseGet1(&db, MiiSourceFlag_Database, have.data(), 100, &n);
+            if (R_SUCCEEDED(rc) && n <= 0) stock = true, rc = miiDatabaseGet1(&db, MiiSourceFlag_Default, have.data(), 100, &n);
+            if (R_SUCCEEDED(rc)) for (s32 k = 0; k < std::min(n, 100); k++) all.push_back(mii_of_switch((const u8 *)&have[k], stock ? k : -1));
+            miiDatabaseClose(&db);
+        }
+        miiExit();
+    }
+    LOG("[miis] %zu of the console's, %s (%08x)\n", all.size(), stock ? "the ones it always has" : "made in its editor", rc);
+    return all;
+}
 static FrontHost front_host() {
     FrontHost h;
     h.home = k_home, h.root = "sdmc:", h.other_theme = "sdmc:/3ds-nx/theme.txt";
@@ -529,6 +558,7 @@ static FrontHost front_host() {
     h.icon_there = home::installed, h.take_icon = home::remove, h.type = type, h.net = icon::new_net;
     h.put_icon = [](const icon::Shortcut &s, const std::vector<u32> &picture, std::string &why) { return home::install(g_self.c_str(), s, picture, why); };
 #endif
+    h.miis = [] { if (const Result rc = miiLaShowMiiEdit(MiiSpecialKeyCode_Normal); R_FAILED(rc)) LOG("[miis] the editor: %08x\n", rc); };
     h.arrange = pads::arrange, h.link = k_together, h.now = [] { return (s64)time(nullptr) + ahead(); };
     return h;
 }
@@ -836,6 +866,7 @@ static std::string play(Chosen &chosen) {
     mkdir(h.saves.c_str(), 0777);
     const std::string programs = h.saves + "/programs.bin";
     if (others) h.saves = others->saves();
+    if (s.wii) h.miis = console_miis();
     if (chosen.together) g_options.wireless = 0;  // (the consoles' own network is taken)
     ui::g_font = front_host().font;
     h.sound = [](const s16 *p, u32 n, u32 rate) { sound::put(p, n, rate); if (g_link) g_link->sound(p, n, rate); };
@@ -922,9 +953,9 @@ static std::string play(Chosen &chosen) {
         if (s.frames % 300 == 0) {  // (what isn't graphics is the program's code; drawing is the part of graphics in OpenGL)
             const Spent &p = g_spent;
             const auto each = [](u64 t) { return armTicksToNs(t) / 300e6; };
-            LOG("[speed] field %u: %.1f a second, %.2f ms of work each (worst %.1f, %llu over 16.6): sending graphics %.2f, waiting for their reader %.2f (%.2f here; %.1f times told late), who took %.2f, of it drawing %.2f, of it textures %.2f (%u KB read); waiting for the painter %.2f, who paints %.2f; the graphics chip %.2f; %u vertices; translating %.2f (%u); %u draws, %u copies, %u reads back; %u programs, %u textures, %u MB of code, %u accesses in it not to memory, done %.0f times; showing at worst %.1f; sound dry %u times, %u dropped, waited for %.2f ms\n",
+            LOG("[speed] field %u: %.1f a second, %.2f ms of work each (worst %.1f, %llu over 16.6): sending graphics %.2f, waiting for their reader %.2f (%.2f here; %.1f times told late), who took %.2f, of it drawing %.2f, of it textures %.2f (%u KB read); waiting for the painter %.2f, who paints %.2f; the graphics chip %.2f; %u vertices; translating %.2f (%u); %u draws, %u copies, %.1f pictures a second, %u reads back; %u programs, %u textures, %u MB of code, %u accesses in it not to memory, done %.0f times; showing at worst %.1f; sound dry %u times, %u dropped, waited for %.2f ms; looking for its waits %.2f (%.1f times, %u instructions, %.1f times known), %.0f%% of its time saved\n",
                 s.frames, 300e9 / armTicksToNs(ticks - since), each(busy), armTicksToNs(worst) / 1e6, (unsigned long long)late, each(p.walking), each(p.reader), each(last_wait), p.told_late / 300.0, each(p.graphics), each(p.drawing), each(p.textures), (u32)(p.hashed / 300 >> 10), each(r.waited - waited), each(painting - painted - std::min(painting - painted, g_showing.exchange(0))), (r.chip - chip) / 300e6, p.vertices / 300, each(p.translating), p.translated,
-                p.draws / 300, p.copies / 300, p.peeks / 300, r.programs.load(), r.textures, s.code.size >> 20, s.code.sites_away, p.away / 300.0, armTicksToNs(g_longest.exchange(0)) / 1e6, sound::dry.exchange(0), sound::full.exchange(0), each(p.mixing));
+                p.draws / 300, p.copies / 300, p.pictures * 1e9 / armTicksToNs(ticks - since), p.peeks / 300, r.programs.load(), r.textures, s.code.size >> 20, s.code.sites_away, p.away / 300.0, armTicksToNs(g_longest.exchange(0)) / 1e6, sound::dry.exchange(0), sound::full.exchange(0), each(p.mixing), each(p.waits), p.tried / 300.0, p.stepped / 300, p.held / 300.0, p.saved / (3.0 * s.hz() / 60));
             if (g_link) g_link->fps = (u32)(0.5 + 300e9 / armTicksToNs(ticks - since));
             if (u32 n = 0; g_options.smaller) { const u32 q = r.size(&n); LOG("[size] %u.%02u times the console's, changed %u times so far\n", q / 4, q % 4 * 25, n); }
             if (r.between || g_options.skip) LOG("[pictures] %u left out so far; %u in between, %u not; %.2f ms of thinking each\n", r.skipped, r.made_between.load(), r.refused_between.load(), armTicksToNs(r.thinking_between) / 1e6 / std::max(1u, r.made_between + r.refused_between));

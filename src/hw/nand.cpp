@@ -44,7 +44,7 @@ static std::vector<u8> settings(bool wide) {
     item(3, "IPL.SND", {1}), item(3, "IPL.DH", {0}), item(3, "IPL.CD", {1}), item(3, "IPL.CD2", {1}), item(3, "IPL.EULA", {1}), item(3, "IPL.UPT", {2});
     item(5, "IPL.CB", {0, 0, 0, 0}), item(5, "IPL.FRC", {0, 0, 0, 0x28}), item(2, "IPL.IDL", {0, 0}), item(2, "IPL.PC", bytes(0x4A)), item(1, "IPL.SADR", bytes(0x1007));
     item(5, "NET.WCFG", {0, 0, 0, 1}), item(5, "NET.CTPC", {0, 0, 0, 0}), item(5, "DEV.BTM", {0, 0, 0, 0}), item(5, "DEV.VIM", {0, 0, 0, 0}), item(5, "DEV.CTC", {0, 0, 0, 0}), item(3, "DEV.DSM", {1});
-    item(3, "MPLS.MOVIE", {1});
+    item(7, "MPLS.MOVIE", {1});  // (what's shown the first time a Motion Plus is wanted, by another program of the disc: seen)
     std::vector<u8> f(0x4000);
     memcpy(f.data(), "SCv0", 4), put16(&f[4], items.size());
     u32 at = 6 + 2 * (items.size() + 1);
@@ -190,9 +190,15 @@ void Ipc::open_nand(System &s) {
     const u32 id = s.disc ? be32(s.disc->id) : 0x48414F41;
     char dir[64];
     snprintf(dir, sizeof dir, "/title/00010000/%08x/data", id);
-    for (const std::string d : {"/shared2/sys", "/title/00000001/00000002/data", "/tmp", "/shared1", "/shared2/wc24/mbox", "/sys", "/ticket", "/import", "/meta", (const char *)dir}) make_dirs(d);
+    for (const std::string d : {"/shared2/sys", "/title/00000001/00000002/data", "/tmp", "/shared1", "/shared2/wc24/mbox", "/shared2/menu/FaceLib", "/sys", "/ticket", "/import", "/meta", (const char *)dir}) make_dirs(d);
     nodes["/shared2/sys/SYSCONF"].data = settings(s.wide);
     make_messages(nodes);
+    // (playing together all must have the same: what the room's console had, or ours)
+    if (Node &miis = nodes["/shared2/menu/FaceLib/RFL_DB.dat"]; !miis.data.size() || (!s.same && !s.host.miis.empty())) {
+        std::vector<u8> was(miis.data.size());
+        miis.data.read(0, was.data(), was.size());
+        miis.data = mii_file(s.same ? std::vector<Mii>() : s.host.miis, &was);
+    }
     nodes["/title/00000001/00000002/data/setting.txt"].data = region(s.disc ? s.disc->id[3] : 'E');
 }
 void Ipc::save_nand(Worker &worker) {
