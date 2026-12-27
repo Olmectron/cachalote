@@ -3,6 +3,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,7 @@ struct System::Ipc {
     void answer(System &s, u32 addr, s32 result);
     using Vectors = std::function<std::pair<u32, u32>(u32)>;  // each one's address and length
     struct Open { std::string name; u32 at = 0, mode = 0; bool file = false; };
+    std::set<std::string> missing;  // what was asked for and isn't here
     std::map<u32, Open> devices;  // and files, by number
 
     // ---- nand.cpp

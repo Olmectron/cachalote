@@ -115,6 +115,7 @@ void spr_set(Cpu &c, u32 n, u32 v) {
             c.spr[n] = v;
             if (v & 2) sys_locked_dma(c), c.spr[n] &= ~2u;
             return;
+        case SPR_WPAR: c.spr[n] = v & ~31u; return sys_gather_reset(c);
     }
     if (n >= SPR_GQR0 && n < SPR_GQR0 + 8) c.gqr[n - SPR_GQR0] = v;
     else c.spr[n] = n == SPR_L2CR ? v & ~1u : v;  // (the L2's invalidation is over at once)

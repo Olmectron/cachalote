@@ -84,6 +84,17 @@ A few things programs insist on, learnt the slow way:
   the speaker gets nothing
 - a remote must be in the console's settings file *and* its key in the Bluetooth chip, or the program hangs up on it
 - a memory card's reads wait four bytes, not 128 as one may read
+- the copy to the sound's memory takes time, 246 cycles for each 32 bytes, and the program is told of its end by an interrupt. One asked for it and
+  only then wrote down that it was under way: ended at once, it waited for ever for an end that had already been
+- a voice that reaches its end is left at the place it would repeat from, also one that doesn't repeat. A library puts silence there and looks where
+  the voice is to know that it ended: a game waited for ever for its hero's "let's go"
+- a program that makes a list of drawing commands fills up the burst before it with zeros, points the processor's pipe at the list and then writes WPAR: what's
+  left in the pipe is gone (`sys_gather_reset`). Kept, those zeros came first in the list, it was too long for its place by a few bytes, and it was thrown
+  away: faces without eyes or a mouth
+- a Wii has the messages between consoles even with nobody to send them to: `/dev/net/kd/request`, the time beside it, and the files the console's menu makes
+  in `/shared2/wc24` (`make_messages`): settings, mailboxes, friends and their keys, what's to be fetched. A game that opened them after its first save took
+  any one missing for a broken storage, and went no further
+- a Wii's image may be kept in clear, with its hashes or without: the bytes at 0x60 and 0x61 of the disc's header say so
 - a disc's second header may carry arguments for the program. One with them takes the memory from the arguments up as its own: the disc's file
   table must lie above that header, never below, or it's wiped
 - a new memory card is made as the console's menu formats it (`card_format`), or every program begins by calling it corrupt

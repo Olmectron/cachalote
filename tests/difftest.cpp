@@ -40,6 +40,7 @@ void sys_code_changed(Cpu &, u32) {}
 double sys_shape(Cpu &, u32) { return 1; }
 void sys_check_interrupts(Cpu &) {}
 void sys_locked_dma(Cpu &) {}
+void sys_gather_reset(Cpu &) {}
 void sys_illegal(Cpu &c, u32 i) { printf("illegal %08x at %08x\n", i, c.pc); _exit(1); }
 
 static u32 seed = 1, seed0;

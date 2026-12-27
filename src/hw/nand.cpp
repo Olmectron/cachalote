@@ -63,6 +63,31 @@ static std::vector<u8> region(char c) {
     return f;
 }
 
+// What the console's menu makes for the messages between consoles, as they are before any: the settings, twice; both mailboxes' lists; the friends, and their
+// keys; what's to be fetched. A game that finds none takes the storage for a broken one
+static void make_messages(std::map<std::string, Ipc::Node> &nodes) {
+    const std::string at = "/shared2/wc24/";
+    auto file = [&](const char *name, u32 size, std::initializer_list<u32> words) {
+        std::vector<u8> f(size);
+        u32 k = 0;
+        for (u32 w : words) put32(&f[4 * k++], w);
+        if (!nodes.count(at + name)) nodes[at + name].data = f;
+    };
+    constexpr u32 k_settings = 0x57634366, k_mail = 0x57635466, k_friends = 0x5763466C, k_keys = 0x57634673, k_fetch = 0x5763446C;  // "WcCf", "WcTf", "WcFl", "WcFs", "WcDl"
+    std::vector<u8> f(0x400);
+    put32(&f[0], k_settings), put32(&f[4], 8);
+    u32 sum = 0;
+    for (u32 k = 0; k < 0xFF; k++) sum += be32(&f[4 * k]);
+    put32(&f[0x3FC], sum);
+    for (const char *n : {"nwc24msg.cfg", "nwc24msg.cbk"}) if (!nodes.count(at + n)) nodes[at + n].data = f;
+    file("mbox/wc24send.ctl", 0x4000, {k_mail, 4, 0, 127, 0, 0x4000, 1, 0x80});
+    file("mbox/wc24recv.ctl", 0x8000, {k_mail, 4, 0, 255, 0, 0x8000, 1, 0x80});
+    file("mbox/wc24send.mbx", 0x4000, {}), file("mbox/wc24recv.mbx", 0x4000, {});  // (they only have to be there)
+    file("nwc24fl.bin", 0x40 + 100 * 8 + 100 * 0x140, {k_friends, 2, 100, 0});
+    file("nwc24fls.bin", 0x40 + 100 * 0x90, {k_keys, 2, 100, 0});
+    file("nwc24dl.bin", 0x80 + 32 * 0x10 + 120 * 0x200, {k_fetch, 1, 0, 0, 0x00200008, 0x00780000});
+}
+
 // The file: "TGWNAND2", then what changed each time, one after the other: "MORE", its bytes, their sum, and they. For each name that changed, 0 and the
 // name if it's gone; or 1, the name, kind, rights, group, owner, size, how many of its pieces are here, and each: which, or that with its highest bit for one of
 // zeros, and its bytes. (Names: their length in 2 bytes first.) Before 0.1.1 it was all written each time: "TGWNAND1" and for each the name's length,
@@ -165,8 +190,9 @@ void Ipc::open_nand(System &s) {
     const u32 id = s.disc ? be32(s.disc->id) : 0x48414F41;
     char dir[64];
     snprintf(dir, sizeof dir, "/title/00010000/%08x/data", id);
-    for (const std::string d : {"/shared2/sys", "/title/00000001/00000002/data", "/tmp", "/shared1", "/sys", "/ticket", "/import", "/meta", (const char *)dir}) make_dirs(d);
+    for (const std::string d : {"/shared2/sys", "/title/00000001/00000002/data", "/tmp", "/shared1", "/shared2/wc24/mbox", "/sys", "/ticket", "/import", "/meta", (const char *)dir}) make_dirs(d);
     nodes["/shared2/sys/SYSCONF"].data = settings(s.wide);
+    make_messages(nodes);
     nodes["/title/00000001/00000002/data/setting.txt"].data = region(s.disc ? s.disc->id[3] : 'E');
 }
 void Ipc::save_nand(Worker &worker) {

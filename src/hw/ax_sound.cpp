@@ -74,8 +74,8 @@ struct Reader {
             out = fit((s32)((s64)out * gets(v, P_GAIN) >> shift[format >> 4 & 3]));
         }
         if (now++ >= end) {
+            now = get32(v, P_LOOP);  // (also those that don't: a program's library leaves silence there, and knows by where a voice is that it ended)
             if (get16(v, P_LOOPS)) {
-                now = get32(v, P_LOOP);
                 if (format == 0) set16(v, P_SCALE, get16(v, P_LOOP_SCALE));
                 if (format == 0 && !get16(v, s.wii ? 9 : 8)) y1 = gets(v, P_LOOP_Y1), y2 = gets(v, P_LOOP_Y2);  // (a stream goes on as it was)
             } else on = false;
@@ -170,6 +170,9 @@ void mix_voices(Mix &m, u32 at) {
     const u32 size = s.wii ? 320 : 244;
     for (u32 n = 0; n < 256 && m.ok(at, size); n++) {
         u8 *v = s.ram(at);
+        static const bool tell = getenv("AXV");
+        if (tell && s.frames % 40 == 0 && get16(v, s.wii ? k_wii.state : k_gc.state))
+            LOG("[voice] %u: %08x state %x, loops %x, format %x, loop %x end %x now %x, ratio %x, volume %x, kind %x, type %x\n", s.frames, at, get16(v, s.wii ? 8 : 7), get16(v, P_LOOPS), get16(v, P_FORMAT), get32(v, P_LOOP), get32(v, P_END), get32(v, P_NOW), get32(v, P_RATIO), get32(v, s.wii ? 53 : 50), get16(v, 4), get16(v, 9));
         if (s.wii) voice(m, v, 0, m.n);
         else {  // five parts, with changes the program asked for before each
             const u32 list = get32(v, k_gc.updates + 5);

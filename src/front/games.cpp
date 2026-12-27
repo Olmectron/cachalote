@@ -57,6 +57,7 @@ void Games::look() {
             if (!is_game(n) || std::any_of(all.begin(), all.end(), [&](const Game &g) { return g.path == path; })) continue;
             Game g;
             g.path = path, g.file = short_name(n), g.name = g.file.substr(0, g.file.rfind('.')), g.program = ends(g.file, ".dol") || ends(g.file, ".elf");
+            if (ends(g.name, ".nkit")) g.name.resize(g.name.size() - 5);
             if (!stat(path.c_str(), &st)) g.size = st.st_size;
             if (ends(n, ".part0")) for (u32 k = 1; !stat((path.substr(0, path.size() - 1) + std::to_string(k)).c_str(), &st); k++) g.size += st.st_size;
             for (Game &o : before) if (o.path == g.path && o.size == g.size && o.state == Game::KNOWN) { g = std::move(o); break; }

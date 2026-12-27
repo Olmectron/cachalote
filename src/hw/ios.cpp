@@ -75,12 +75,12 @@ void System::Ipc::request(System &s, u32 a) {
     auto ram = [&](u32 p, u32 n) { static u8 none[64]; return s.is_ram(p, n) ? s.ram(p) : none; };
     if (cmd == 1) {
         const std::string name((const char *)ram(a0, 64), strnlen((const char *)ram(a0, 64), 64));
-        static const char *known[] = {"/dev/es", "/dev/stm/immediate", "/dev/stm/eventhook", "/dev/di", "/dev/fs", "/dev/usb/oh1/57e/305"};
+        static const char *known[] = {"/dev/es", "/dev/stm/immediate", "/dev/stm/eventhook", "/dev/di", "/dev/fs", "/dev/usb/oh1/57e/305", "/dev/net/kd/request", "/dev/net/kd/time", "/dev/net/ncd/manage"};
         u32 n = 0;
         while (devices.count(n)) n++;
         for (const char *k : known) if (name == k) return devices[n] = {name}, answer(s, a, n);
         const s32 r = name.compare(0, 5, "/dev/") ? fs_open(n, name, a1) : -6;
-        if (r < 0) LOG("[ios] %s isn't here\n", name.c_str());
+        if (r < 0 && missing.insert(name).second) LOG("[ios] %s isn't here\n", name.c_str());  // (some ask for the same one all the time)
         return answer(s, a, r);
     }
     const auto it = devices.find(fd);
@@ -95,6 +95,10 @@ void System::Ipc::request(System &s, u32 a) {
         if (d == "/dev/es") return answer(s, a, es(s, a0, a1, a2, vec));
         if (d == "/dev/di" && a0 == 0x8B) { memset(ram(vec(3).first, 0x20), 0, 0x20); return answer(s, a, 1); }  // (the partition's open already)
         if (d == "/dev/fs") return answer(s, a, fs_vectors(s, a0, a1, a2, vec));
+        if (d == "/dev/net/ncd/manage") {  // the network's settings: there are none, and nothing's plugged in
+            for (u32 k = 0; k < a2; k++) if (const auto [to, n] = vec(a1 + k); n && s.is_ram(to, n)) memset(s.ram(to), 0, n);
+            return answer(s, a, 0);
+        }
         if (d[5] == 'u') {
             s32 result;
             if (bt_request(s, a, a0, a1, a2, vec, result)) answer(s, a, result);
@@ -119,6 +123,14 @@ void System::Ipc::request(System &s, u32 a) {
         }
         if (d == "/dev/di") return answer(s, a, drive(s, a0, a1, a3, a4));
         if (d == "/dev/fs") return answer(s, a, fs(s, a0, a1, a2, a3, a4));
+        // The messages between consoles: it's there and does nothing. The first word of what it says is how it went. (A game that couldn't open it asked again for ten
+        // seconds, and took it for a broken memory)
+        if (d.compare(0, 12, "/dev/net/kd/") == 0) {
+            u8 *o = a4 >= 12 && s.is_ram(a3, a4) ? s.ram(a3) : nullptr;
+            if (o) memset(o, 0, a4);
+            if (o && d == "/dev/net/kd/time" && a0 == 0x14) put32(o + 8, s.now_1970());  // the time there, in seconds since 1970 (0x18: how far the clock's from it, none)
+            return answer(s, a, 0);
+        }
     }
     LOG("[ios] %s: request %u, %x\n", d.c_str(), cmd, a0);
     answer(s, a, 0);

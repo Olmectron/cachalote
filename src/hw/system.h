@@ -97,7 +97,7 @@ struct System {
     // ---- time, in processor cycles
     u32 hz() const { return wii ? 729000000 : 486000000; }
     u64 time() const { return cpu.now + (cpu.slice - cpu.cycles); }
-    enum Event { E_VIDEO, E_BEAM, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, E_COVER, EVENTS };
+    enum Event { E_VIDEO, E_BEAM, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, E_COVER, E_ARAM, EVENTS };
     static constexpr u64 NEVER = ~0ull;
     u64 at[EVENTS];
     void schedule(Event e, u64 in);  // cycles from now
@@ -166,6 +166,7 @@ struct System {
     void beam_event(bool second);
     u32 vi_lines() const;
     u64 vi_line_time() const;
+    u32 now_1970() const;          // the clock's time, in seconds since 1970
     double field_seconds() const;  // how long a field takes: 1/50 or 1/60
     u64 frame_time() const { return vi_lines() * vi_line_time(); }
 

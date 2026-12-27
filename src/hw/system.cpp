@@ -89,6 +89,7 @@ void System::run_until(u64 t) {
                     case E_BEAM: beam_event(false); break;
                     case E_DEC: dec_pending = true, update_interrupts(); break;
                     case E_AUDIO: audio_event(); break;
+                    case E_ARAM: dsp_control = (dsp_control & ~0x200) | 0x20, dsp_interrupts(); break;
                     case E_COVER: cover_event(); break;
                     case E_DISC:
                         if (ipc && !ipc->reading.empty()) { ipc->disc_event(*this); break; }
@@ -199,6 +200,8 @@ void sys_illegal(Cpu &c, u32 inst) {
     if (told > 1000) s.quit = true;
     s.exception(0x700);
 }
+// (a program that makes a list of its own fills up the burst before it with zeros, points the pipe elsewhere, and does this: those left over aren't the list's)
+void sys_gather_reset(Cpu &c) { System &s = system_of(c); s.flush_pipe(), c.wgp -= (c.wgp - s.pipe.data()) & 31; }
 void sys_locked_dma(Cpu &c) {
     const u32 u = c.spr[SPR_DMAU], l = c.spr[SPR_DMAL];
     u32 n = (u & 31) << 2 | (l >> 2 & 3);
@@ -415,7 +418,7 @@ void System::write(u32 a, u64 v64, u32 n) {
                 case 0x02: return dsp->mail(*this, v);
                 case 0x0A: {
                     const u32 was = dsp_control;
-                    dsp_control = (dsp_control & 0xA8 & ~v) | (v & 0x0D54);
+                    dsp_control = (dsp_control & 0xA8 & ~v) | (dsp_control & 0x200) | (v & 0x0D54);
                     dsp->control(*this, was, v);
                     return dsp_interrupts();
                 }
@@ -603,6 +606,7 @@ u64 System::vi_line_time() const {
     const bool pal = (vi[1] >> 8 & 3) == 1, fast = vi[0x36] & 1;  // (progressive: a 54 MHz clock)
     return (pal ? hz() / 15625 : hz() * 1001ull / 15750000) / (fast ? 2 : 1);
 }
+u32 System::now_1970() const { return host.clock ? host.clock + frames / 60 : ::time(nullptr) + host.ahead; }
 double System::field_seconds() const { return (double)vi_line_time() * vi_lines() / (vi[1] & 4 || vi[0x36] & 1 ? 1 : 2) / hz(); }
 // The beam's four interrupts, each at a place in a line. They come when the half line they are in is over: programs ask which field it is
 // right after the one at the first field's last half line, and want to hear the next.
@@ -792,7 +796,7 @@ u32 System::exi_rom(u32 v, u32 bytes, bool out) {  // channel 0's chip: a comman
         const u32 n = exi_pos++ - 4, at_ = (exi_command & 0x7FFFFFFF) >> 6;
         u8 x = 0;
         switch (exi_command & 0x7FFFFF00) {
-            case 0x20000000: x = (u32)((host.clock ? host.clock + frames / 60 : ::time(nullptr) + host.ahead) - 946684800) >> (24 - 8 * (n & 3)); break;  // seconds since 2000
+            case 0x20000000: x = (now_1970() - 946684800) >> (24 - 8 * (n & 3)); break;  // seconds since 2000
             case 0x20000100: { u8 &s = sram[n & 63]; if (exi_command >> 31) { if (out) s = b; } else x = s; break; }
             case 0x20010000: if (out && exi_command >> 31 && b) exi_text += b == '\r' ? '\n' : (char)b; break;
             default: (void)at_;  // (the system's own program and fonts: not here)
@@ -921,8 +925,9 @@ void System::aram_dma() {
         if (out) memset(m + k, 0, n - k);
     }
     ar_mem += n, ar_addr += n, ar_count &= 0x80000000;
-    dsp_control |= 0x20;
-    dsp_interrupts();
+    // It takes the console 246 cycles for each 32 bytes. Programs ask for it and only then write down that it's under way: done at once, one never knew that it had ended
+    dsp_control |= 0x200;
+    schedule(E_ARAM, std::max<u64>((u64)(n / 32) * 246 * hz() / 486000000, 100));
 }
 
 // ---- programs

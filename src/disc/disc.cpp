@@ -108,6 +108,22 @@ struct WiiData : Disc {
     }
 };
 
+// The same partition kept in clear, as some images are (two bytes of the disc's header say so): with its hashes still, or its data alone
+struct ClearData : Disc {
+    std::unique_ptr<Disc> raw;
+    u64 data = 0;
+    bool hashes = false;
+    bool read(u64 at, void *to, u32 n) override {
+        if (!hashes) return raw->read(data + at, to, n);
+        for (u8 *p = (u8 *)to; n;) {
+            const u32 o = at % 0x7C00, k = std::min(n, 0x7C00 - o);
+            if (!raw->read(data + at / 0x7C00 * 0x8000 + 0x400 + o, p, k)) return false;
+            at += k, p += k, n -= k;
+        }
+        return true;
+    }
+};
+
 struct PackedData : Disc {
     std::unique_ptr<Disc> raw;
     int part = 0;
@@ -115,8 +131,8 @@ struct PackedData : Disc {
 };
 
 std::unique_ptr<Disc> open_wii(std::unique_ptr<Disc> raw, bool packed, const std::string &common_key, std::string &why) {
-    u8 h[32], common[16];
-    raw->read(0x40000, h, 32);
+    u8 h[32], common[16], magic[4], clear[2]{};
+    raw->read(0x40000, h, 32), raw->read(0x60, clear, 2);
     u64 part = 0;
     for (u32 t = 0; t < 4 && !part; t++) {
         const u32 n = be32(h + 8 * t);
@@ -136,6 +152,12 @@ std::unique_ptr<Disc> open_wii(std::unique_ptr<Disc> raw, bool packed, const std
         if (p->part < 0) return why = "The image has no game partition.", nullptr;
         return p;
     }
+    if (clear[1]) {
+        auto p = std::make_unique<ClearData>();
+        p->data = part + ((u64)be32(where) << 2), p->hashes = !clear[0], p->raw = std::move(raw);
+        if (!p->read(0x18, magic, 4) || be32(magic) != 0x5D1C9EA3) return why = "The image is damaged.", nullptr;
+        return p;
+    }
     auto d = std::make_unique<WiiData>();
     d->data = part + ((u64)be32(where) << 2);
     Image f;
@@ -145,7 +167,6 @@ std::unique_ptr<Disc> open_wii(std::unique_ptr<Disc> raw, bool packed, const std
     memcpy(iv, ticket + 0x1DC, 8);  // the title id
     aes_decrypt(common, iv, ticket + 0x1BF, d->key, 16);
     d->raw = std::move(raw);
-    u8 magic[4];
     d->read(0x18, magic, 4);
     if (be32(magic) != 0x5D1C9EA3) return why = "The common key given doesn't open this disc.", nullptr;
     return d;

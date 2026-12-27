@@ -689,7 +689,7 @@ int main(int argc, char **argv) {
     if (s.gx_now().tellings != s.feeder->tellings) printf("BAD: the feeder walked past %u tellings, the reader %u\n", s.feeder->tellings, s.gx->tellings);
     if (getenv("STATE")) {
         s.tell_state();
-        if (const char *d = getenv("DUMP")) { FILE *f = fopen(d, "wb"); fwrite(s.mem, 1, 0x01800000, f), fclose(f); }
+        if (const char *d = getenv("DUMP")) { FILE *f = fopen(d, "wb"); fwrite(s.mem, 1, 0x01800000, f); if (s.wii) fwrite(s.mem + 0x10000000, 1, 0x04000000, f); fclose(f); }
         std::vector<std::pair<u64, u32>> slow;
         for (auto [a, n] : slow_places) slow.push_back({n, a});
         std::sort(slow.rbegin(), slow.rend());

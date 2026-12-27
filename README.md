@@ -8,16 +8,16 @@ other chips did (graphics, sound, disc, controllers, storage) is done by this pr
 
 It is a sister of Toronja Loader, which does the same for the 3DS. It shares its idea and the design of its menus, not what runs the games.
 
-**It is young.** It has been run on two Switch 1, with fifteen discs of thirteen games, and an earlier version on a Switch 2 with two of them, most for a few
+**It is young.** It has been run on two Switch 1, with nineteen discs of seventeen games, and an earlier version on a Switch 2 with two of them, most for a few
 minutes at a time. None has been played to its end.
 
 No games, keys or system files come with it, and it can't get any. Use images of the discs you own.
 
 ## What works
 
-Tried with fourteen example programs, eleven GameCube games and two Wii ones:
+Tried with fourteen example programs, twelve GameCube games and five Wii ones:
 
-- all thirteen start, go through their menus and were played for some minutes on a Switch 1: fights, races, a village, an island, a mansion, a forest
+- all seventeen start, go through their menus and were played for some minutes on a Switch 1: fights, races, a village, an island, a mansion, a forest
 - games of more than one disc: when one asks for another, it's put in by itself if it's in the list's folders. The discs themselves say which
   game and number they are, so the files' names don't matter, and the list shows one entry for all
 - sound tracks played straight from the disc
@@ -107,7 +107,7 @@ The Switch 2, by OpenGL, both at 60. (Measured before the graphics commands were
 A card in FAT32 takes no file of 4 GB or more: `python tools/split.py IMAGE FOLDER` cuts one into `NAME.part0`, `NAME.part1`..., which go together in
 `games` and show as one. A `.wbfs` cut its own way (`.wbf1`...) works too.
 A Wii image that is still encrypted (`.iso`, `.wbfs`) needs the Wii's common key, 16 bytes in `common.key`, from your own console. An `.rvz`
-needs none.
+needs none, nor does an image kept in clear, as a `.nkit.iso` is.
 
 ## On the Switch
 

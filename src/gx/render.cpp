@@ -281,7 +281,7 @@ struct FrontRenderer final : Renderer {
         const bool left_out = skipping, shown = v >> 14 & 1, half = v >> 9 & 1 && !shown, depth = (g.bp[0x43] & 7) == 3 && !shown;
         const u32 rows = shown ? std::min(1024u, h * 256 / std::max(1u, v >> 10 & 1 ? g.bp[0x4E] & 0x1FF : 256u)) : half ? h / 2 : h, cols = half ? w / 2 : w;
         const u32 f = v >> 3 & 15, format = shown ? 6 : (f >> 1) | (f & 1) << 3, lines = shown ? rows : (rows + (format ? 3 : 7)) / (format ? 4 : 8), ar = g.bp[0x4F], gb = g.bp[0x50], blend = g.bp[0x41];
-        if (tell()) LOG("[gl] copy of %u,%u %ux%u to %08x: %ux%u, stride %u, %s format %u%s\n", x, y, w, h, to, cols, rows, stride, shown ? "shown," : "", format, v >> 11 & 1 ? ", cleared" : "");
+        if (tell()) LOG("[gl] copy of %u,%u %ux%u to %08x: %ux%u, stride %u, %s format %u%s %04x%04x, blend %x, pixels %x\n", x, y, w, h, to, cols, rows, stride, shown ? "shown," : "", format, v >> 11 & 1 ? ", cleared" : "", ar, gb, blend, g.bp[0x43]);
         // A picture can be left out if those before it all went the same way: the same copies, all made again each time, and all cleared at the end
         // (most programs show two places in turn: which one isn't part of the way)
         for (const u32 a : {shown ? 0 : to, cols, rows, (u32)shown}) way = (way ^ a) * 0xFF51AFD7ED558CCDull, way ^= way >> 32;
