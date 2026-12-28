@@ -18,7 +18,7 @@ its own with [wudump](Keys.md#2-the-wii-us-keys).
 
 ## Playing
 
-**Which language do games speak?** The console they find says English. A game that has its own menu for it can be put in any that it has. One that only asks the console is in English for now.
+**Which language do games speak?** This console's, if the game has it, or the nearest it has; if not, English. Another can be chosen for each game: [Language](Settings.md#language).
 
 **Can I save anywhere?** No, there are no saved states: the game's own [saves](Saves.md), as on its console.
 

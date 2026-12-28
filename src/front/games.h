@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "../input/language.h"
 #include "banner.h"
 #include "layout.h"
 #include "list.h"
@@ -23,6 +24,7 @@ struct Game {
     std::string id, name, maker, about, why;
     std::vector<u32> picture;   // list::PIC_W x PIC_H
 };
+inline u32 languages_of(const Game &g) { return g.program || g.id.size() < 4 ? 0 : language::offered(g.cafe ? language::WII_U : g.wii ? language::WII : language::GAMECUBE, g.id[3]); }
 bool is_game(const std::string &file);
 // A layout as it is now, seen_width by seen_height of it, to tw by th points, and how much there is to see in it. 0: it couldn't be drawn
 u64 picture_now(const Stage &stage, WiiLayout &l, float seen_width, float seen_height, u32 tw, u32 th, std::vector<u32> &p);

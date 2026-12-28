@@ -7,18 +7,18 @@
 
 using namespace controls;
 enum { R_FPS, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_UPRIGHT, R_LEFT, R_OWN, R_LINKED, R_ARRANGE,
-       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_CAFE, R_CAFE_SWAPPED };
+       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
 // A Wii U's two screens, by where they're seen
 static constexpr Options::Screens Options::*k_cafe[] = {&Options::cafe, &Options::cafe_with, &Options::cafe_there};
 
-Menu::Menu(Options &o, bool wii, bool playing, bool docked, bool cafe) : o(o), wii(wii), playing(playing), docked(docked), cafe(cafe), shape(o.shape) {
+Menu::Menu(Options &o, bool wii, bool playing, bool docked, bool cafe, const Began &began) : o(o), wii(wii), playing(playing), docked(docked), cafe(cafe), shape(o.shape), began(began) {
     pages = {P_GENERAL, P_GRAPHICS, P_SCREENS, P_CONTROLS, P_BUTTONS, P_TOGETHER, P_ADVANCED};
     if (wii) pages.insert(pages.begin() + 5, P_MOTION);
     if (cafe) pages = {P_GENERAL, P_SCREENS, P_CONTROLS, P_BUTTONS, P_MOTION, P_TOGETHER};
     static const char *const title[] = {"General", "Graphics", "Screens", "Controls", "Buttons", "Motion, pointer", "Multiplayer", "Advanced options"};
     for (int p : pages) s.sections.push_back(title[p]);
-    s.buttons = playing ? std::vector<std::string>{"Back to the game", "Close the game"} : std::vector<std::string>{"Start the game"};
+    if (!playing) s.buttons = {"Start the game"};
 }
 Kind Menu::shown() const {  // the first player's, unless another was asked for
     if (kind != KINDS) return kind;
@@ -27,6 +27,11 @@ Kind Menu::shown() const {  // the first player's, unless another was asked for
     return k >= AWAY ? wii ? NUNCHUK : GAMECUBE : k;
 }
 u32 Menu::advances() const { return wii || !k_gba ? 0 : std::popcount(o.plan(false).mask(JoyPlan::HERE)); }
+
+bool Menu::late(int what) const {
+    const int was = what == R_LANGUAGE ? began.language : what == R_SHAPE ? began.wide : what == R_EXACT ? began.exact : -1;
+    return playing && was >= 0 && was != (what == R_LANGUAGE ? (int)o.speaks(began.languages) : what == R_SHAPE ? (int)o.wide(true) : (int)o.exact);
+}
 
 static std::string resolution(u32 scale, u32 usual) {
     char t[48];
@@ -49,6 +54,9 @@ std::vector<Menu::Row> Menu::rows() const {
                 add("Show resolution", on(o.show_size), R_RESOLUTION, 0, "The resolution the game is drawn at, under the frame rate.");
                 add("Show clocks and load", on(o.show_stats), R_STATS, 0, "The CPU's, the GPU's and the memory's clocks, and how busy each is, under the frame rate.");
             }
+            if (std::popcount(began.languages) > 1)
+                add("Language", (language::has(began.languages, o.language - 1) ? "" : "Auto: ") + std::string(language::k_names[o.speaks(began.languages)]), R_LANGUAGE, 0,
+                    "The one the game finds its console in, and speaks if it has it. Auto: this console's, or the nearest the game's own console had, or English. Some games have a menu of theirs for it instead.");
             if (home) add("Icon in the HOME menu", home == 2 ? "press A: take it out" : "press A: install it", R_HOME, 0, home == 2 ? "The game, its saves and its options stay on the card." : "To start the game from there, with a picture of your choice: the game's own, its cover from the internet or one of yours, in the card's cachalote/icons.");
             add(cafe ? "Use these for every Wii U game" : "Use these for every game", sure == R_ALL ? "done" : "press A", R_ALL, 0, "Games without options of their own begin with all of these from now on.");
             add("Restore default options", sure == R_USUAL ? "press A again" : said.empty() ? "press A" : "done", R_USUAL, 0, "Puts every option of this game back as it was. Saves are not touched.");
@@ -147,7 +155,7 @@ std::vector<Menu::Row> Menu::rows() const {
         case P_ADVANCED:
             add("Leave pictures out when late", on(o.skip), R_SKIP, 0, "When the console can't keep up, some pictures aren't drawn, and the game keeps its speed.");
             if (effects) add("Wait for new effects", on(o.patient), R_PATIENT, 0, "An effect takes a moment to be made the first time it's seen. Off: the game goes on, and it's missing for that moment. On: the game stops until it's there. They're kept for other times.");
-            add("Exact colors", on(o.exact), R_EXACT, 0, "Off: colors are rounded only where it could be seen, which is much less work for the graphics chip. On: at each step, as the console's own does. It counts from the next start.");
+            add("Exact colors", on(o.exact), R_EXACT, 0, "Off: colors are rounded only where it could be seen, which is much less work for the graphics chip. On: at each step, as the console's own does.");
     }
     return r;
 }
@@ -162,10 +170,17 @@ const ui::Screen &Menu::screen() {
         if (asking >= 0 && (x.what == R_ACTION ? asking == x.which : x.what == R_NEXT)) to.colour = ui::S_WARN;
         s.rows.push_back(to);
     }
-    if (playing) s.buttons[1] = sure == ~1 ? "A again: close" : "Close the game";
+    const bool again = !alike && (late(R_LANGUAGE) || late(R_SHAPE) || late(R_EXACT));
+    if (playing) {
+        s.buttons = {"Back to the game"};
+        if (again) s.buttons.push_back(sure == ~1 ? "A again: start" : "Start it again");
+        const int last = (int)s.buttons.size();
+        s.buttons.push_back(sure == ~last ? "A again: close" : "Close the game");
+    }
     const Row *const at = r.empty() ? nullptr : &r[s.in_rows ? s.item : 0];
     if (!said.empty()) s.about.push_back({said, ui::S_PICK});
-    if (!at) s.about.push_back({!playing ? "The game starts with these options." : s.section == (int)pages.size() ? "+ and - together, or B, do the same." : "Closes the game. What you haven't saved in the game is lost."});
+    if (!at) s.about.push_back({!playing ? "The game starts with these options." : s.section == (int)pages.size() ? "+ and - together, or B, do the same."
+                                : again && s.section == (int)pages.size() + 1 ? "The game starts from the beginning, with what you've changed. What you haven't saved in the game is lost." : "Closes the game. What you haven't saved in the game is lost."});
     else {
         s.about.push_back({at->about});
         if (at->what == (docked ? R_DOCKED : R_HANDHELD)) s.about.push_back({"The one in use now: the console is " + std::string(docked ? "in its dock." : "in your hands."), ui::S_PICK});
@@ -176,8 +191,8 @@ const ui::Screen &Menu::screen() {
             if (cost > 0) snprintf(t, sizeof t, "Measured now: %.1f of the 16.7 ms.", cost), s.about.push_back({t, cost > 4 ? ui::S_WARN : ui::S_PICK});
         }
         const bool more = o.shape == Options::MORE;
-        if (playing && at->what == R_SHAPE && (wii ? o.shape != shape : alike && more != (shape == Options::MORE)))
-            s.about.push_back({wii ? "It counts from the next time the game starts: that's when it looks at it." : "With others, scenes are as wide as when they all started.", ui::S_WARN});
+        if (at->what == R_SHAPE && playing && !wii && alike && more != (shape == Options::MORE)) s.about.push_back({"With others, scenes are as wide as when they all started.", ui::S_WARN});
+        if (late(at->what)) s.about.push_back({again ? "It counts from the game's next start. \"Start it again\", on the left, does that now." : "It counts from the game's next start. With others, it's the room's.", ui::S_WARN});
     }
     const bool act = at && !at->value.compare(0, 5, "press");
     s.help = asking >= 0 ? "Together, and let go" : !s.in_rows ? playing ? "A  OK      B  Back to the game" : "A  OK      B  Close" : at && (at->what == R_ACTION || at->what == R_NEXT) ? "A  Set   X  None   Y  As it comes   B  Back" : act ? "A  OK      B  Back" : "Left/Right  Change      B  Back";
@@ -213,6 +228,10 @@ void Menu::change(const Row &r, int by) {
             turn(v, by, 3), o.shape = v ? v + 1 : Options::USUAL;
             break;
         }
+        case R_LANGUAGE:
+            if (!language::has(began.languages, o.language - 1)) o.language = 0;
+            do turn(o.language, by, language::COUNT + 1); while (o.language && !language::has(began.languages, o.language - 1));
+            break;
         case R_LINK: turn(o.link, by, 3); break;
         case R_WAY: o.wireless ^= 1; break;
         case R_PLAYER: if (cafe) c.step_cafe(r.which, by); else c.step(r.which, wii, by); break;
@@ -279,7 +298,7 @@ Menu::Asked Menu::keys(const Input &now) {
     changed = true, said.clear();
     const auto button = [&](int b) {
         if (!b) return playing ? CLOSE : START;
-        if (sure == ~b) return LEAVE;  // (asked twice: what isn't saved is lost)
+        if (sure == ~b) return b < (int)s.buttons.size() - 1 ? AGAIN : LEAVE;  // (asked twice: what isn't saved is lost)
         return sure = ~b, STAY;
     };
     if (in.tap_x >= 0) {

@@ -20,8 +20,8 @@ void Ipc::make_dirs(const std::string &path) {
 }
 
 // SYSCONF: "SCv0", how many, where each is, then the items: 3 bits of kind and 5 of the name's length, the name, the value
-static bool european(char c) { return !strchr("EJKTWN", c); }  // of a game, by its code
-static std::vector<u8> settings(bool wide, bool europe) {
+static bool european(char c) { return !strchr("EJKQTWN", c); }  // of a game, by its code
+static std::vector<u8> settings(bool wide, bool europe, u8 language) {
     std::vector<std::vector<u8>> items;
     auto item = [&](u32 kind, const char *name, std::vector<u8> v) {
         const u32 n = strlen(name);
@@ -41,7 +41,7 @@ static std::vector<u8> settings(bool wide, bool europe) {
     item(1, "BT.DINF", known), item(1, "BT.CDIF", bytes(0x205));
     item(5, "BT.SENS", {0, 0, 0, 2}), item(3, "BT.BAR", {1}), item(3, "BT.SPKV", {0x58}), item(3, "BT.MOT", {1});
     item(2, "IPL.NIK", {0, 'P', 0, 'l', 0, 'a', 0, 'y', 0, 'e', 0, 'r', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
-    item(3, "IPL.AR", {wide}), item(3, "IPL.ARN", {wide}), item(3, "IPL.SSV", {0}), item(3, "IPL.LNG", {1}), item(3, "IPL.PGS", {1}), item(3, "IPL.E60", {europe});  // (an American game may take that last one for its word)
+    item(3, "IPL.AR", {wide}), item(3, "IPL.ARN", {wide}), item(3, "IPL.SSV", {0}), item(3, "IPL.LNG", {language}), item(3, "IPL.PGS", {1}), item(3, "IPL.E60", {europe});  // (an American game may take that last one for its word)
     item(3, "IPL.SND", {1}), item(3, "IPL.DH", {0}), item(3, "IPL.CD", {1}), item(3, "IPL.CD2", {1}), item(3, "IPL.EULA", {1}), item(3, "IPL.UPT", {2});
     item(5, "IPL.CB", {0, 0, 0, 0}), item(5, "IPL.FRC", {0, 0, 0, 0x28}), item(2, "IPL.IDL", {0, 0}), item(2, "IPL.PC", bytes(0x4A)), item(1, "IPL.SADR", bytes(0x1007));
     item(5, "NET.WCFG", {0, 0, 0, 1}), item(5, "NET.CTPC", {0, 0, 0, 0}), item(5, "DEV.BTM", {0, 0, 0, 0}), item(5, "DEV.VIM", {0, 0, 0, 0}), item(5, "DEV.CTC", {0, 0, 0, 0}), item(3, "DEV.DSM", {1});
@@ -55,7 +55,7 @@ static std::vector<u8> settings(bool wide, bool europe) {
 }
 // setting.txt: the console's region, each byte mixed with a key that turns
 static std::vector<u8> region(char c) {
-    const char *area = c == 'J' ? "JPN" : c == 'K' ? "KOR" : c == 'E' ? "USA" : "EUR", *video = area[0] == 'E' ? "PAL" : "NTSC", *game = c == 'J' ? "JP" : c == 'K' ? "KR" : c == 'E' ? "US" : "EU";
+    const char *area = c && strchr("KQT", c) ? "KOR" : c == 'J' ? "JPN" : c == 'W' ? "TWN" : european(c) ? "EUR" : "USA", *video = area[0] == 'E' ? "PAL" : "NTSC", *game = area[0] == 'K' ? "KR" : c == 'J' ? "JP" : c == 'W' ? "TW" : area[0] == 'E' ? "EU" : "US";
     char t[256]{};
     snprintf(t, sizeof t, "AREA=%s\r\nMODEL=RVL-001(%s)\r\nDVD=0\r\nMPCH=0x7FFE\r\nCODE=LU\r\nSERNO=100000000\r\nVIDEO=%s\r\nGAME=%s\r\n", area, area, video, game);
     std::vector<u8> f(256);
@@ -192,7 +192,7 @@ void Ipc::open_nand(System &s) {
     char dir[64];
     snprintf(dir, sizeof dir, "/title/%08x/%08x/data", s.disc && s.disc->installed ? s.disc->installed->high : 0x00010000, id);
     for (const std::string d : {"/shared2/sys", "/title/00000001/00000002/data", "/tmp", "/shared1", "/shared2/wc24/mbox", "/shared2/menu/FaceLib", "/sys", "/ticket", "/import", "/meta", (const char *)dir}) make_dirs(d);
-    nodes["/shared2/sys/SYSCONF"].data = settings(s.wide, european(s.disc ? s.disc->id[3] : 'E'));
+    nodes["/shared2/sys/SYSCONF"].data = settings(s.wide, european(s.disc ? s.disc->id[3] : 'E'), language::on_wii(s.language));
     make_messages(nodes);
     // (playing together all must have the same: what the room's console had, or ours)
     if (Node &miis = nodes["/shared2/menu/FaceLib/RFL_DB.dat"]; !miis.data.size() || (!s.same && !s.host.miis.empty())) {

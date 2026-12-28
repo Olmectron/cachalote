@@ -2,9 +2,11 @@
 #include "cafe.h"
 #include "xml.h"
 #include "zar.h"
+#include "../src/input/language.h"
 
 extern Tree *g_tree;
-extern u32 g_region;
+extern u32 g_region, g_language;
+u32 languages() { return language::offered(language::WII_U, g_region == 1 ? 'J' : g_region == 2 ? 'E' : 'P'); }  // those the console could be put in where the game is from
 u32 program_calls_end();
 
 // All its code is made ours before it begins, or it would stop for each part the first time it's met
@@ -33,7 +35,8 @@ bool start_game(const std::string &path, const std::string &home, const std::str
     // (the console's region is one of the game's: Europe's if it has it, or it would speak only one of its languages)
     if (const u32 r = strtoul(xml::value(meta, "region").c_str(), nullptr, 16); r) g_region = r & 4 ? 4 : r & 2 ? 2 : r & 1 ? 1 : g_region;
     if (program.empty() || !tree->read_all("code/" + program, rpx)) return why = "There's no code/" + program + " in it.", false;
-    LOG("[game] %s, %s, region %u\n", g_cafe.title_id.c_str(), program.c_str(), g_region);
+    g_language = language::nearest(g_language, languages());  // (it was the one that's wanted)
+    LOG("[game] %s, %s, region %u, %s\n", g_cafe.title_id.c_str(), program.c_str(), g_region, language::k_names[g_language]);
     if (!load_program(rpx, why)) return false;
     if (!translate_all()) return why = "There isn't enough memory for its code.", false;
     return start_program(), true;

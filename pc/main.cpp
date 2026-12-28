@@ -321,6 +321,7 @@ static int usage() {
          "  --between          pictures in between for programs that draw thirty a second (BETWEEN=1: for any)\n"
          "  --hurry            as if always late: every other picture is left out\n"
          "  --wide             a GameCube's scenes drawn wider, on a screen of 16:9; --stretch: that screen, and the picture as it is\n"
+         "  --language N       the console's, as src/input/language.h numbers them: 5 is Spanish\n"
          "  --shape F:S,...    from field F on a GameCube's picture is 0: 4:3, 1: 16:9 as it is, 2: 16:9 with more at the sides\n"
          "  --link             the picture and the controller to Toronja Link, on UDP port 28300\n"
          "  --remote           a Wii Remote with a Nunchuk instead of the controller\n"
@@ -445,6 +446,7 @@ int main(int argc, char **argv) {
         else if (a == "--hurry") hurry = true;
         else if (a == "--quick") g_quick_colors = true;
         else if (a == "--wide") widen = true, W = 1280, H = 720;
+        else if (a == "--language") language::console = std::stoul(next());
         else if (a == "--stretch") W = 1280, H = 720;
         else if (a == "--shape") {
             const std::string list = next();
@@ -512,7 +514,8 @@ int main(int argc, char **argv) {
             h.r = s.gx->render;
             theme::load("/tmp/theme.txt");
             Options o;
-            const int asked = Front::settings(h, o, "play.iso", wii, true, "The game's name", [&](const u32 *over) { if (over) h.r->note((const u8 *)over, 1280, 720, true); picture(s, p, rgb.data()); });
+            const int asked = Front::settings(h, o, "play.iso", wii, true, "The game's name", [&](const u32 *over) { if (over) h.r->note((const u8 *)over, 1280, 720, true); picture(s, p, rgb.data()); }, {}, false,
+                {language::offered(wii ? language::WII : language::GAMECUBE, 'P'), (int)language::nearest(language::console, ~0u), wii ? 1 : -1});
             return printf("asked: %d\n", asked), h.tell(), fflush(stdout), _exit(0), 0;
         }
 #endif
@@ -545,7 +548,7 @@ int main(int argc, char **argv) {
         together.reset(new_together(game, "Console " + std::string(getenv("GBX_ADDR") ? getenv("GBX_ADDR") : "1")));
         if (!together) return puts("this build has no link"), 1;
         together->fair(fair);
-        if (!together_by_itself(*together, others, wireless ? Together::WIRELESS : Together::NETWORK, {host.clock, true, widen}, [](const std::string &w) { if (!w.empty()) printf("%s\n", w.c_str()); return true; }, cable ? Together::CABLE : Together::ALIKE)) return 1;
+        if (!together_by_itself(*together, others, wireless ? Together::WIRELESS : Together::NETWORK, {host.clock, true, widen, language::nearest(language::console, disc ? languages_of(*disc) : 0)}, [](const std::string &w) { if (!w.empty()) printf("%s\n", w.c_str()); return true; }, cable ? Together::CABLE : Together::ALIKE)) return 1;
         host.clock = together->setup().clock, host.saves = together->saves(), widen = together->setup().widen;
     }
     if (gl && !start_gl()) return puts("no OpenGL here"), 1;
@@ -554,7 +557,7 @@ int main(int argc, char **argv) {
     g_system = &s, s.same = cable ? nullptr : together.get();
     if (cable && together) s.lan_on(*together);
     signal(SIGALRM, [](int) { g_system->quit = true; });
-    s.reference = reference, s.disc = disc.get(), s.widen = widen;
+    s.reference = reference, s.disc = disc.get(), s.widen = widen, s.speak(together && !cable ? together->setup().language : language::nearest(language::console, s.languages()));
     if (gl) s.gx->render = start_renderer(scale, apart);
     s.feeder->reader.background = s.mixer.background = apart, s.gx->share.helper(apart), s.chip_waits = !apart;
     auto plan = [&] {

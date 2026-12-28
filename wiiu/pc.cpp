@@ -241,6 +241,7 @@ int main(int n, char **v) {
     code.rx = code.rw = (u8 *)mmap(nullptr, CAP, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     code.faults = true, code_init(code, code.rw, code.rx, CAP);
 #endif
+    if (o.count("language")) g_language = atoi(o["language"].c_str());
     if (!start_game(v[1], o.count("home") ? o["home"] : ".", saves, why)) return LOG("%s\n", why.c_str()), 1;
     if (o.count("code")) if (FILE *f = fopen(o["code"].c_str(), "wb")) fwrite(g_mem + CODE_BASE, 1, 0x1000000, f), fclose(f);  // (the program's, to be read: from 0x02000000)
     if (o.count("code")) if (FILE *f = fopen((o["code"] + ".data").c_str(), "wb")) fwrite(g_mem + DATA_BASE, 1, 0x400000, f), fclose(f);  // (from 0x10000000)

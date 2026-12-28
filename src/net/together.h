@@ -32,7 +32,7 @@ struct Together : Same, Wire {
         std::string saves;    // its folder
         bool wii = false;
     };
-    struct Setup { s64 clock = 0; bool wide = true, widen = false; };  // what the program can see of a console
+    struct Setup { s64 clock = 0; bool wide = true, widen = false; u32 language = language::ENGLISH; };  // what the program can see of a console
     struct Found { std::string name, game; u32 players = 0; bool fits = false, busy = false; What what = ALIKE; };  // fits: the same game
     struct Console { std::string name; u32 first = 0, count = 1; bool host = false, me = false; double trip = 0; };
     struct Seen {             // for the menus: how things are, at any time

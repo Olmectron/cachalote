@@ -48,6 +48,7 @@
 #include "../wiiu/about.h"
 #include "cafe.h"
 #include "home.h"
+#include "language.h"
 #include "memory.h"
 #include "pads.h"
 
@@ -467,6 +468,10 @@ static void read_presses(const char *list) {
     else if (!strcmp(name, "smaller")) g_options.smaller = from;
     else if (!strcmp(name, "with")) g_others = from, g_way = to == 2 ? Together::NETWORK : Together::WIRELESS;
     else if (!strcmp(name, "lan")) g_lan = true;
+    else if (!strcmp(name, "mash")) {  // (attacks, one after another: hbmenu takes some 1000 letters)
+        static const u16 k_all[] = {Pad::A, Pad::B, Pad::Y, Pad::A, Pad::B, Pad::X};
+        if (&k == k_names) for (u32 f = from, n = 0; f < to; f += 48) g_presses.push_back({f, f + 6, k_all[n++ % 6]});
+    }
     else if (!strcmp(k.name, name)) {
         Press p = k.press;
         p.from = from, p.to = to, g_presses.push_back(p);
@@ -918,6 +923,7 @@ static void use_link(System &s) {
 static constexpr u32 k_leaves = 90;  // + and - held this many pictures leave the program: less, and it's its settings that open
 static void use_loudness(System &s) { sound::loud = g_options.unheard ? 0 : 0.8f, s.remotes_loud = g_options.remotes_silent ? 0 : 0.6f; }
 
+static bool g_anew;  // the player wants it from the beginning, for what they've changed
 // The program stops, and its settings are shown over its last picture until they're closed. True: it's left
 static bool stop(System &s, const Picture &p, const Chosen &c, Together *others) {
     Renderer &r = *s.gx->render;
@@ -935,7 +941,7 @@ static bool stop(System &s, const Picture &p, const Chosen &c, Together *others)
         else svcSleepThread(16000000);
         if (measuring && !--measuring) cost = (r.chip_showing / 100000) / 10.0f;
         if (s.joy && n++ % 2) s.joy->still();
-    });
+    }, {}, false, {s.languages(), (int)s.language, s.wii ? s.wide : -1, !g_quick_colors});
     r.as_is = false, r.between = g_options.between, r.note(nullptr, 0, 0);
     look_where(), use_sizes(r);
     if (!others) {
@@ -948,7 +954,8 @@ static bool stop(System &s, const Picture &p, const Chosen &c, Together *others)
     use_link(s), use_shape(s, others), use_screens(r), use_loudness(s);
     for (controls::Player &w : g_players) w.settling = 30;
     std::fill_n(g_quiet, 4, ~0u);
-    return asked == Menu::LEAVE;
+    if (asked == Menu::AGAIN) g_anew = true;
+    return asked == Menu::LEAVE || g_anew;
 }
 
 // ---- one program, until it's left. What went wrong, or nothing
@@ -966,7 +973,8 @@ static std::string play(Chosen &chosen) {
     if (!s.gx->render) return "OpenGL doesn't start here.";
     // With others, what the program can see of this console is what all have
     Together *const others = chosen.together && chosen.together->what() == Together::ALIKE ? chosen.together.get() : nullptr;
-    s.same = others, use_shape(s, others);
+    s.same = others, use_shape(s, others), s.speak(others ? others->setup().language : g_options.speaks(s.languages()));
+    LOG("[language] the program finds %s\n", language::k_names[s.language]);
     if (chosen.together && !others) s.lan_on(*chosen.together);
     g_lan_taken = chosen.together && chosen.together->way() == Together::WIRELESS;
     look_where();  // (whether there's OpenGL is known now)
@@ -1014,6 +1022,7 @@ static std::string play(Chosen &chosen) {
     };
     h.present = [&](const Picture &p) {
         last = p;
+        if (g_options.show_stats) cores::here();  // (this core's: what's measured is asked for from the reader's)
         if (chosen.together) if (const std::string w = chosen.together->said(); !w.empty()) write_note(drawer(), w), note_until = s.frames + 240;
         if (g_link) if (const std::string w = g_link->said(); !w.empty()) write_note(drawer(), w), note_until = s.frames + 240;
         if (s.joy) if (const std::string w = s.joy->said(); !w.empty()) LOG("[gba] %s\n", w.c_str()), write_note(drawer(), w), note_until = s.frames + 240;
@@ -1144,7 +1153,11 @@ static std::string play(Chosen &chosen) {
     if (beat::pace) s.gx->render->watch([r = s.gx->render](const Sent &p) {
         const s64 by = beat::pace->done(p);
         const auto ms = [&](u64 t) { return armTicksToNs(t - p.began) / 1e6; };
-        if (p.number - g_told[0] < g_told[1] - g_told[0]) LOG("[sent] %u: %.1f after its beginning, the chip %.1f; %.1f of it waiting for a place; %u before; %lld late; size %u\n", p.number, ms(p.sent), ms(p.ready), armTicksToNs(p.blocked) / 1e6, p.before, (long long)by, r->size());
+        // (and the first late ones of each five seconds)
+        static u32 since, late;
+        if (p.number - since >= 300) since = p.number, late = 0;
+        if (const bool some = by > 0 && late < 6; some || p.number - g_told[0] < g_told[1] - g_told[0])
+            late += some, LOG("[sent] %u: %.1f after its beginning, the chip %.1f, by itself %.1f; %.1f of it waiting for a place; %u before; %lld late; size %u\n", p.number, ms(p.sent), ms(p.ready), ms(p.alone), armTicksToNs(p.blocked) / 1e6, p.before, (long long)by, r->size());
     });
     if (!g_here) start_painter(s.gx->render), s.feeder->reader.background = true, s.gx->share.helper(!g_alone), s.chip_waits = g_alone;
     s.disc_when_read = !others && !g_alone;
@@ -1169,7 +1182,7 @@ static std::string play(Chosen &chosen) {
     scribe::stop();
     cores::stop(), appletSetMediaPlaybackState(false), sound::stop(), sound::advances = nullptr, prof::stop(s.code);
     s.gx_now(), stop_painter(s.gx->render), s.gx->render->watch({}), beat::stop(), s.gx->render->share(nullptr), pads::linked = nullptr, g_link.reset();
-    g_system = nullptr, g_again = s.again && s.disc && !chosen.together ? s.disc->path : "";
+    g_system = nullptr, g_again = chosen.together ? "" : g_anew ? chosen.inside.empty() ? path : chosen.inside : s.again && s.disc ? s.disc->path : "";
     Renderer *r = s.gx->render;
     const bool lost = s.lost;
     delete &s, memory::code = nullptr;  // (the memory cards are written)
@@ -1187,7 +1200,7 @@ static bool go_together(Chosen &c) {
     mkdir(g.saves.c_str(), 0777), c.together.reset(new_together(g));
     const s64 now = g_clock ? g_clock : (s64)time(nullptr) + ahead();
     const u64 until = armGetSystemTick() + 60 * armGetSystemTickFreq();
-    return c.together && together_by_itself(*c.together, g_others, g_way, {now, g_options.wide(d->wii), !d->wii && g_options.shape == Options::MORE}, [&](const std::string &w) {
+    return c.together && together_by_itself(*c.together, g_others, g_way, {now, g_options.wide(d->wii), !d->wii && g_options.shape == Options::MORE, g_options.speaks(languages_of(*d))}, [&](const std::string &w) {
         if (!w.empty()) LOG("[together] %s\n", w.c_str());
         return appletMainLoop() && armGetSystemTick() < until;
     }, g_lan ? Together::CABLE : Together::ALIKE);
@@ -1217,6 +1230,7 @@ int main(int argc, char **argv) {
         }
         fclose(f);
     }
+    ask_language();
     nvInitialize();  // (one is kept from here to the end, however many times the screen is opened)
     pads::start();
     std::string why;

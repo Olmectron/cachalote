@@ -159,6 +159,8 @@ void start_program();                                             // its first t
 void run_until(u64 ticks, u32 cores = 7);                         // on this host's thread, those processors by turns
 void chip_is_done();                                              // a list's been read: whoever waits for it goes on
 extern s32 g_days;                                                // (tests: the calendar is so many ahead)
+extern u32 g_language, g_region;                                         // (others.cpp) before the game starts, the language that is wanted; then the one it finds
+u32 languages();                                                         // a bit for each of those its console could be put in (start.cpp)
 extern bool g_quick;                                              // the time isn't the clock's, but what the processors did
 
 u32 heap_alloc(u32 size, s32 align);   // of the default heap

@@ -35,6 +35,7 @@
 #include "nx.h"
 #include "paint_dk.h"
 #include "screens.h"
+#include "../../switch/language.h"
 
 u8 *g_mem;
 void tell_threads(), tell_time();
@@ -357,6 +358,7 @@ static FrontHost front_host() {
     h.docked = [] { return appletGetOperationMode() == AppletOperationMode_Console; }, h.arrange = pads::arrange;
     return h;
 }
+static bool g_anew;  // the player wants it from the beginning, for what they've changed
 // The game stops, and its settings are shown over its last picture until they're closed. The system's lock is taken all along. True: it's left
 static bool stop() {
     const u64 since = armGetSystemTick();
@@ -373,11 +375,12 @@ static bool stop() {
         if (px) chip::wanted.note[2].assign(px, px + 1280 * 720); else chip::wanted.note[2] = {};
         l.unlock(), chip::say(2, 0, 0), chip::say(3, 0, 0);
     };
-    const int asked = show_settings(h, g_options, g_path, true, true, g_cafe.name, [&](const u32 *px) { if (px) over(px); svcSleepThread(16000000); }, {}, true);
+    const int asked = show_settings(h, g_options, g_path, true, true, g_cafe.name, [&](const u32 *px) { if (px) over(px); svcSleepThread(16000000); }, {}, true, {languages(), (int)g_language});
     over(nullptr), pads::linked = nullptr, g_changed = false;
     use_link(), show_layout();
     g_since += armGetSystemTick() - since, g_stopped = 0;
-    return asked == Menu::LEAVE;
+    if (asked == Menu::AGAIN) g_anew = true;
+    return asked == Menu::LEAVE || g_anew;
 }
 static bool read_pads() {  // once a field, with the system's lock. False: the player leaves
     using namespace controls;
@@ -667,10 +670,13 @@ int main(int argc, char **argv) {
     if (path.empty()) why = "This is the part of Cachalote that runs Wii U games: open one in Cachalote's list.";
     else if (!memory::open(true)) why = "There isn't enough memory here. Open the homebrew menu over a game (hold R while it starts), not from the album.";
     else if (!memory::open_code(k_code)) why = "This system gives no memory for code.";
-    else mkdir((k_home + "/settings").c_str(), 0777), ui::g_font = front_host().font, g_options = options_of(front_host(), g_path = path, true), why = play(path);
+    else mkdir((k_home + "/settings").c_str(), 0777), ui::g_font = front_host().font, ask_language(), g_options = options_of(front_host(), g_path = path, true), g_language = g_options.language ? g_options.language - 1 : language::console, why = play(path);
     memory::close_code(), memory::close();
     if (!why.empty()) LOG("%s: %s\n", path.c_str(), why.c_str()), tell(why);
-    if (const std::string back = g_said["back"]; !back.empty() && appletMainLoop() && envHasNextLoad()) envSetNextLoad(back.c_str(), ("\"" + back + "\"").c_str());
+    const std::string back = g_said["back"];
+    if (g_anew && argc > 0 && appletMainLoop() && envHasNextLoad())
+        envSetNextLoad(argv[0], ("\"" + std::string(argv[0]) + "\" \"" + path + "\"" + (back.empty() ? "" : " \"back=" + back + "\"")).c_str());
+    else if (!back.empty() && appletMainLoop() && envHasNextLoad()) envSetNextLoad(back.c_str(), ("\"" + back + "\"").c_str());
     else if (from_icon()) __nx_applet_exit_mode = 1;
     pads::stop(), nvExit();
     if (const u64 lost = heap::look()) LOG("[heap] %llu KB still lent at the end, one at %llx of %llx: kind %x, attributes %x, access %x\n", (unsigned long long)lost >> 10, (unsigned long long)heap::seen.at,

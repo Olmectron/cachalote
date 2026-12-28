@@ -37,14 +37,18 @@ System::System(bool is_wii) : wii(is_wii) {
     dsp = new Dsp;
     if (wii) ipc = new Ipc;
     gx = new Gx(*this), feeder = new Feeder(*this);
-    // the settings chip: stereo, English, the checks right
+    // the settings chip: stereo
     sram[0x11] = 0x40;  // (European programs that can: sixty fields)
     sram[0x13] = 0x2C, sram[0x3A] = sram[0x3B] = 0xFF;
+    speak(language);
+    // (the video interface starts switched off: programs set it up whole then)
+    schedule(E_VIDEO, vi_line_time());
+}
+void System::speak(u32 l) {  // (and the settings' checks right)
+    language = l, sram[0x12] = language::on_gamecube(l);
     u16 sum = 0, inv = 0;
     for (u32 k = 0x0C; k < 0x14; k += 2) sum += be16(sram + k), inv += ~be16(sram + k);
     put16(sram, sum), put16(sram + 2, inv);
-    // (the video interface starts switched off: programs set it up whole then)
-    schedule(E_VIDEO, vi_line_time());
 }
 System::~System() {
     joy.reset();

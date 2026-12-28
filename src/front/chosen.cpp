@@ -20,12 +20,12 @@ Options options_of(const FrontHost &host, const std::string &path, bool cafe) {
     if (!o.load(settings_file(host, path))) o.load(for_all(host, cafe));
     return o;
 }
-int show_settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *)> &show, const std::function<bool(bool)> &home, bool cafe) {
+int show_settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *)> &show, const std::function<bool(bool)> &home, bool cafe, const Began &began) {
     std::vector<u32> px(1280 * 720);
     Canvas c{px.data()};
     Input in;
     const bool docked = host.docked();
-    Menu m(o, wii, playing, docked, cafe);
+    Menu m(o, wii, playing, docked, cafe, began);
     m.alike = host.alike, m.effects = host.effects, m.home = home ? 1 + home(false) : 0;
     std::vector<std::string> folders = {host.home + "/gba", host.home + "/roms/gba", host.home + "/roms", host.root + "/roms/gba", host.root + "/roms", host.root + "/gba", host.root + "/3ds-nx/roms/gba", host.root + "/3ds-nx/roms"};
     if (!wii && k_gba) cartridges::open(folders);
@@ -56,7 +56,7 @@ int show_settings(const FrontHost &host, Options &o, const std::string &path, bo
             all.save(for_all(host, cafe)), m.changed = true;
         }
         if (const float ms = host.filter_cost ? host.filter_cost() : 0; ms != m.cost) m.cost = ms, m.changed = true;
-        if (asked == Menu::CLOSE || asked == Menu::LEAVE || asked == Menu::START) { left = asked; break; }
+        if (asked == Menu::CLOSE || asked == Menu::LEAVE || asked == Menu::START || asked == Menu::AGAIN) { left = asked; break; }
     }
     o.save(settings_file(host, path));
     return left;

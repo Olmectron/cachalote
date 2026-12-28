@@ -32,10 +32,12 @@ struct FrontHost {
 };
 
 struct Options;
+// Which languages the game's console could be put in (input/language.h); and what a game that's playing found as it started: -1, there's nothing to look at again
+struct Began { u32 languages = 0; int language = -1, wide = -1, exact = -1; };
 std::string short_name(const std::string &path);  // Game::file
 std::string settings_file(const FrontHost &host, const std::string &path);  // a game's
 Options options_of(const FrontHost &host, const std::string &path, bool cafe = false);  // a game's
 // The settings of a game, in the menus' design; Menu::Asked. playing: over its picture, which `show` draws with what it's given over it, once for each time it's called
 // home: of its icon in the HOME menu, whether it's there; true: once it has been put or taken out, if the player still wants. cafe: it's a Wii U's
 int show_settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *over)> &show,
-                  const std::function<bool(bool)> &home = {}, bool cafe = false);
+                  const std::function<bool(bool)> &home = {}, bool cafe = false, const Began &began = {});

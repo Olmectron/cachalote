@@ -19,7 +19,7 @@ struct Front {
     std::string name(const std::string &path) const;         // as the list has it
     std::vector<u32> wait(const std::string &path);          // the picture for while it gets ready, 1280x720
     static int settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *over)> &show,
-                        const std::function<bool(bool)> &home = {}, bool cafe = false) { return show_settings(host, o, path, wii, playing, title, show, home, cafe); }
+                        const std::function<bool(bool)> &home = {}, bool cafe = false, const Began &began = {}) { return show_settings(host, o, path, wii, playing, title, show, home, cafe, began); }
 
 private:
     const Stage &stage;

@@ -64,7 +64,6 @@ With four players and an Advance for each: 56 to 60.
 ## What isn't there
 
 - saved states, cheats, texture packs
-- another language than English for the games that ask the console for it: those with a menu of their own for that have all of theirs
 - the Wii's network and its channels, SD cards in a Wii game, rumble in GameCube and Wii games, guitars, the Balance Board, the microphone
 - the Japanese letters of the console's own memory: a program that writes with them shows none
 - the few programs that read single points of the picture, or use sound programs of their own (all but two families)

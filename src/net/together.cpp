@@ -386,7 +386,7 @@ struct Real final : Together {
                 break;
             }
             case M_START: {
-                now.clock = t.get<s64>(), now.wide = t.get<u8>(), now.widen = t.get<u8>(), equal = t.get<u8>();
+                now.clock = t.get<s64>(), now.wide = t.get<u8>(), now.widen = t.get<u8>(), now.language = std::min<u32>(t.get<u8>(), language::COUNT - 1), equal = t.get<u8>();
                 to_come = whole = t.get<u32>(), files.clear();
                 state = to_come ? GETTING : got_all();
                 break;
@@ -430,7 +430,7 @@ struct Real final : Together {
             std::map<std::string, std::vector<u8>> all;
             u32 size = 0;
             if (is == ALIKE) for (const char *n : k_files) if (auto f = read_file(game.saves + "/" + n); !f.empty()) size += f.size(), all[n] = std::move(f);
-            for (const auto &[n, g] : guests) if (g.in) net.send(n, M_START, (Put{} << s.clock << (u8)s.wide << (u8)s.widen << (u8)equal << size).v);
+            for (const auto &[n, g] : guests) if (g.in) net.send(n, M_START, (Put{} << s.clock << (u8)s.wide << (u8)s.widen << (u8)s.language << (u8)equal << size).v);
             for (const auto &[name, f] : all) {
                 const u8 turned = name[0] == 'c' ? 0xFF : 0;
                 for (u32 at = 0; at < f.size(); at += PART) {

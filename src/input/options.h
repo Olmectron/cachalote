@@ -2,6 +2,7 @@
 #pragma once
 #include "../hw/joy.h"
 #include "controls.h"
+#include "language.h"
 
 extern const char *const k_cafe_layouts[];
 struct Options {
@@ -23,6 +24,8 @@ struct Options {
     enum Shape : u32 { USUAL, NARROW, MORE, STRETCHED };
     u32 shape = USUAL;             // the picture's: a Wii's 16:9 and a GameCube's 4:3; both 4:3; 16:9 with more at the sides; as it is, but wide
     bool wide(bool wii) const { return wii ? shape != NARROW : shape >= MORE; }  // it's shown at 16:9
+    u32 language = 0;              // the one the game finds its console in: 0, this console's own; or one of language::Language, and 1
+    u32 speaks(u32 offered) const { return language::nearest(language ? language - 1 : language::console, offered); }
     std::string filter;            // the picture's (front/filters.h), by its file
     std::string around;            // the picture's surroundings (front/around.h), by their file
     // ---- Game Boy Advances, on the ports whose players have one (controls::Settings::kind)

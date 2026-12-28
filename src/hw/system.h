@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../disc/disc.h"
+#include "../input/language.h"
 #include "miis.h"
 #include "still.h"
 #include "store.h"
@@ -70,6 +71,7 @@ struct Host {
 
 std::vector<u8> rom_font(const u16 *letters);
 
+inline u32 languages_of(const Disc &d) { return language::offered(d.wii ? language::WII : language::GAMECUBE, d.id[3]); }  // the player's console could be put in (input/language.h)
 struct System;
 // The same program on several consoles, step by step alike (net/together.h). What isn't the same on all of them, whoever asks for it, goes by here
 struct Same {
@@ -194,6 +196,9 @@ struct System {
     Pad pads[4];
     std::unique_ptr<Joy> joy;  // Game Boy Advances on some of the ports, if there are
     bool wide = true;          // a Wii's television is 16:9: its settings say so, and programs look there once, as they start
+    u32 language = language::ENGLISH;  // the one its settings say. The same: once, as they start
+    void speak(u32 l);         // before it starts
+    u32 languages() const { return disc ? languages_of(*disc) : 0; }
     bool widen = false;        // a GameCube's scenes are drawn wider: the program isn't to leave out what's at the sides
     void widen_program();
     void set_widen(bool on);   // at any time: the player chose another shape

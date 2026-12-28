@@ -331,7 +331,7 @@ int Front::own_settings() {
 bool Front::settings(const Game &g) {
     Options o = options_of(host, g.path, g.cafe);
     const int asked = settings(host, o, g.path, g.wii || g.program || g.cafe, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); },
-        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe);
+        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe, {languages_of(g)});
     fresh = true, in.held = ~0u;  // (the button that closed it isn't for what's under it)
     return asked == Menu::START && !over;
 }

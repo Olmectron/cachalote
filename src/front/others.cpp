@@ -139,7 +139,7 @@ bool Front::others(const Game &g) {
         if (what == GO && in.down & A && !v[here].dim) said.clear(), t->go(v[here].k);
         if (start) {
             const Options o = options_of(host, g.path);
-            t->start({host.now ? host.now() : (s64)time(nullptr), o.wide(g.wii), !g.wii && o.shape == Options::MORE}), asked_start = true;
+            t->start({host.now ? host.now() : (s64)time(nullptr), o.wide(g.wii), !g.wii && o.shape == Options::MORE, o.speaks(languages_of(g))}), asked_start = true;
         }
     }
     last.save(), together = std::move(t), fresh = true;

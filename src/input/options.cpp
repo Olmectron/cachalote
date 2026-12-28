@@ -7,7 +7,7 @@
 
 using namespace controls;
 static const struct { const char *key; u32 most; u32 Options::*field; } k_numbers[] = {{"size.handheld", 4, &Options::handheld}, {"size.docked", 4, &Options::docked}, {"show.fps", 1, &Options::show_fps}, {"show.resolution", 1, &Options::show_size}, {"show.stats", 1, &Options::show_stats},
-    {"link", 2, &Options::link}, {"between", 1, &Options::between}, {"skip", 1, &Options::skip}, {"wait.effects", 1, &Options::patient}, {"exact.colors", 1, &Options::exact}, {"shape", 3, &Options::shape}, {"smaller", 2, &Options::smaller}, {"slanted", 2, &Options::slanted}, {"gba.wireless", 1, &Options::wireless}, {"gba.mirrored", 1, &Options::mirrored}, {"gba.unheard", 1, &Options::unheard}, {"remote.silent", 1, &Options::remotes_silent}};
+    {"link", 2, &Options::link}, {"between", 1, &Options::between}, {"skip", 1, &Options::skip}, {"wait.effects", 1, &Options::patient}, {"exact.colors", 1, &Options::exact}, {"shape", 3, &Options::shape}, {"language", language::COUNT, &Options::language}, {"smaller", 2, &Options::smaller}, {"slanted", 2, &Options::slanted}, {"gba.wireless", 1, &Options::wireless}, {"gba.mirrored", 1, &Options::mirrored}, {"gba.unheard", 1, &Options::unheard}, {"remote.silent", 1, &Options::remotes_silent}};
 const char *const k_cafe_layouts[Options::CAFE_LAYOUTS] = {"TV only", "GamePad only", "Side by side", "Large TV", "Stacked", "Overlay", "Overlay, small"};
 static const struct { const char *key; Options::Screens Options::*field; } k_screens[] = {{"wiiu.screens", &Options::cafe}, {"wiiu.screens.with-link", &Options::cafe_with}, {"wiiu.screens.on-link", &Options::cafe_there}};
 static u32 number(const std::string &s) { return strtoul(s.c_str(), nullptr, 10); }

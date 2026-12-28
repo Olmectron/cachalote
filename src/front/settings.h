@@ -2,11 +2,12 @@
 // each is for. Its keys and what's on it; Front::settings (front.h) draws it.
 #pragma once
 #include "../input/options.h"
+#include "host.h"
 #include "scroll.h"
 
 struct Menu {
-    enum Asked { STAY, CLOSE, LEAVE, START, ARRANGE, FOR_ALL, HOME };  // what whoever shows it must do
-    Menu(Options &o, bool wii, bool playing, bool docked, bool cafe = false);  // cafe: a Wii U's, that has options of its own, and only some of the others'
+    enum Asked { STAY, CLOSE, LEAVE, START, ARRANGE, FOR_ALL, HOME, AGAIN };  // AGAIN: it's to start from the beginning. What whoever shows it must do
+    Menu(Options &o, bool wii, bool playing, bool docked, bool cafe = false, const Began &began = {});  // cafe: a Wii U's, that has options of its own, and only some of the others'
     Asked keys(const Input &in);   // sixty times a second
     const ui::Screen &screen();    // as it is now
     bool changed = true;           // since it was last drawn
@@ -21,6 +22,7 @@ private:
     Options &o;
     const bool wii, playing, docked, cafe;
     const u32 shape;                        // as the game has it
+    const Began began;
     ui::Screen s;
     Scroll scroll;
     std::vector<int> pages;
@@ -34,6 +36,7 @@ private:
     std::vector<Row> rows() const;
     controls::Kind shown() const;
     u32 advances() const;                   // seen on this screen
+    bool late(int what) const;              // it's only looked at as the game starts, and it began with another
     void change(const Row &r, int by);
     Asked press(const Row &r, u32 down);
 };

@@ -322,6 +322,14 @@ of them there were: heavy ones answered better.
 - Each field waits now (`switch/pace.h`). It begins, and the controllers are read, as late as its picture will still be there when the screen takes it: at one of the screen's
   times (`beat`, from the display's own event), less what the last 512 pictures needed from their beginning until the chip had them done, and two milliseconds. The two that took
   longest don't count, nor do loads
+- That alone lost a picture now and then in a fight, where a blow or a flash takes a few milliseconds more than all the rest, and up to eight in a row after a pause, which had made
+  it forget what the fight needs. With pictures waiting nobody saw those. So each one that's late says how much sooner it had to begin, and all do (`learn`); it's given back little
+  by little, after a minute without any, and if that was too soon the next try takes twice as long. What the heavy parts needed is known for a minute. One that takes half a
+  field more than most do is a load, and isn't learned from: menus have one each few seconds. In `tests/pace.cpp`, 200 seconds of such a fight: 35 lost before, 4 now, for
+  4 ms more; with pauses, 47 and 4. On the console, in the same fight at a handheld's clocks: one lost each 5 to 15 seconds before, none in two minutes now, and 25 to 30 ms
+  where there were 23. A light part after a heavy one keeps up to half a field of it for that minute
+- A program that takes nearly all of a field is behind its time for a while, and catches up. Its turn was given away once it was a field behind, though the picture could still be there: now
+  only if it can't. 35 lost before, 4 now, for 8 ms
 - The painter tells of each picture it sends (`Sent`): when it began, when the chip will have it done, and how many the screen has yet to take before it, which its own service says
   when it's given one (`g_before`). A picture that comes late, or behind others, moves the next ones: the queue is empty again a picture after
 - When a picture misses a time it was there for, the screen takes them sooner than its event says: `guard` grows by half a millisecond, and goes back little by little
@@ -334,9 +342,9 @@ of them there were: heavy ones answered better.
 - The Switch 2's system never answers a program that asks for the display's service: that thread stops for good, and whoever asks for a service after it. The times come from the pictures there:
   each one that's sent is given with what will be reached when the screen lets it go (`g_screen_gives`)
 - `[pace]` in the log says, each five seconds, how long goes from the controllers to the screen, how many pictures were late and what waits. `1-1:early` among the keys has it
-  as it was before, and `FROM-TO:sent` has the log tell each picture sent. `tests/pace.cpp` tries it with a screen, a painter and a chip made up there
+  as it was before, and `FROM-TO:sent` has the log tell each picture sent (the late ones are always told). `FROM-TO:mash` attacks without rest. `tests/pace.cpp` tries it with a screen, a painter and a chip made up there
 
-From the controllers to the screen, at a handheld's clocks: a fight of four went from 92 ms to 12, one of two from 91 to 21. Within the program there's what the console had, less the field above: 15
+From the controllers to the screen, at a handheld's clocks: a fight of four went from 92 ms to 12 to 17, one of two from 91 to 25 to 30. Within the program there's what the console had, less the field above: 15
 fields to 16 in one, 3 to 4, 4 to 6.
 
 A European program has fifty fields a second and the screen sixty pictures: `present` holds such a program to its own pace, on the clock. There's never a queue then.
@@ -438,6 +446,16 @@ share; it's found by what it does when the program is loaded (`System::widen_pro
 that's what's chosen. The player can then change the shape with the program going on, and no code is made again. Some measure once, as a scene begins: the two
 planes at the sides are moved in the objects that have them (`set_widen`), if they're the ones that angle and shape give. In a race that's 4% more
 vertices, and nothing appears late at the edges. Programs with other means keep their own.
+
+### The language
+
+Programs ask the console for it once, as they start: the GameCube's settings chip has it in a byte, a Wii's `SYSCONF` in `IPL.LNG`, a Wii U in `cafe.language`. `src/input/language.h` has the
+names and each console's numbers. Those it could be put in depend on where it was sold (`offered`, by the fourth letter of the program's code, or a Wii U's `region`), and programs are ready for
+those and no others: some look for a folder or a file of that name. So what a program finds is always one of them: what the player chose, or the Switch's own (`setGetSystemLanguage`); or the nearest,
+which is the other Chinese, as the rest have one name for all their countries; or English; or the only one. What the program does with one it hasn't got is its own.
+
+What's only looked at as a program starts (this, a Wii's shape, exact colours) is told to its menu as it was then (`Began`): when what's chosen is another, there's a button to start it again. The
+program is loaded anew by the homebrew loader, with the same game, so nothing of the first run is left.
 
 ## The menus and what discs show of themselves
 
@@ -545,7 +563,7 @@ its library reads a bit past the disc's end, to see that the drive says no.
 `src/net/together.h`. The machine is the same each time (see Checking), so consoles that begin alike and are given the same controllers see the same:
 only those travel, a few bytes a field. For that nothing a program sees may be this console's own. What was: when the end of a picture's drawing is
 told (by the reader's pace: now by a count), pixels read back from the frame buffer (each chip and size draws its own: all are given the room's, those
-of the last field that had any), the clock, the picture's shape, the memory cards and the Wii's storage (they're sent before the start), and the Game
+of the last field that had any), the clock, the picture's shape, the language, the memory cards and the Wii's storage (they're sent before the start), and the Game
 Boy Advances (there are none then). How it's drawn (size, filter, painter) isn't seen, and each has its own.
 
 - **The room's console decides.** Each field it takes its own controllers and the last that came of each guest's, uses them and sends them: its word is
@@ -577,6 +595,7 @@ then is what the program had no place for: the chip got all), and 64 KB go and c
   program's folder has them (`game.rvz 350-354:a,...`). Two things to keep for it: no `return` in the middle of a shader's `main`, and nothing static
   aligned to more than a page. What the graphics chip has used isn't given back to the program (`ChipMemory`): it can't be a thread's stack at once
 - `tests/controls.cpp` and `tests/between.cpp` try the controllers and the pictures in between with what's made up there.
+- `tests/language.cpp` has the languages: those of each place, the nearest, and each console's numbers.
 - `tests/icontest.sh` tries what an icon for the HOME menu is made of: the title against a sum that Toronja Loader's maker gives too, servers' answers in pieces, and
   files with broken pictures, with the compiler's checks on.
 - `tests/wiidisc.py` makes encrypted Wii discs and a title of the shop's, with keys made up, in each kind of file and in parts, and what the reader (`tests/wiidisc.cpp`) says of them

@@ -51,12 +51,12 @@ No option of the picture helps, for the picture isn't what's late.
 ## How soon a button is seen
 
 From when you press until you see it there's what the **game** takes, which is as on the console it was made for, and what **we** take to bring it to the screen. That second part is as short as it can be: each picture begins as late as possible,
-with the controller read at that moment, so none waits in a row for its turn. It does it by itself, there's nothing to turn on.
+with the controller read at that moment, so none waits in a row for its turn. Where a blow or a flash takes longer than the rest they all begin a little sooner, so it isn't seen as a stop. It does it by itself, there's nothing to turn on.
 
 | Our part, on a Switch in the hands | |
 |---|---|
-| A fight of four | 12 thousandths of a second |
-| A fight of two | 21 |
+| A fight of four | 12 to 17 thousandths of a second |
+| A fight of two, with more to draw | 25 to 30 |
 
 What's in your hands:
 

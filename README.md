@@ -28,6 +28,7 @@ In a game, **+ and − together** open its settings; held for a second and a hal
 - **Another console's screen**: with Toronja Link it shows the game and plays with its own controls, or is a Wii U's GamePad.
 - **Amiibo** in Wii U games, read and written by the Switch itself, or by another one with Toronja Link. The Switch's own **Miis**, in the Wii's games.
 - **The picture**: up to 4x the console's resolution, 16:9 with more at the sides for GameCube games, twelve filters, pictures in between for games at 30.
+- **Your language**: games find their console in this one's, or in another you choose for each, if they have it.
 - **Menus** with each game's picture, five views, nine themes and your own colours, by buttons or by touch. On a Switch, an **icon for a game in the HOME menu**.
 
 What has been tried, how fast it goes and what isn't there: **[What works](docs/wiki/What-works.md)**. It is young: most games have been played for minutes, none to its end.
