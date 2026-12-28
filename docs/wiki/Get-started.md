@@ -5,11 +5,13 @@
 
 ## 1. The program
 
-Copy `cachalote.nro` to `/switch/cachalote/` on the card. There's one file for the Switch, which needs **Atmosphère**, and another for the Switch 2, which needs [**kaiHEN**](Switch-2.md).
+Copy the zip's `switch` folder to the root of the card: the program ends up in `/switch/cachalote/cachalote.nro`. There's one zip for the Switch, which needs **Atmosphère**, and another for the
+Switch 2, which needs [**kaiHEN**](Switch-2.md). Beside it there are two small programs: [Toronja Link](Toronja-Link.md), which shows a game on another console, and
+[Toronja Transfer](Files-and-folders.md#sending-them-by-the-network), which takes files from a PC by the network.
 
 ## 2. Your games
 
-Copy them to **`/cachalote/games/`**, or to folders inside it. What to have, if you can choose:
+Copy them to **`/cachalote/games/`**, or to folders inside it: with the card in the PC, or [by the network](Files-and-folders.md#sending-them-by-the-network). What to have, if you can choose:
 
 | Console | The best | Others |
 |---|---|---|

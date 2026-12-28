@@ -16,6 +16,18 @@
 
 Changed games (with other levels, or translated) are images like any other.
 
+## Sending them by the network
+
+With no need to take the card out: **Toronja Transfer** ([source](https://github.com/Olmectron/toronja/tree/main/tools/transfer-nx)) is a small program for the console, in Cachalote's zip (`switch/toronja-transfer.nro`), and `tools/send.py` is its other half, on the PC.
+
+1. On the console, open Toronja Transfer. It shows its address.
+2. On the PC, in the same network and with Python, from the zip's folder:
+
+        python tools/send.py 192.168.1.20 "my game.rvz" "another game.rvz"
+
+They go to `/cachalote/games`; `--to FOLDER` is for another folder of the card. A folder is sent whole, and what's of 4 GB or more goes in parts by itself. What's cut in the middle is sent again with the
+same command: what's there already isn't. **+** closes Toronja Transfer. It has no password: use it in a network you trust, and close it at the end.
+
 ## Files of more than 4 GB
 
 A card in **FAT32** takes none, and many Wii images are larger. Cut it on the PC:

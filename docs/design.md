@@ -598,6 +598,7 @@ then is what the program had no place for: the chip got all), and 64 KB go and c
 - `tests/language.cpp` has the languages: those of each place, the nearest, and each console's numbers.
 - `tests/icontest.sh` tries what an icon for the HOME menu is made of: the title against a sum that Toronja Loader's maker gives too, servers' answers in pieces, and
   files with broken pictures, with the compiler's checks on.
+- `tests/send.py`: `tools/send.py`, which sends games to Toronja Transfer, against a card made up on the PC
 - `tests/wiidisc.py` makes encrypted Wii discs and a title of the shop's, with keys made up, in each kind of file and in parts, and what the reader (`tests/wiidisc.cpp`) says of them
   has to be what went in. `tests/aestest.cpp` tries the decryption by itself, by tables and by the processor's own instructions.
 - `tests/zstdtest.cpp` compares the decoder with the system's library.

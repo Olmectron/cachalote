@@ -1,15 +1,16 @@
 # Toronja Link: the game on another console
 
-**[Toronja Link](https://github.com/Olmectron/toronja/releases)** is a small program for another Switch. That one shows this one's game, with its sound, and plays with its own controls: a second player
+**Toronja Link** ([source](https://github.com/Olmectron/toronja/tree/link-touch/tools/gameshare/receiver-nx)) is a small program for another Switch or Switch 2. That one shows this one's game, with its sound, and plays with its own controls: a second player
 far from the television, or the same one in another room. There's one game, on one console.
 
 ## Step by step
 
-1. On the console with the game: **+ and − together**, *Multiplayer*, **Share screens**:
+1. Copy `toronja-link.nro` to the other console's card, in `/switch`. It's in Cachalote's zip, in the `switch` folder: the Switch 2's is in its own.
+2. On the console with the game: **+ and − together**, *Multiplayer*, **Share screens**:
    - **Wi-Fi network**: both in the same router
    - **Local wireless**: from console to console, with no router. The Homebrew menu has to be open over the same Switch game on both
-2. On the other one, open Toronja Link. It finds this one by itself.
-3. *Controls*, **Toronja Link's controls**: which player that is. At first, player 1, together with whoever is here.
+3. On the other one, open Toronja Link. It finds this one by itself.
+4. *Controls*, **Toronja Link's controls**: which player that is. At first, player 1, together with whoever is here.
 
 ## What goes and what comes
 

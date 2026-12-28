@@ -20,6 +20,13 @@ that are given out. No code of a GameCube, Wii or Wii U emulator is in it.
 | OunceVK: NVK and Zink, of Mesa (with zlib) | Mesa's contributors; Jean-loup Gailly and Mark Adler | Mostly MIT; Zlib | The Switch 2's program |
 | GCC's run-time libraries, and newlib, of devkitA64 | Free Software Foundation, Inc.; Red Hat, Inc. and contributors | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; BSD-style and others | Both programs |
 
+The consoles' zips also carry two programs of their own, beside Cachalote and not part of it. Their licence is in the zip, `LICENSE-toronja-link-and-transfer.txt`:
+
+| Program | Authors | Licence | Source |
+|---|---|---|---|
+| Toronja Link (`switch/toronja-link.nro`) | Olmectron; with FreeType and libjpeg-turbo | GPL-2.0-or-later | [`7061c12f1`](https://github.com/Olmectron/toronja/tree/7061c12f1/tools/gameshare/receiver-nx) |
+| Toronja Transfer 1.3.0 (`switch/toronja-transfer.nro`) | Olmectron; [FatFs](http://elm-chan.org/fsw/ff/): ChaN | GPL-2.0-or-later; FatFs' own, BSD-style | [`8be5fe9e2`](https://github.com/Olmectron/toronja/tree/8be5fe9e2/tools/transfer-nx) |
+
 ## Their texts
 
 ### deko3d, uam, drako3d, uam2

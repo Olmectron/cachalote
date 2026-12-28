@@ -25,7 +25,7 @@ In a game, **+ and − together** open its settings; held for a second and a hal
   game. Two Joy-Cons are a remote and a Nunchuk, with their motion; the touch screen, a stick or a mouse point.
 - **Game Boy Advances** on the GameCube's controller ports: up to four **on the same screen**, or each on **another console** with Toronja Loader.
 - **Playing together**: two to four consoles in one game, from console to console or by the network, whether the game was made for that or not.
-- **Another console's screen**: with Toronja Link it shows the game and plays with its own controls, or is a Wii U's GamePad.
+- **Another console's screen**: with [Toronja Link](docs/wiki/Toronja-Link.md), in the zip, it shows the game and plays with its own controls, or is a Wii U's GamePad.
 - **Amiibo** in Wii U games, read and written by the Switch itself, or by another one with Toronja Link. The Switch's own **Miis**, in the Wii's games.
 - **The picture**: up to 4x the console's resolution, 16:9 with more at the sides for GameCube games, twelve filters, pictures in between for games at 30.
 - **Your language**: games find their console in this one's, or in another you choose for each, if they have it.
@@ -46,7 +46,7 @@ How fast it goes and what isn't there: **[What works](docs/wiki/What-works.md)**
 |---|---|
 | [Get started](docs/wiki/Get-started.md) · [Questions](docs/wiki/Questions.md) | The first game, the list, the menu in a game; what's asked first |
 | [The list of games](docs/wiki/The-list.md) | Views, more folders, themes and your own colours |
-| [Files and folders](docs/wiki/Files-and-folders.md) · [Saves](docs/wiki/Saves.md) · [Keys](docs/wiki/Keys.md) | What files it opens, large ones on a FAT32 card, where all goes; keeping your saves; the few games that need a key |
+| [Files and folders](docs/wiki/Files-and-folders.md) · [Saves](docs/wiki/Saves.md) · [Keys](docs/wiki/Keys.md) | What files it opens, sending them by the network, large ones on a FAT32 card, where all goes; keeping your saves; the few games that need a key |
 | [Controls](docs/wiki/Controls.md) | Which controller each game wants, and every button |
 | [The Wii Remote](docs/wiki/Wii-Remote.md) · [The controllers in your hands](docs/wiki/Controllers.md) | Motion, pointing, held sideways, setups that work well; what each controller can do, four players |
 | [Multiplayer](docs/wiki/Multiplayer.md) | Several players on one console, or on several |
