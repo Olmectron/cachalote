@@ -1902,8 +1902,9 @@ void Tr::analyse(const std::vector<u32> &entries) {
     needed_fp();
     // A linker that makes one piece of code of what many functions have alike (the Wii U's do) knows no convention: such a piece may compare something, or
     // load any register, and return for its caller to look. So where something no function hands back is needed after a call, all the returns the callee
-    // may end at hand it back. (What only goes past the call is among it: it's as true)
-    {
+    // may end at hand it back. (What only goes past the call is among it: it's as true.) The others' compilers don't, and keeping it costs: after any call by
+    // address nearly every register is wanted, so nearly every function would hand its temporaries back
+    if constexpr (!HARDWARE) {
         struct Wanted { u32 fp = 0; u8 cr = 0, ca = 0; };
         std::vector<Wanted> wanted(std::count(called.begin(), called.end(), 1));  // (from each function, by all who call it)
         std::vector<u32> seen_by(n), to_see;

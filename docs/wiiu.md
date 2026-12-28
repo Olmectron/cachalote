@@ -53,7 +53,9 @@ freely, and all that's the system's has one lock, taken by its functions and by 
   that this one doesn't. The translator took such a register for forgotten at every call, and left it in the form it had: in a game where things are put with the
   finger, they went to the left edge. Now what's needed after a call is kept (a number too small for a float to be normal, too). `tests/difftest.cpp` has calls since
 - Their linker, besides, makes one piece of what the ends of many functions have alike, and calls it. Such a piece knows no convention: it may compare something and return for its caller to look,
-  or load any register. What's needed after a call that no function would hand back is asked of all the returns the callee may end at (`hand_back`). A game's texts said "(null)" without it
+  or load any register. What's needed after a call that no function would hand back is asked of all the returns the callee may end at (`Tr::analyse`, at its end). A game's
+  texts said "(null)" without it. Only for these programs: after any call by address nearly every register is wanted, so nearly every function keeps its temporaries, and a
+  heavy game of the Wii lost a tenth of its time to that
 - The translator is the Wii's, with what this one has more: the second half of the quantization registers, loads and stores of 64 bits
   reserved, the time base in a register, its own number. Its memory is one block with each part where programs see it, so an access is one instruction
 - The program, some 2.3 million instructions, is made whole before it starts, with its calls of the system's; the few places that only a pointer

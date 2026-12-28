@@ -74,7 +74,7 @@ The sound waits about as long as the picture, a hundredth or two.
 
 ## The first times you play a game
 
-- The game's code is translated at each start: one or two seconds for most, four for the largest, and four to six for a Wii U's
+- The game's code is translated at each start: one or two seconds for most, three for the largest, and four to six for a Wii U's
 - Each new effect is made when it's first seen, and kept in the game's folder. The second time a level is played it's smoother than the first. The same after an update of Cachalote that changes how
   they're made: the first start may take a while longer
 - **Don't judge a game by its first minute**

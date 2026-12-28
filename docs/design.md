@@ -271,7 +271,7 @@ Measured on a Switch 2 in a race of 450 draws and 67000 vertices a field; the fi
   notes of its threads. Not with several consoles, which must all do the same
 
 With those three and what loops keep, a fight of 110000 vertices, 440 draws and 75 copies went from 41 to 44 fields a second to 60, at twice the console's size and a Switch 1's handheld
-clocks (1020, 307 and 1331 MHz). Its program takes 16 ms of the 16.7 there are.
+clocks (1020, 307 and 1331 MHz). Its program takes 15 to 16 ms of the 16.7 there are.
 
 So on the console: the program on one core, reading its commands on another, painting on a third with the disc and the saves. The Switch 1 went
 from 33-37 fields a second to 51-57 in the race, and from 30-32 to 57-60 in a light fight, with this and a lighter translation.
