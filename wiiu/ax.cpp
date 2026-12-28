@@ -39,6 +39,7 @@ std::vector<u32> g_frame_calls;
 struct Aux { u32 fn = 0, user = 0; } g_aux[2][3];
 s32 g_aux_volume[2][3] = {{0x8000, 0x8000, 0x8000}, {0x8000, 0x8000, 0x8000}};
 u32 g_final[3], g_stage;
+u32 g_loud[2] = {0x8000, 0x8000};      // each device's volume, of all that's heard
 bool g_after[2] = {};                 // the final mix comes before the change of rate
 u64 g_next;
 s32 g_bus[2][BUSES][6][FRAME];
@@ -148,7 +149,7 @@ void step() {
                     for (u32 k = 0; k < n; k++) {  // left and right, those behind, and what's in the middle
                         s32 v = at<bs32>(at0 + side * n * 4)[k] + (s32)at<bs32>(at0 + (side + 2) * n * 4)[k] * 181 / 256;
                         if (d == TV) v += (s32)at<bs32>(at0 + 4 * n * 4)[k] * 181 / 256;
-                        m[k] = v;
+                        m[k] = (s64)v * g_loud[d] >> 15;
                     }
                     if (g_after[d]) up_rate(m, both[side], g_last[d][side]);
                     else memcpy(both[side], m, sizeof m);
@@ -204,6 +205,7 @@ u32 AXSetVoiceSrcRatio(Voice *v, float r) { of(v).ratio = (u32)std::clamp(r * 65
 void AXSetVoiceSrcType(Voice *v, u32 t) { of(v).kind = t; }
 void AXSetVoiceOffsets(Voice *v, const Offsets *o) { v->offsets = *o; }
 void AXGetVoiceOffsets(Voice *v, Offsets *o) { *o = v->offsets; }
+u32 AXCheckVoiceOffsets(const Offsets *) { return 1; }
 void AXSetVoiceLoop(Voice *v, u32 on) { v->offsets.loops = on; }
 void relative(Voice *v, b32 &to, u32 offset, u32 data) {  // a place given from other data than the voice's
     const u32 kind = v->offsets.kind, away = data - v->offsets.data;
@@ -250,6 +252,7 @@ u32 AXGetAuxCallback(u32 device, u32 which, u32 bus, b32 *f, b32 *user) {
 u32 AXSetAuxReturnVolume(u32 device, u32 which, u32 bus, u32 v) { if (device < 2 && !which && bus < 3) g_aux_volume[device][bus] = v & 0xFFFF; return 0; }
 u32 AXRegisterDeviceFinalMixCallback(u32 device, u32 f) { if (device < 3) g_final[device] = f; return 0; }
 u32 AXGetDeviceFinalMixCallback(u32 device, b32 *f) { return *f = device < 3 ? g_final[device] : 0, 0; }
+u32 AXSetDeviceVolume(u32 device, u32 which, u32 v) { if (device < 2 && !which) g_loud[device] = v & 0xFFFF; return 0; }
 u32 AXSetDeviceUpsampleStage(u32 device, u32 stage) { if (device < 2) g_after[device] = stage == 1; return 0; }
 u32 AXGetDeviceMode(u32, b32 *mode) { return *mode = 0, 0; }
 u32 AXGetSwapProfile(u32, u32) { return 0; }
@@ -271,11 +274,11 @@ u32 one() { return 1; }
 
 const Export k_list[] = {
     OURS(AXInit), NAMED("AXInitWithParams", AXInit), NAMED("AXIsInit", one), NAMED("AXQuit", zero), OURS(AXAcquireVoiceEx), OURS(AXFreeVoice), OURS(AXSetVoiceState), OURS(AXSetVoicePriority),
-    OURS(AXSetVoiceVe), OURS(AXSetVoiceVeDelta), OURS(AXSetVoiceSrc), OURS(AXSetVoiceSrcRatio), OURS(AXSetVoiceSrcType), OURS(AXSetVoiceOffsets), OURS(AXGetVoiceOffsets), OURS(AXSetVoiceLoop),
+    OURS(AXSetVoiceVe), OURS(AXSetVoiceVeDelta), OURS(AXSetVoiceSrc), OURS(AXSetVoiceSrcRatio), OURS(AXSetVoiceSrcType), OURS(AXSetVoiceOffsets), OURS(AXCheckVoiceOffsets), OURS(AXGetVoiceOffsets), OURS(AXSetVoiceLoop),
     OURS(AXSetVoiceLoopOffsetEx), OURS(AXSetVoiceEndOffsetEx), OURS(AXGetVoiceCurrentOffsetEx), OURS(AXGetVoiceLoopCount), OURS(AXSetVoiceAdpcm), OURS(AXSetVoiceAdpcmLoop),
     OURS(AXSetVoiceDeviceMix), OURS(AXSetVoiceLpf), OURS(AXSetVoiceLpfCoefs), OURS(AXComputeLpfCoefs), OURS(AXSetVoiceBiquad), OURS(AXSetVoiceBiquadCoefs), OURS(AXRegisterAppFrameCallback),
     OURS(AXDeregisterAppFrameCallback), OURS(AXRegisterFrameCallback), OURS(AXRegisterAuxCallback), OURS(AXSetAuxReturnVolume), OURS(AXRegisterDeviceFinalMixCallback),
-    OURS(AXGetDeviceFinalMixCallback), OURS(AXSetDeviceUpsampleStage), OURS(AXGetDeviceMode), OURS(AXGetSwapProfile), OURS(AXDecodeAdpcmData), NAMED("AXSetVoiceType", zero),
+    OURS(AXGetDeviceFinalMixCallback), OURS(AXSetDeviceUpsampleStage), OURS(AXSetDeviceVolume), OURS(AXGetDeviceMode), OURS(AXGetSwapProfile), OURS(AXDecodeAdpcmData), NAMED("AXSetVoiceType", zero),
     NAMED("AXSetVoiceMixerSelect", zero), NAMED("AXSetDefaultMixerSelect", zero), NAMED("AXSetDeviceLinearUpsampler", zero), NAMED("AXSetDeviceCompressor", zero), NAMED("AXSetDRCVSMode", zero),
     NAMED("AXSetDRCVSLC", zero), NAMED("AXSetDRCVSSpeakerPosition", zero), NAMED("AXSetDRCVSSurroundDepth", zero), NAMED("AXSetDRCVSDownmixBalance", zero),
     NAMED("AXSetDRCVSSurroundLevelGain", zero), NAMED("AXSetDRCVSOutputGain", zero), NAMED("AXInitProfile", zero), NAMED("AXUserBegin", zero), NAMED("AXUserEnd", zero),

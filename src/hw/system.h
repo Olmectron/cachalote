@@ -60,6 +60,7 @@ struct Host {
     std::function<void(int port, Pad &)> pad;
     std::function<void(int number, WiiPad &)> wii_pad;
     std::function<void(const char *text, u32 n)> console;    // what programs write to the serial console
+    std::function<bool()> late;                              // little is left of this field's time here (gives_way); none: never
     s64 clock = 0;                                           // the time it starts at, in seconds since 1970; 0: now's
     s64 ahead = 0;                                           // and what the clock on the wall is ahead of Greenwich's, for now's
     std::vector<Mii> miis;                                   // the console's, for the programs that ask for them; none: some of our own
@@ -104,7 +105,7 @@ struct System {
     // ---- time, in processor cycles
     u32 hz() const { return wii ? 729000000 : 486000000; }
     u64 time() const { return cpu.now + (cpu.slice - cpu.cycles); }
-    enum Event { E_VIDEO, E_BEAM, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, E_COVER, E_ARAM, EVENTS };
+    enum Event { E_VIDEO, E_BEAM, E_SHOW, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, E_COVER, E_ARAM, EVENTS };
     static constexpr u64 NEVER = ~0ull;
     u64 at[EVENTS];
     void schedule(Event e, u64 in);  // cycles from now
@@ -140,6 +141,7 @@ struct System {
     struct Range { u32 lo, hi; };
     std::vector<Range> text;
     bool text_gone = false;  // it isn't what it was: another program may start
+    bool new_tables = false; // it has page tables of its own now: everything's translated again, to look at more addresses (translate.h)
     u32 nowhere = 0;         // how many times it went on where there's no memory
     bool another_program();  // of the disc's, at its start
     std::vector<std::pair<u64, u32>> starts;  // of each of the disc's programs: its place there, and where it starts
@@ -147,6 +149,11 @@ struct System {
     u32 entry = 0;
     u32 frames = 0;
     FILE *trace = nullptr;  // with the reference: every call, indented by the stack's depth
+    // Of a program's threads, the one that draws; and how long those after it have had this field
+    u32 drawer = 0, drawer_seen = 0, gave_way = 0;  // (gave_way: slices so far)
+    u64 behind = 0, behind_since = 0;
+    void look_for_drawer();
+    bool gives_way();
     bool idle = false;  // the last slice was given up by a loop waiting for something
     Still still;
     bool chip_waits = true;  // false: if the program has something else to do, it's told of the end of drawing when that was read, a bit late
@@ -195,6 +202,8 @@ struct System {
     u64 joy_late = 0;          // how long its answer has been waited for with the program going on
     u64 joy_time(u64 t) const { return ((t / hz()) << 24) + ((t % hz()) << 24) / hz(); }  // in an Advance's cycles
     void serial_poll();
+    void show();  // the field's picture, and then the controllers
+    bool shown = true;
     void serial_done();
     void serial_transfer();
     void si_interrupts();

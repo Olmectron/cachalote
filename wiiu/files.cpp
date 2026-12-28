@@ -40,7 +40,7 @@ s32 last_error;
 // Where a path is: in the game's tree (`content/...`), or in the save's folder on this console
 bool place(const std::string &asked, std::string &to, bool &saved) {
     std::string p = asked, clean;
-    if (p.empty() || p[0] != '/') p = g_folder + p;
+    if (p.empty() || p[0] != '/') p = !p.compare(0, 4, "vol/") ? "/" + p : g_folder + p;  // (vol/content/...: from the top too)
     for (size_t k = 0; k < p.size();) {  // (. and .. and doubled slashes)
         size_t e = p.find('/', k);
         if (e == std::string::npos) e = p.size();
@@ -163,6 +163,7 @@ s32 read_folder(u32 h, Entry *to) {
     fill(&to->stat, e, o->writes), snprintf(to->name, sizeof to->name, "%s", e.name.c_str());
     return OK;
 }
+s32 rewind_folder(u32 h) { Open *o = opened(h, true); return o ? o->at = 0, OK : (s32)NO_ACCESS; }
 s32 close(u32 h) { return g_open.erase(h) ? OK : (s32)NO_ACCESS; }
 s32 stat_of(const std::string &asked, Stat *to) {
     Tree::Entry e;
@@ -231,6 +232,7 @@ WITH_LATER(FSWriteFileWithPos, (const u8 *from, u32 size, u32 count, u32 at, u32
 WITH_LATER(FSOpenDir, (const char *path, b32 *handle), , open_folder(text(path), handle))
 WITH_LATER(FSReadDir, (u32 handle, Entry *to), , read_folder(handle, to))
 WITH_LATER(FSCloseDir, (u32 handle), , close(handle))
+WITH_LATER(FSRewindDir, (u32 handle), , rewind_folder(handle))
 WITH_LATER(FSGetStat, (const char *path, Stat *to), , stat_of(text(path), to))
 WITH_LATER(FSMakeDir, (const char *path), , make_folder(text(path)))
 WITH_LATER(FSRemove, (const char *path), , remove_it(text(path)))
@@ -241,8 +243,8 @@ s32 get_place(u32 h, b32 *to) { Open *o = opened(h); return o ? *to = (u32)o->at
 s32 at_end(u32 h) { Open *o = opened(h); return !o ? (s32)NO_ACCESS : o->at >= size_of(*o) ? (s32)END : OK; }
 s32 flush(u32 h) { Open *o = opened(h); return o && o->ours ? fflush(o->ours), OK : (s32)NO_ACCESS; }
 s32 truncate_(u32 h) { Open *o = opened(h); return o && o->ours ? fflush(o->ours), ftruncate(fileno(o->ours), o->at) ? (s32)FULL : OK : (s32)NO_ACCESS; }
-s32 set_folder(const char *p) { g_folder = text(p) + "/"; return OK; }
-s32 get_folder(char *to, u32 room) { snprintf(to, room, "%s", g_folder.substr(0, g_folder.size() - 1).c_str()); return OK; }
+s32 set_folder(const char *p) { g_folder = text(p) + (text(p).ends_with('/') ? "" : "/"); return OK; }
+s32 get_folder(char *to, u32 room) { snprintf(to, room, "%s", g_folder.c_str()); return OK; }  // (with its last slash: programs put names right after it)
 s32 room_left(b64 *to) { return *to = 1ull << 30, OK; }
 WITH_LATER(FSGetStatFile, (u32 handle, Stat *to), , stat_file(handle, to))
 WITH_LATER(FSSetPosFile, (u32 handle, u32 where), , set_place(handle, where))
@@ -281,7 +283,7 @@ WITH_LATER(SAVEGetFreeSpaceSize, (u32, b64 *to), , room_left(to))
 
 #define BOTH(f) OURS(f), OURS(f##Async)
 const Export k_files[] = {
-    BOTH(FSOpenFile), BOTH(FSCloseFile), BOTH(FSReadFile), BOTH(FSReadFileWithPos), BOTH(FSWriteFile), BOTH(FSWriteFileWithPos), BOTH(FSOpenDir), BOTH(FSReadDir), BOTH(FSCloseDir),
+    BOTH(FSOpenFile), BOTH(FSCloseFile), BOTH(FSReadFile), BOTH(FSReadFileWithPos), BOTH(FSWriteFile), BOTH(FSWriteFileWithPos), BOTH(FSOpenDir), BOTH(FSReadDir), BOTH(FSCloseDir), BOTH(FSRewindDir),
     BOTH(FSGetStat), BOTH(FSMakeDir), BOTH(FSRemove), BOTH(FSRename), BOTH(FSGetStatFile), BOTH(FSSetPosFile), BOTH(FSGetPosFile), BOTH(FSIsEof), BOTH(FSFlushFile),
     BOTH(FSTruncateFile), BOTH(FSChangeDir), BOTH(FSGetCwd), BOTH(FSGetFreeSpaceSize), BOTH(FSFlushQuota), OURS(FSGetLastError), NAMED("FSInit", fine), NAMED("FSShutdown", fine),
     NAMED("FSAddClient", fine), NAMED("FSAddClientEx", fine), NAMED("FSDelClient", fine), NAMED("FSInitCmdBlock", fine), NAMED("FSSetCmdPriority", fine),

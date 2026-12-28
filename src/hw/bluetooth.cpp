@@ -35,7 +35,7 @@ void Ipc::bt_feed(System &s) {
             const auto [request, to, room] = want.front();
             const u32 n = std::min<u32>(have.front().size(), room);
             if (s.is_ram(to, n)) memcpy(s.ram(to), have.front().data(), n);
-            answer(s, request, n), want.pop_front(), have.pop_front();
+            answer(s, request, n, 2), want.pop_front(), have.pop_front();
         }
     };
     give(bt.events, bt.want_events), give(bt.data, bt.want_data);

@@ -48,7 +48,27 @@ forgotten.
 - **Rounding.** A program may choose another way for a while (down, to turn a number into a whole one): `fctiw` looks at it. The rest of the operations always round to the nearest.
 - **Addresses given by tables.** Nearly every program uses the blocks that map all of memory at 0x80000000, and an address says by itself where it is. One had its cars' data at
   an address only its page tables knew (`ppc_mapped`): the access faults as those to hardware do, and the tables are walked in C++. The tables' own registers and the blocks' read
-  back as they were written. (On the Switch 2, where accesses don't fault, that one isn't looked after.)
+  back as they were written. On the Switch 2, where accesses don't fault, a program that
+  gives the tables' register something is translated again, with its addresses looked at for those, too: they have a bit that memory's don't. The locked cache's have it as well, and take the
+  slow way there.
+
+- **What a loop keeps from one time round to the next.** Each block that's jumped to used to start with nothing known: which registers are floats, and that floating point may be used,
+  was found again each time round. Now it's worked out for a whole range, from all the ways to each block (`State`), and a branch makes what's missing only on the way that's taken.
+  Who comes by the table of places has a door of its own, that makes it all. With which registers are needed after each instruction known to the bit (`Change`), an animation's loops and a
+  scene's matrices take a quarter less
+- **The formats of quantized loads** are in registers a program may write at any time. Nearly none touches the first one, which says "floats": it's taken for that, and a program that does
+  write it is translated again (`Code::floats0`)
+  The others' formats, fixed point ones, are guessed: programs set them in one place, once, and the value each is given by a constant most times (`Code::usual`) is taken for what
+  it has. Such a load or store looks at the register, and if it's that, converts in place: a load of its half, a comparison, and the two or three instructions that kind of number takes. If it isn't, it asks a piece
+  that knows them all. A film a game decodes by itself was a tenth of its time in those pieces, and is a sixtieth
+- **What a temporary has.** Eleven of the console's registers have no host's one, and a program with many in use, a film's again, works on one of those several times in a row: each instruction read it back
+  from `Cpu` just after the last had put it there, and a fourth of the time was that. Every instruction that's written is looked at as it goes (`track`): which of the three temporaries are the same as which register. What
+  isn't known to leave them alone makes them forgotten, and so does any place something may come to
+- **The registers needed after each place** are found from the end to the beginning, for as long as something changes, and calls join all of a program into one. In pieces of 32 instructions, with only those gone over
+  again whose answer something new depends on, a program of 360 thousand instructions takes 0.65 s in all where it took 2
+- **The locked cache's DMA** has a piece of code of its own (`stubs.locked`): some programs send everything through it, a few hundred bytes each time, and each asked C++
+- Smaller: a `cror` that only makes "less or equal" is one condition of the host's; what multiplies and adds whole numbers is one instruction; and `frsqrte` is the host's own
+  estimate, refined once
 
 Time goes by one cycle for each instruction. Code runs in slices that end when the next thing is due (a line of the picture, a sound buffer,
 an answer from the disc), and loops that only wait are skipped to that moment.
@@ -126,6 +146,7 @@ A few things programs insist on, learnt the slow way:
   (`busy_wait`): something called again and again until a place in memory, read just before, changes. It goes round once between two events
 - Nor are those in several blocks that leave everything as it was (`still_loop`): "now = count(); while (now - old < 1)", with what's called as simple
   as that, and the stack's words written before they're read. A Wii game did it 900,000 times a field: 23 s for its first 800 fields became 8.
+  Reading with `lhzu` is reading too: a game that waits so for the sound memory at its start took 4 s more than it needed.
 - flat pictures are often drawn exactly at the near end of the view: a rounding error must not cut them
 - the sound memory's size is found by writing past its end and looking whether it's come back somewhere else. The first programs ask it another way, with its size register
   told another shape, and there the first 4 MB must be seen again after them, or they believe it's 8 MB and stop at a check of their own
@@ -192,7 +213,12 @@ Measured on a Switch 2 in a race of 450 draws and 67000 vertices a field; the fi
   8 to 10 s of a card on which the disc's readings waited. In memory it's now pieces of 16 KB, so a copy to be written costs nothing; on the card a list of what
   changed, each entry with its sum, put together at a start when it has grown. The file of before is read, and becomes one of these. A GameCube's memory card is still
   its plain file: what will change is written beside it first, then in it, by pieces of 8 KB
+- **Files go through memory of their own** to the program's. The system takes away the pages it's writing a file to until it's done, and another core may be reading them: the one that shows a
+  picture looks whether what it has of it is still so. Once in many starts that was a fault, on a program that read its files just over the pictures it had shown (`__wrap_fsFileRead`)
 - Tried without any gain: OpenGL's threaded mode, and the program on another core than the driver's threads.
+- **The memory a program begins with** is what the one before it had, as the loader opens one after another in the same process, and a part may not have come back: lent to one of the system's
+  services that's still closing, or the stack of a thread nobody closed. Once a program fell at its start so, black and for good, on the first thing it made there. `switch/heap.cpp` looks at all of
+  it before anything's taken: it waits for what's late, up to a second and a half, and leaves out what never comes. The log says so (`[heap]`), and at the end what we haven't given back
 - Horizon lets a program read `cntpct_el0`, not `cntvct_el0`: the latter is a fault.
 - **What the program's core does besides the program.** In a story's scene of 1200 to 1300 draws, with an Advance: 17.6 to 18.8 ms of work before,
   15 to 16.4 now, and 60 fields a second in place of 53 to 57. It was the FIFO in rows and the time base (translate.cpp), the threads' signals, the
@@ -231,10 +257,26 @@ Measured on a Switch 2 in a race of 450 draws and 67000 vertices a field; the fi
   same piece again without waiting, trusting the chip to have drawn already: six faces made in a row had the eyes of none. So a copy to an address that
   wasn't being copied to field after field makes the program wait for the reader; one that is, as most effects are, doesn't
 
+- **What's read goes straight where the chip reads it.** A packet's vertices and indexes were two vectors, and the painter copied them to the chip's memory: 7 ms a picture where there
+  are 110000 vertices, 44% of its thread. Now a packet's pieces are of the chip's memory from the start (`Store`, `Pile`), in blocks that come back when the chip is done with the last
+  one who used them. New lines are set to zero before they're written (`will_write`): the core would read them from memory first, for nothing
+- **The end of a field isn't waited for either.** The picture was shown by the program's thread once all its commands were read: up to 2 ms of nothing. Now that's one more thing in the
+  reader's row (`Feeder::after`), and the program goes on with the next field; one field at most. Not with several consoles, pictures in between or whoever wants to see the commands
+- **Copies of an empty frame buffer.** A program that clears a corner and copies it seventy times a picture, for shadows nobody casts, gets one: a copy of what's only been cleared, to a
+  place that already has just that, isn't made (`Even`, `Blank`, `Copied::kept`)
+
+- **What isn't in any hurry waits** (`System::gives_way`). While a menu is shown, a thread behind the one that draws unpacks what comes next, with all the time that one leaves. In the console
+  that's what the processor has over; here it was up to a field and a half of work, and the menu went at 52 of its 60. Once a picture is made and there's little left of the field's time, such
+  threads wait for the next one, as if they had been slower; they have a tenth of each at least. Who draws is seen from who writes to the FIFO, and the rest from the maker's library's own
+  notes of its threads. Not with several consoles, which must all do the same
+
+With those three and what loops keep, a fight of 110000 vertices, 440 draws and 75 copies went from 41 to 44 fields a second to 60, at twice the console's size and a Switch 1's handheld
+clocks (1020, 307 and 1331 MHz). Its program takes 16 ms of the 16.7 there are.
+
 So on the console: the program on one core, reading its commands on another, painting on a third with the disc and the saves. The Switch 1 went
 from 33-37 fields a second to 51-57 in the race, and from 30-32 to 57-60 in a light fight, with this and a lighter translation.
 
-## deko3d on the Switch 1
+## deko3d
 
 OpenGL's driver took 11 to 14 ms of the painter's core for each field. `paint_dk.cpp` does the same packets by deko3d, in about 3.
 
@@ -243,13 +285,19 @@ OpenGL's driver took 11 to 14 ms of the painter's core for each field. `paint_dk
 - **Shaders** are the same text as OpenGL's, with a few names each painter defines. The console compiles them with uam, itself Mesa's compiler; it's
   built into one object with all of its names hidden, as switch-mesa has the same ones. Vertex and fragment parts are kept by
   their text's hash in `shaders.bin`, beside `programs.bin`; the file starts over when the compiler changes. Each is compiled until two in a row
-  are the same: a rare bad one, given to the chip, would stop the console.
+  are the same: a rare bad one, given to the chip, would stop the console. Which two texts each program of `programs.bin` has is in `names.bin`, so that
+  they aren't written again at each start only to know it: with 5400 programs, 1.3 s. And files with many small pieces are opened by `open_file`: with the
+  library's own kilobyte at a time, those of that game took 3.2 s to read, and 0.04 s with 64.
 - The new ones of a packet are compiled together, before it's painted, by three threads (`Makers`): the painter's, and two on the cores of who waits for
   it meanwhile. 279 parts of three games took 6.8 s with one thread, and 39 s with three: they spent it giving `malloc`'s only lock to each other. With small
   memory of their own (`switch/small.cpp`) it's 4.4 s with one and 1.7 s with three, and what comes out is the PC's to the last bit (`tests/uamtest.cpp`).
 - Mesa's locks did nothing in uam, which only ever had one thread: the first parts made by several at once, with an empty cache, could come out wrong (each
   of 40 cold starts had some on a PC, with 307 races told by ThreadSanitizer). Now they're real ones, what the compiler makes once is made before the others begin, and
   the two that help go before those who only wait: one that held a lock could be left without its core. None in 40, and the same sum of all the parts
+- **The Switch 2's** is the same file, by drako3d, which has deko3d's calls for that chip (`third_party/drako3d`). By OpenGL each new shader stopped the game there
+  for 0.1 to 1.5 s: 11 to 24 stops in a game's first minute, up to 5.9 s of them. Its compiler is uam2's library (`third_party/uam2rt`), one at a time and with
+  8 MB of stack: one thread makes them all, on a core that nobody else here uses. They're kept in `shaders2.bin`. The chip's orders have memory of their own, which it
+  keeps no copy of
 - A draw never gives deko3d a base for its indexes: it would stay for the draws after it. The vertices are bound where they start instead.
 - Eleven recorded scenes were drawn by both on the console. Ten are the same to the last bit. The eleventh has a draw whose matrices were not in
   memory yet when the recording began, all its vertices on one line: rounding decides what's seen, and the PC's is a third picture.
@@ -265,7 +313,33 @@ OpenGL's driver took 11 to 14 ms of the painter's core for each field. `paint_dk
 A window that has been used can't get libnx's text console again: the system cuts it off after some five pictures. So why a program can't go on is
 told by the system's own dialog.
 
-A European program has fifty fields a second and the screen sixty pictures: `present` holds such a program to its own pace, on the clock.
+### From the controller to the screen
+
+A program with time to spare used to run as far ahead as the queues let it: a picture for the painter, one on its way, three for the screen. The screen's sixty a second
+held it back, and that kept the time; but what was pressed was seen when its picture came out at the other end, four or five later. The lighter the program, the more
+of them there were: heavy ones answered better.
+
+- Each field waits now (`switch/pace.h`). It begins, and the controllers are read, as late as its picture will still be there when the screen takes it: at one of the screen's
+  times (`beat`, from the display's own event), less what the last 512 pictures needed from their beginning until the chip had them done, and two milliseconds. The two that took
+  longest don't count, nor do loads
+- The painter tells of each picture it sends (`Sent`): when it began, when the chip will have it done, and how many the screen has yet to take before it, which its own service says
+  when it's given one (`g_before`). A picture that comes late, or behind others, moves the next ones: the queue is empty again a picture after
+- When a picture misses a time it was there for, the screen takes them sooner than its event says: `guard` grows by half a millisecond, and goes back little by little
+- What's heard waited too: the program's second isn't the screen's, by a thousandth, and that filled the ring of the sound with a third of a second in some minutes. It's played up to
+  three quarters of a hundredth faster or slower to keep ten milliseconds there at least, and in parts of five. Where some fields take longer the ring runs dry: then ten more are kept each
+  time, up to forty, and given back little by little while it doesn't happen. What stops and begins does so along five milliseconds, not at once
+- **The controllers are read when the program says which picture it shows** (`System::show`). A program keeps the address of a finished picture until the interrupt at a field's beginning,
+  writes it then, and reads the controllers next. The picture used to be taken a moment before, with that field's interrupt: the one of the field before was shown, and the controllers
+  were read as they had been a field ago. Now both are done some instructions after the address is written, or three lines on if there's none
+- The Switch 2's system never answers a program that asks for the display's service: that thread stops for good, and whoever asks for a service after it. The times come from the pictures there:
+  each one that's sent is given with what will be reached when the screen lets it go (`g_screen_gives`)
+- `[pace]` in the log says, each five seconds, how long goes from the controllers to the screen, how many pictures were late and what waits. `1-1:early` among the keys has it
+  as it was before, and `FROM-TO:sent` has the log tell each picture sent. `tests/pace.cpp` tries it with a screen, a painter and a chip made up there
+
+From the controllers to the screen, at a handheld's clocks: a fight of four went from 92 ms to 12, one of two from 91 to 21. Within the program there's what the console had, less the field above: 15
+fields to 16 in one, 3 to 4, 4 to 6.
+
+A European program has fifty fields a second and the screen sixty pictures: `present` holds such a program to its own pace, on the clock. There's never a queue then.
 
 Tests on the console take the same input as the PC's: `nxlink ... --args "FILE FROM-TO:BUTTON,..."`, in fields.
 
@@ -281,6 +355,13 @@ its eight fields.
   levels of 255 away at most in the places tried, and never over eight. It stays in shaders that compare colors, take
   them for depths or move a texture's place by another's (`can_be_quick`). "Exact colors", in a game's settings, has it all as it was
 - **Points of no alpha** that blending would leave as they were are left out by the shader (`UNSEEN`). Leaves, letters and shadows are mostly that
+- **Drawings nobody sees** (`fades`). Programs go on drawing the windows they've faded out: 80 of the 195 drawings of a menu had no alpha at any corner. If what the combiners do can only give nothing
+  then, the vertices are looked at once they're read, and the drawing isn't made
+- **A filter is run for each of the screen's points**, and can take more than the game: one with four corners of nine reads each, at 1080 lines and 307 MHz, took 17 ms. The corners share what
+  they read now, nine in all, and colors are within some 1 in 200 of before's. The smooth edges leave at once where none of a point's four sides is an edge
+- **What's left is points.** In another disc's fight a red flash lies in five layers over all of the picture, each with its alpha: 3.5 million points of the console's a picture, four times as many at
+  twice its size, and 21 ms at 307 MHz. The vertices are 1 ms of it, the copies 1.4, all that the shaders work out 4; the rest is points being tested, blended and written, for which there
+  are 8 a cycle. Neither compression, nor blending, nor depth before the shader is to blame (they were taken away one by one). There's "Smaller" for that, among a game's settings
 - Tried without any gain: the chip's **tiled caching** (parts of the picture one after another). Two scenes, four sizes of part: the same or slower
 - **Effects in the background.** A shader that isn't made yet no longer stops the picture: its draws are left out until it is, some fields later. "Wait for new effects" does it
   as before. Those of the times before are all made before the program starts, as ever

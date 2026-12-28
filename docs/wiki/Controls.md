@@ -53,41 +53,23 @@ A single Joy-Con has its own list, in *Held as*. "Every button back to its own" 
 
 ## Joy-Cons
 
-**One in each hand.** The right one is the Wii Remote and the left one the Nunchuk. Each feels its own shaking and turning, as the real ones. *Of two Joy-Cons, the remote is: the left one*
+**One in each hand.** The right one is the Wii Remote and the left one the Nunchuk. Each feels its own shaking and turning, as the real ones. *Of two Joy-Cons, the remote is: The left one*
 turns it all around, buttons too.
 
 **A single one.** Sideways it's a small controller; upright, a remote, with its own SL as − and SR as HOME. *A single Joy-Con is held: Auto* has it upright for whoever has a remote that
 points, and sideways for the rest. SL, SR and its + or −, together, open the settings.
 
-Which Joy-Con is whose: *Who is which player* opens the console's own screen.
+Which Joy-Con is whose: *Who is which player* opens the console's own screen. What each controller can do, and how to share them out: [The controllers in your hands](Controllers.md).
 
 ## Pointing
 
-Where a Wii Remote points can be moved in several ways, all at once:
-
-| | |
-|---|---|
-| **The right stick** | Always. *How fast it points* is in *Motion, pointer* |
-| **The touch screen** | *Touch points*: touch where you'd point |
-| **Moving the controller** | *Moving points*, off at first: as with the real one. The right stick, pressed, puts it back in the middle |
-| **A mouse** | *A mouse points*: a USB one, or a Joy-Con 2 |
-
-Some games held sideways ask for something to be pointed at for a moment. The right stick, or a touch, lifts the remote for two seconds, with the buttons of the one that points.
-
-**A Joy-Con 2 as a mouse** (Switch 2): lay it on its side on the table and slide it, and it points. **Only then**: in the hand it's a controller, and as soon as it's picked up it's one
-again. While it lies there, **R** is the remote's A and **ZR** its B; the rest goes on as it was. Right or left, the one that's a mouse is the remote, and the other the Nunchuk.
-
-A USB mouse is for the player who has the console's own controls: its left button is A and the right one B.
+**The right stick** always points. **Touching the screen** does too, and **a mouse**: a USB one, or a Joy-Con 2 laid on its side on the table. **Moving the controller** points if you turn on *Moving points*, and then the
+right stick, pressed, puts it in the middle. All of it, and how to have it to your liking: [The Wii Remote](Wii-Remote.md#pointing).
 
 ## Swinging the remote
 
-**With a Joy-Con, or any controller that feels motion**: move it as you'd move the remote. It works at once, and so does the Motion Plus for the games that want one. *Motion is the
-remote's: Only shaking* is for those who don't want more, and *Off* for none.
-
-**With no motion at all**, for a remote alone: hold **L** and move the **right stick**. The remote's front goes where the stick goes, so a flick is a stroke, and a slow turn is a slow turn. For the
-Nunchuk and sideways it's there too, with no button given: *Buttons*, *Swing it with the stick*.
-
-**Just a shake**: the button that says *shake*.
+Move a Joy-Con as you'd move the remote. **With no motion at all**: hold **L** and flick the **right stick**, or press the button that says *shake*. The strokes, one by one, and what to do when a game doesn't see
+them: [The Wii Remote](Wii-Remote.md#swinging-and-turning).
 
 ## Who has what
 

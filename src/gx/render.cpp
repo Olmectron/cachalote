@@ -52,6 +52,7 @@ struct FrontRenderer final : Renderer {
     ShaderKey keys[2];
     bool was_at_once = false;      // the first of them is with the constant alpha
     bool stale[2] = {true, true};  // the registers changed since each key was made
+    bool fading = false;           // see `fades`
     u32 frame = 0, copy_count = 0;
 
     struct Tex { u32 id = 0; u64 hash = 0; u32 checked = ~0u, used = 0, bytes = 0, same = 0; u64 quarters[4]{}, eighths[8]{}; };  // same: how many times in a row it was found as it was
@@ -59,7 +60,24 @@ struct FrontRenderer final : Renderer {
     std::unordered_map<TextureKey, Tex, KeyHash> cache;
     std::vector<u32> free_ids;
     u32 next_id = 1;
-    struct Copy { u32 width, height, stride, rows; u64 hash; bool shown; u32 used; u32 wide, tall; bool old = false; };  // what the frame buffer was copied to, by address (rows: of blocks, `stride` bytes each; wide, tall: its texture's size)
+    // A copy that's of one color all over, as those of a place that was cleared and nothing's been drawn in since: programs make the same dozens of them each
+    // picture, to empty textures that they may draw something in. Once its texture has that, it isn't made again
+    struct Even { u32 mode = ~0u; float color[4]{}; bool operator==(const Even &) const = default; };
+    struct Blank { u32 x = 0, y = 0, w = 0, h = 0; bool rgb = false, alpha = false, z = false; float color[4]{}, depth = 0; } blank;  // the place of the frame buffer that's as its clearing left it
+    bool blank_at(u32 x, u32 y, u32 w, u32 h) const { return x >= blank.x && y >= blank.y && x + w <= blank.x + blank.w && y + h <= blank.y + blank.h; }
+    bool cleared(const Copied &c) {  // whether that changed anything
+        const bool in = blank_at(c.x, c.y, c.w, c.h);
+        const bool rgb = !c.clear_color || (in && blank.rgb && std::equal(c.color, c.color + 3, blank.color)), alpha = !c.clear_alpha || (in && blank.alpha && c.color[3] == blank.color[3]);
+        const bool z = !c.clear_depth || (in && blank.z && c.z == blank.depth);
+        if (rgb && alpha && z) return false;
+        Blank b = in ? blank : Blank();
+        b.x = c.x, b.y = c.y, b.w = c.w, b.h = c.h;
+        if (c.clear_color) b.rgb = true, std::copy(c.color, c.color + 3, b.color);
+        if (c.clear_alpha) b.alpha = true, b.color[3] = c.color[3];
+        if (c.clear_depth) b.z = true, b.depth = c.z;
+        return blank = b, true;
+    }
+    struct Copy { u32 width, height, stride, rows; u64 hash; bool shown; u32 used; u32 wide, tall; bool old = false; Even even = {}; };  // what the frame buffer was copied to, by address (rows: of blocks, `stride` bytes each; wide, tall: its texture's size)
     std::unordered_map<u32, Copy> copies;
     struct Unit { u32 regs[5]; u32 time, copies; bool known; } units[8]{};  // what each texture unit has: the registers it came from, and when
 
@@ -99,7 +117,10 @@ struct FrontRenderer final : Renderer {
             empty.push_back(std::move(packet));
         }
         held.clear(), packet = std::move(last);
-        if (leave_out) keys[0].n = keys[1].n = 0, stale[0] = stale[1] = true;  // (what the painter was told with them, it wasn't)
+        if (!leave_out) return;
+        keys[0].n = keys[1].n = 0, stale[0] = stale[1] = true;  // (what the painter was told with them, it wasn't)
+        blank = {};
+        for (auto &[to, c] : copies) c.even = {};
     }
     void send(bool picture = false) {
         if (packet->ops.empty()) return;
@@ -291,12 +312,18 @@ struct FrontRenderer final : Renderer {
             for (u32 n = 0; n < 4; n++) LOG(" [%d %d %d %d]", g.tev_const[n][0], g.tev_const[n][1], g.tev_const[n][2], g.tev_const[n][3]);
             LOG(", alpha test %x, fog %x\n", g.bp[0xF3], g.bp[0xF1]);
         }
+        blank = {};
         Draw d{gen, z, blend, g.bp[0x42], g.bp[0x43], {g.bp[0x20], g.bp[0x21], g.bp[0x59]}, {g.xf_reg[0x1F], g.xf_reg[0x1C]}, g.mode, g.layout.mask, g.layout.size,
-               (u32)g.vb_from, (u32)(g.vb.size() - g.vb_from), (u32)g.ib_from, (u32)(g.ib.size() - g.ib_from), {-1, -1}, changed, false, used, fills, g.bp[0x22] >> (g.mode == 2 ? 8 : 0) & 255};
+               (u32)g.vb_from, (u32)(g.vb.size() - g.vb_from), (u32)g.ib_from, (u32)(g.ib.size() - g.ib_from), {-1, -1}, changed, false, used, fills, g.bp[0x22] >> (g.mode == 2 ? 8 : 0) & 255, 0};
         // (what isn't blended has no other use for its own alpha: the constant is written with the color)
         const bool constant = (d.pixel & 7) == 1 && blend >> 4 & 1 && d.alpha >> 8 & 1, at_once = constant && !(blend & 0x803);
         d.constant = constant && !at_once;
         if (at_once != was_at_once) was_at_once = at_once, stale[0] = true;
+        if (stale[0]) fading = fades(g);
+        if (fading && !between) {
+            if (!(g.xf_reg[0x10] & 1)) d.ib_count = g.xf_reg[0xC] & 0xFF ? d.ib_count : 0;
+            else if (g.layout.mask & V_COL0) d.fades = g.layout.at[4];
+        }
         for (u32 pass = 0; pass <= d.constant; pass++) if (stale[pass]) {
             stale[pass] = false;
             const ShaderKey k = shader_key(g, pass || at_once);
@@ -308,9 +335,16 @@ struct FrontRenderer final : Renderer {
     }
     // (the vertices are made where the packet that takes them will have them; it leaves its own empty ones)
     void send_drawn(Gx &g, bool picture = false) {
-        g.share.all();
+        g.share.all(), g.vb.full(), g.ib.full();
+        for (Draw &d : packet->draws) if (d.fades) {
+            u32 at = d.vb + d.fades + 3;
+            const u32 end = d.vb + d.vb_size;
+            while (at < end && !g.vb[at]) at += d.size;
+            if (at >= end) d.ib_count = 0;
+        }
         packet->vb.swap(g.vb), packet->ib.swap(g.ib);
         send(picture);
+        g.vb.store = between ? nullptr : painter->stores[0], g.ib.store = between ? nullptr : painter->stores[1];
         g.vb.clear(), g.ib.clear(), g.vb_from = g.ib_from = 0;
     }
 
@@ -345,19 +379,28 @@ struct FrontRenderer final : Renderer {
         }
         u32 wide = cols, tall = shown ? h : rows;  // (what the one before was used as)
         if (const auto it = copies.find(to); it != copies.end() && !shown && !it->second.shown && it->second.width == cols && it->second.height == rows && it->second.stride == stride) wide = it->second.wide, tall = it->second.tall;
-        add(Op::COPY, packet->copies.size());
-        packet->copies.push_back({to, x, y, w, h, cols, shown ? h : rows, format, format | (!shown && v >> 15 & 1 ? 16 : 0) | (depth ? 32 : 0) | ((g.bp[0x43] & 7) == 1 ? 0 : 64), half, depth,
+        Copied c = {to, x, y, w, h, cols, shown ? h : rows, format, format | (!shown && v >> 15 & 1 ? 16 : 0) | (depth ? 32 : 0) | ((g.bp[0x43] & 7) == 1 ? 0 : 64), half, depth,
                                   (v >> 11 & 1) != 0, (blend >> 3 & 1) != 0, (blend >> 4 & 1) != 0, (g.bp[0x40] >> 4 & 1) != 0, shown,
-                                  {(ar & 255) / 255.0f, (gb >> 8 & 255) / 255.0f, (gb & 255) / 255.0f, (ar >> 8 & 255) / 255.0f}, (float)(g.bp[0x51] / 16777215.0), wide, tall});
-        copies[to] = {cols, rows, stride, lines, sample_hash(g.sys, to, stride, lines), shown, frame, wide, tall};
+                                  {(ar & 255) / 255.0f, (gb >> 8 & 255) / 255.0f, (gb & 255) / 255.0f, (ar >> 8 & 255) / 255.0f}, (float)(g.bp[0x51] / 16777215.0), wide, tall};
+        Even even;
+        if (!shown && !between && !widen && (depth ? blank.z : blank.rgb && blank.alpha) && blank_at(x, y, w, h)) {
+            even.mode = c.mode;
+            if (depth) even.color[0] = blank.depth;
+            else std::copy(blank.color, blank.color + 4, even.color);
+        }
+        if (const auto it = copies.find(to); even.mode != ~0u && it != copies.end() && !it->second.shown && it->second.even == even && it->second.width == cols && it->second.height == rows) c.kept = true;
+        const bool clears = c.clear && cleared(c);
+        if (tell() && c.kept) LOG("[gl]     as it was%s\n", clears ? ", but for its clearing" : "");
+        if (!c.kept || clears) add(Op::COPY, packet->copies.size()), packet->copies.push_back(c);
+        copies[to] = {cols, rows, stride, lines, sample_hash(g.sys, to, stride, lines), shown, frame, wide, tall, false, even};
         if (g.sys.reads_copies && !shown && !depth) {
             Written &r = written[to];
             const bool again = !r.waits && r.cols == cols && r.rows == rows && r.stride == stride && r.format == format && r.draws == draws_made && r.hash == copies[to].hash;
             if (!again) r = {cols, rows, stride, format, draws_made, 0, true};
             same_way = 0;  // (no picture can be left out)
         }
-        if (v >> 11 & 1) draws_made++;
-        send_drawn(g);
+        if (clears) draws_made++;
+        if (!c.kept) send_drawn(g);
         if (shown) skipping = next;
     }
     // For the programs that read what they've drawn: the copies to the memory too, as the console has them, in blocks. It waits for the chip, so they're
@@ -404,6 +447,7 @@ struct FrontRenderer final : Renderer {
         }
     }
     void share(Sharing *s) override { painter->sharing = s; }
+    void watch(const std::function<void(const Sent &)> &f) override { painter->done = f; }
     void sized(u32 least, u32 fixed) override { painter->size.least = least, painter->size.fixed = fixed; }
     void slanted(u32 n) override { painter->slanted = n; }
     void patient(bool on) override { painter->patient = on; }
@@ -486,6 +530,7 @@ struct FrontRenderer final : Renderer {
         if (const u32 *at = with[2] ? with : placed; at[2]) o.x = at[0], o.y = at[1], o.w = at[2], o.h = at[3];
         if (height && it != copies.end() && it->second.shown && it->second.hash == sample_hash(s, addr, it->second.stride, it->second.rows)) o.copy = true, it->second.used = frame, std::copy(part, part + 4, o.part);
         else if (stride && height && s.is_ram(seen, stride * height)) o.height = height, o.raw = packet->raw.size(), memcpy(packet->raw.add(stride * height), s.ram(seen), stride * height);
+        o.number = ++shows, o.began = began;
         add(Op::SHOW, packet->shown.size()), packet->shown.push_back(o);
         // what wasn't used for long
         if (++frame % 64 == 0) {

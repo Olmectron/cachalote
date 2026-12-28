@@ -23,9 +23,13 @@ static bool show;
 static u8 fifo[2][4096];  // (how much is in it is part of what the hardware sees: slow paths must find it up to date)
 static u32 in_fifo(Cpu *c) { return (u32)(c->wgp - fifo[c->wgp >= fifo[1]]); }
 static void moved(Cpu *c, u32 a) { if (a >> 6 & 1) *c->wgp++ = (u8)a; }  // (the runtime empties it at times, and the code must see that)
-static u32 hw_read(Cpu *c, u32 a, u32 n) { if (show) printf("  read %u at %08x\n", n, a); hw_log = hw_log * 31 + a + n + in_fifo(c) * 7, moved(c, a); const u32 v = a * 2654435761u ^ a >> 7; return n == 4 ? v : v & ((1u << 8 * n) - 1); }
+static bool paged;  // PAGED=1: a program with page tables of its own, and accesses that look where they go (what the tables know is "hardware" here)
+static bool of_memory(u32 a) { return !(a >> HW_BIT & 1) && !(paged && (a & PHYS) >= PAGED); }
+static u32 hw_read(Cpu *c, u32 a, u32 n) {
+    if (paged && of_memory(a)) { u32 v = 0; for (u32 k = 0; k < n; k++) v = v << 8 | c->mem[(a + k) & PHYS]; return v; }
+    if (show) printf("  read %u at %08x\n", n, a); hw_log = hw_log * 31 + a + n + in_fifo(c) * 7, moved(c, a); const u32 v = a * 2654435761u ^ a >> 7; return n == 4 ? v : v & ((1u << 8 * n) - 1); }
 static void hw_write(Cpu *c, u32 a, u64 v, u32 n) {
-    if (!(a >> HW_BIT & 1)) { for (u32 k = 0; k < n; k++) c->mem[(a + k) & PHYS] = (u8)(v >> 8 * (n - 1 - k)); return; }  // (as the runtime's does)
+    if (of_memory(a)) { for (u32 k = 0; k < n; k++) c->mem[(a + k) & PHYS] = (u8)(v >> 8 * (n - 1 - k)); return; }  // (as the runtime's does)
     if ((a & PHYS) == 0x0C008000) { for (u32 k = n; k--;) *c->wgp++ = (u8)(v >> 8 * k); return; }
     if (n == 8) return hw_write(c, a, v >> 32, 4), hw_write(c, a + 4, (u32)v, 4);  // (a double or a pair: the bus sees the same bytes)
     if (show) printf("  write %u at %08x: %llx\n", n, a, (unsigned long long)v);
@@ -40,7 +44,13 @@ void sys_code_changed(Cpu &, u32) {}
 void sys_code_forgotten(Cpu &) {}
 double sys_shape(Cpu &, u32) { return 1; }
 void sys_check_interrupts(Cpu &) {}
-void sys_locked_dma(Cpu &) {}
+void sys_locked_dma(Cpu &c) {  // (as the system's)
+    const u32 u = c.spr[SPR_DMAU], l = c.spr[SPR_DMAL], n = (u & 31) << 2 | (l >> 2 & 3);
+    u8 *m = c.mem + (u & PHYS & ~31u), *k = c.mem + (l & PHYS & ~31u);
+    l & 16 ? memmove(k, m, 32 * (n ? n : 128)) : memmove(m, k, 32 * (n ? n : 128));
+}
+void sys_quantized0(Cpu &) {}
+void sys_page_tables(Cpu &) {}
 void sys_gather_reset(Cpu &) {}
 void sys_illegal(Cpu &c, u32 i) { printf("illegal %08x at %08x\n", i, c.pc); _exit(1); }
 
@@ -104,11 +114,14 @@ static u8 *mem;
 static u32 text[LEN + 2];  // (the end of the run, and a function that does nothing)
 static bool calls;         // this run calls it: whatever is in a register is there afterwards, but for the numbers below
 
+static bool few;  // FEW=1: a few registers, those with no host's one: what's kept of them from one instruction to the next
 static u32 make(const Form &f, u32 at) {
     u32 w = f.base | (rnd() & f.fields);
+    for (const u32 field : {D, A, B}) if (few && (f.fields & field) == field && rnd(8)) w = (w & ~field) | (14 + rnd(4)) * (field & -field);
     const u32 op = w >> 26, d = w >> 21 & 31, a = w >> 16 & 31, x = w >> 1 & 0x3FF;
     if (op == 16) {
-        const u32 bo[] = {4, 12, 0, 2, 8, 10, 16, 18, 20};
+        const u32 bo[] = {4, 12, 0, 2, 8, 10, 16, 18, 20}, again[] = {16, 16, 0, 8};
+        if (at && !rnd(3)) return f.base | again[rnd(4)] << 21 | rnd(32) << 16 | (-(1 + rnd(at)) << 2 & 0xFFFC);  // (a loop)
         return f.base | bo[rnd(9)] << 21 | rnd(32) << 16 | (1 + rnd(LEN - at)) << 2;
     }
     const bool mem_op = (op >= 32 && op < 58) || (op >= 60 && op < 62), psq = op == 56 || op == 57 || op == 60 || op == 61;
@@ -162,20 +175,28 @@ static bool same(double a, double b) {
 // counted.
 static std::vector<u32> touched;  // the pages a run may have written, emptied before the next one
 static void touch(u32 ea) { for (u32 p = 0; p < 2; p++) touched.push_back((ea + p * 4096) & PHYS & ~4095u); }
+constexpr u32 MTDMAU = 0x7C7AE3A6, MTDMAL = 0x7C9BE3A6;  // (from r3 and r4)
 static bool odd_address(const Cpu &c, u32 w) {
     const u32 op = w >> 26, a = w >> 16 & 31;
     const bool psq = op == 56 || op == 57 || op == 60 || op == 61, x = (op == 31 && ((w >> 1 & 15) == 7 || (w >> 1 & 0x21F) == 0x216)) || (op == 31 && (w >> 1 & 7) == 5) || (op == 4 && (w >> 1 & 31) - 6 < 2);
     const u32 base = a ? c.gpr[a] : 0;
+    if (w == MTDMAL) {  // (the locked cache at one end, and memory that isn't the program's at the other)
+        const u32 u = c.spr[SPR_DMAU], l = c.gpr[4], to = (l & 16 ? l : u) & ~31u;
+        for (u32 p = 0; p < 2; p++) touch(to + p * 4096);
+        return l & 2 && ((l & PHYS) >> 14 != 0x8000 || (u & PHYS) >> 20 != 1);
+    }
     if (op == 31 || op == 4) touch(base), touch(base + c.gpr[w >> 11 & 31]);
     if (x) {  // (only accesses with one end on each side)
         const u32 ea = base + c.gpr[w >> 11 & 31];
         const u32 b = w >> 11 & 31;
+        if (paged && (((ea & PHYS) - PAGED + 256 < 512) || (!a && (b == 1 || b == 2 || b == 13) && (ea & PHYS) >= PAGED))) return true;
         return (ea ^ (ea + 31)) >> HW_BIT & 1 || (!a && (b == 1 || b == 2 || b == 13) && ea >> HW_BIT & 1);
     }
     if (!((op >= 32 && op < 56) || psq)) return false;
     const u32 ea = base + (psq ? (s32)(w << 20) >> 20 : (s32)(s16)w);
     touch(ea);
     if (!a) return false;
+    if (paged && ((ea & PHYS) >= PAGED - 256 || (c.gpr[a] & PHYS) >= PAGED - 0x8000) && (a == 1 || a == 2 || a == 13 || (ea & PHYS) - PAGED + 256 < 512 || (ea ^ c.gpr[a]) >> 29 & 1)) return true;  // (a stack is never there)
     const u32 last = ea + (op == 46 || op == 47 ? 4 * (32 - (w >> 21 & 31)) - 1 : 7);
     const u32 hw = ea >> HW_BIT & 1;
     return hw != (base >> HW_BIT & 1) || hw != (last >> HW_BIT & 1) || (hw && (a == 1 || a == 2 || a == 13));
@@ -184,6 +205,7 @@ static bool odd_address(const Cpu &c, u32 w) {
 int main(int argc, char **argv) {
     const u32 rounds = argc > 1 ? atoi(argv[1]) : 2000, first = argc > 2 ? atoi(argv[2]) : 1;
     const char *only = argc > 3 ? argv[3] : nullptr;
+    few = getenv("FEW");
     // each side's physical memory, its two ends joined: the translated code adds an offset after the mask, which only a random address can
     // tell
     constexpr u64 GB = 1u << 30, EDGE = 1 << 20;
@@ -223,6 +245,7 @@ int main(int argc, char **argv) {
     u8 *code = (u8 *)mmap(nullptr, CAP, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     code_init(k, code, code, CAP);
     const u32 fixed = k.size;
+    k.paged = paged = getenv("PAGED");
     static u8 area[0x14000], after[0x14000];
     std::map<std::string, u32> bad;
     static Cpu init, x, y;
@@ -242,6 +265,8 @@ int main(int argc, char **argv) {
             if (rnd(4) < rows) text[j] = ops[rnd(5)] << 26 | rnd(32) << 21 | to << 16 | 0x8000;
             else if (!rnd(12)) text[j] = 15u << 26 | to << 21 | 0xCC01;
         }
+        const u32 dma = rnd(6) ? ~0u : rnd(LEN - 1);
+        if (dma != ~0u) text[dma] = MTDMAU, text[dma + 1] = MTDMAL;
         text[LEN] = 0x44000002, text[LEN + 1] = 0x4E800020;
         if ((calls = seed0 % 5 == 4)) { const u32 j = 1 + rnd(LEN - 2); text[j] = 0x48000001 | (LEN + 1 - j) << 2; }
         for (u32 p : touched) for (u8 *m : mems) memset(m + p, 0, 4096);
@@ -252,19 +277,21 @@ int main(int argc, char **argv) {
         for (u32 j = 0; j < 32; j++) init.gpr[j] = ints(), init.fpr[j][0] = value(), init.fpr[j][1] = value();
         for (u32 j = 0; j < 8; j++) init.cr[j] = 1 << rnd(4);
         if (rows && rnd(8)) init.gpr[to] = 0xCC010000;
+        if (dma != ~0u) init.gpr[3] = 0x80100000 + rnd(0x4000) * 4, init.gpr[4] = 0xE0000000 | rnd(0x4000);
         const u32 types[] = {0, 4, 5, 6, 7};
         for (u32 j = 1; j < 8; j++) init.gqr[j] = (types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8) << 16 | types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8;
         init.ca = rnd(2), init.so = !rnd(4), init.ctr = 1 + rnd(3), init.lr = rnd(), init.pc = TEXT, init.cycles = 1000, init.mem = mem, init.pages = k.pages, init.code = code, init.ring = init.ring_at = k.ring;
-        init.read = hw_read, init.write = hw_write, init.rare = ppc_rare, init.xer_count = rnd(9), init.msr = 0x3000;
+        init.read = hw_read, init.write = hw_write, init.rare = ppc_rare, init.xer_count = rnd(9), init.msr = 0x3000, init.spr[25] = paged;
         for (u32 j = 0; j < sizeof area; j += 4) { const u32 v = rnd() | (calls ? 0x8000 : 0); memcpy(area + j, &v, 4); }
         if (show) for (u32 j = 0; j < 32; j++) printf("%sr%u %08x%s", j % 8 ? "  " : "", j, init.gpr[j], j % 8 == 7 ? "\n" : "");
         // the reference
         memcpy(mem + 0x100000 - 0x2000, area, sizeof area);
         x = init, stopped = false, hw_log = 0, x.wgp = fifo[0];
         bool odd = false;
-        while (!stopped && !odd) {
+        for (u32 steps = 0; !stopped && !odd; steps++) {
+            odd = steps > 2000;
             const u32 w = be32(mem + (x.pc & PHYS));
-            odd = odd_address(x, w);
+            odd |= odd_address(x, w);
             if (!odd) ppc_step(x, w);
         }
         for (u32 j = 0; j < std::size(text); j++) odd |= be32(mem + (TEXT & PHYS) + 4 * j) != text[j];  // (it wrote over itself)
@@ -275,11 +302,20 @@ int main(int argc, char **argv) {
         mem = mems[1];
         memcpy(mem + 0x100000 - 0x2000, area, sizeof area);
         for (u32 j = 0; j < std::size(text); j++) put32(mem + (TEXT & PHYS) + 4 * j, text[j]);
-        k.size = fixed, k.units.clear(), k.in_page.clear(), k.sites.clear();
+        k.size = fixed, k.floats0 = seed0 & 1, k.units.clear(), k.in_page.clear(), k.sites.clear();
+        for (u32 j = 1; j < 8; j++) k.usual[j] = {rnd(4) ? init.gqr[j] : rnd(2) ? 0 : init.gqr[rnd(8)], ~0u};  // (nearly always so)
         if (!translate(k, mem, TEXT, TEXT + sizeof text, {TEXT})) return 1;
         y = init, y.mem = its, stopped = false, hw_log = 0, y.wgp = fifo[1];
         if (getenv("DUMP")) { FILE *o = fopen(getenv("DUMP"), "wb"); fwrite(code, 1, k.size, o), fclose(o), printf("enter at %x, the run at %x, %x bytes\n", k.enter, fixed, k.size), fflush(stdout); }
-        code_run(k, y);
+        // left at times, as a slice's end does, and gone on with where it was; MSR_FP off meanwhile, at times
+        const bool parts = seed0 & 2;
+        for (u32 n = 0; !stopped && n < 20000; n++) {
+            if (parts) y.cycles = rnd(24);
+            else if (y.cycles < 0) y.cycles = 1000;
+            code_run(k, y);
+            if (y.trap) y.trap = 0, y.msr |= MSR_FP;
+            else if (parts && !stopped && rnd(2)) y.msr &= ~MSR_FP;
+        }
         bool same_mem = !memcmp(after, mem + 0x100000 - 0x2000, sizeof area);
         for (u32 p : touched) if (memcmp(mems[0] + p, mems[1] + p, 4096)) {
             same_mem = false;

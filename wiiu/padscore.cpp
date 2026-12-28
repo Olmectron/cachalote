@@ -178,7 +178,7 @@ const Export k_list[] = {
     {"WPADSetConnectCallback", ours<tell<&Channel::connect, 0>>, 0, nullptr, false}, {"KPADSetConnectCallback", ours<tell<&Channel::connect, 1>>, 0, nullptr, false},
     {"WPADSetExtensionCallback", ours<tell<&Channel::plug, 0>>, 0, nullptr, false}, {"KPADSetExtensionCallback", ours<tell<&Channel::plug, 1>>, 0, nullptr, false},
     {"WPADSetSamplingCallback", ours<tell<&Channel::sample, 0>>, 0, nullptr, false}, {"KPADSetSamplingCallback", ours<tell<&Channel::sample, 1>>, 0, nullptr, false},
-    NAMED("KPADInitEx", zero), NAMED("KPADInit", zero), NAMED("WPADInit", zero), NAMED("KPADShutdown", zero), NAMED("KPADReset", zero), NAMED("WPADGetStatus", three), NAMED("KPADGetMplsWorkSize", zero), NAMED("KPADSetMplsWorkarea", zero),
+    NAMED("KPADInitEx", zero), NAMED("KPADInit", zero), NAMED("WPADInit", zero), NAMED("WPADRegisterAllocator", zero), NAMED("KPADShutdown", zero), NAMED("KPADReset", zero), NAMED("WPADGetStatus", three), NAMED("KPADGetMplsWorkSize", zero), NAMED("KPADSetMplsWorkarea", zero),
     // (its speaker isn't heard: it never has room for more)
     NAMED("WPADCanSendStreamData", zero), NAMED("WPADSendStreamData", none), NAMED("WENCGetEncodeData", zero), NAMED("WPADGetSpeakerVolume", zero), NAMED("WPADIsSpeakerEnabled", zero),
     NAMED("WPADDisconnect", zero), NAMED("KPADGetMplsZeroDriftMode", drift_mode), NAMED("KPADSetMplsZeroDriftMode", zero), NAMED("KPADDisableMplsDirRevise", zero),

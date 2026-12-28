@@ -25,6 +25,15 @@ A card in **FAT32** takes none, and many Wii images are larger. Cut it on the PC
 It leaves `my game.rvz.part0`, `my game.rvz.part1`... They go together in the same folder, and the list shows one game. A `.wbfs` cut its own way (`.wbf1`...) works too. A card in exFAT
 takes them whole.
 
+## A Wii U game with its update
+
+A `.wua` may carry both, and then the game starts updated. Cemu makes them so (*Convert to .wua*), or on the PC, from the decrypted folders:
+
+    python tools/wua.py "my game.wua" "the game's folder" "the update's folder"
+
+Each one is a folder with `code`, `content` and `meta`. It needs Python's `zstandard`. A `.wua` is also the smallest a Wii U game gets, and one file instead of thousands: it's copied to a card much
+sooner.
+
 ## Games of several discs
 
 Put all the discs in the same folder: the list shows one game. When it asks for the other disc, it's put in by itself, and a corner says so. A disc with several games starts
@@ -39,7 +48,7 @@ In `/cachalote/games` and the folders inside it, and in those you add: **−** i
 | | |
 |---|---|
 | `games/` | Your images |
-| `saves/` | A folder for each game: `card-a.raw`, its memory card, or `wii.nand`, the Wii's storage. **This is what to back up** |
+| `saves/` | A folder for each game: `card-a.raw`, its memory card, or `wii.nand`, the Wii's storage. **This is what to back up**: [Saves](Saves.md) |
 | `saves/gba/` | What the Game Boy Advances' cartridges save |
 | `settings/` | Each game's options, and the ones for all |
 | `gba/` | Cartridges for the [Game Boy Advances](GBA-on-the-screen.md), `.gba` |
@@ -47,6 +56,8 @@ In `/cachalote/games` and the folders inside it, and in those you add: **−** i
 | `filters/` | More picture filters |
 | `icons/` | Your pictures for the games' icons in the HOME menu |
 | `common.key`, `wiiu-keys.txt` | [Keys](Keys.md), for the few games that need one |
+| `wiiu/saves/` | The Wii U games' own saves. **To back up too** |
+| `wiiu/` | Beside them, `log.txt`, of the last Wii U game, and the effects made for them, which are made again if they're deleted |
 | `cache/` | Each game's name and picture, read once. It can be deleted |
 | `log.txt`, `log-1.txt`, `log-2.txt` | What happened the last three times: the game's file, its speed, where a fault was. There are no keys in them |
 

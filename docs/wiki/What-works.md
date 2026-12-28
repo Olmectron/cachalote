@@ -1,13 +1,14 @@
 # What works, and how fast
 
-Cachalote is young. What follows is what has been seen, on two Switch 1 for most of it: **the first minutes of each game**, and none to its end.
+Cachalote is young. What follows is what has been seen, on two Switch 1 and one Switch 2: **the first minutes of each game**, and none to its end.
 
 ## Tried
 
 - **13 GameCube discs, 20 of the Wii, and 7 titles of the Wii's shop** (three of them in two versions, and one of an older console, with its own emulator inside): all of them start, go through
   their menus and are played. Fights, races, sports, platforms, role games, a village, a mansion, a forest
-- **3 Wii U games**, on the Switch: menus, films, walking about, talking, saving, playing a level, the pointer on the GamePad
+- **5 Wii U games**, on the Switch: menus, films, walking about, talking, saving, playing a level, the pointer on the GamePad, one played by drawing on its screen. Three of them on the Switch 2 too
 - games of two discs, a disc with three games and its own menu, one that starts another program, one with other levels than the original
+- films in games: those the consoles' library makes, those some games decode by themselves, and those of Wii U games
 - controllers of every kind, changed in the middle of a game; four players' fields; swinging the remote with a stick, and with a pretended Joy-Con
 - Miis made on the Switch, in the Wii's games
 - one to four Game Boy Advances on the screen, in all their layouts
@@ -17,7 +18,7 @@ Cachalote is young. What follows is what has been seen, on two Switch 1 for most
 
 ## Not tried yet
 
-- **The Switch 2**, but for an earlier version with two discs. Nothing of what came after 2026-12-24 has run there
+- the Switch 2 for more than some minutes of each game, in the hands, or with a real Joy-Con
 - a real Joy-Con in somebody's hand: its motion, one for each hand, a single one upright; and a Joy-Con 2 as a mouse. What they do is checked by tests alone
 - two consoles together: *Together*, the LAN mode, and an Advance on another console by local wireless
 - a figure on the console's own reader, in this program (the same reading works in Toronja Loader)
@@ -39,16 +40,26 @@ With the system's own clocks, and nothing changed. Full speed is 60 pictures a s
 | Four Game Boy Advances beside a game | 60; 56 to 59 at its busiest | 14 to 17 ms | 4 to 6 ms |
 | The Wii's shop | 60 | 3 to 16 ms | 1 to 3 ms |
 
-What goes slower: some films a game decodes by itself (40 to 48), a menu of one race for some seconds (40 to 50), the tracks of another that look back at the picture it has drawn (50 to 58),
-and some seconds while a level loads.
+What goes slower: the ring's entrance in a boxing game at 2x (52 to 57), and some seconds while a level loads.
 
 **In its dock**, at 2x: 60 in the same games. At 3x a race takes the graphics chip 14 to 15.5 ms, and a fight 10 to 11; at 4x the race doesn't fit without *Dynamic resolution*.
 
-**A Wii U game**, in the dock, at 1920x1080: one that draws 30 goes at 27 to 30, and two that draw 60, at 58 to 60. What's new stops the picture for a moment the first time.
+**A Wii U game**, in the dock, at its own size, with the clocks of the hands:
+
+| | Pictures a second |
+|---|---|
+| An adventure that draws 30 | 28 to 30 |
+| Three that draw 60: platforms, making levels, drawing with the pen | 57 to 60 |
+| A heavier one, whose pictures take the graphics chip 15 to 16 ms | 50 to 57 |
+
+What's new stops the picture for a moment the first time.
 
 ## How fast: Switch 2
 
-An earlier version, with two discs, a race and a fight: 60, with 11 to 12 ms of work. It draws by OpenGL there, and an effect seen for the first time may stop the picture for up to a second.
+In its dock, at 2x: all of the GameCube and Wii games above start there and are played, at 60 pictures a second with 1 to 8 ms of work, where a Switch needs 3 to 15. The graphics chip hardly works: less than
+1 ms where it has been measured. What's below 60 is levels while they load, and effects seen for the first time, which stop the picture for longer than on a Switch.
+
+With four players and an Advance for each: 56 to 60.
 
 ## What isn't there
 
@@ -57,4 +68,4 @@ An earlier version, with two discs, a race and a fight: 60, with 11 to 12 ms of 
 - the Japanese letters of the console's own memory: a program that writes with them shows none
 - the few programs that read single points of the picture, or use sound programs of their own (all but two families)
 - `.gcz` images
-- Wii U: updates and additional content, the network, and the Switch 2 ([more](Wii-U.md#what-isnt-there))
+- Wii U: what's bought apart from a game, and the network ([more](Wii-U.md#what-isnt-there))

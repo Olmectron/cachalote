@@ -88,13 +88,13 @@ void System::Ipc::disc_event(System &s) {
     answer(s, r.request, *r.right ? 1 : 2);
     if (!reading.empty()) disc_next(s);
 }
-void System::Ipc::answer(System &s, u32 a, s32 result) {
+void System::Ipc::answer(System &s, u32 a, s32 result, u32 us) {
     static const bool tell = getenv("IOS");
     if (tell) LOG("[ios] %08x: %d\n", a, result);
     u8 *m = s.ram(a);
     put32(m + 8, be32(m)), put32(m, 8), put32(m + 4, result);
     replies.push_back(a);
-    s.schedule(E_IPC, s.hz() / 20000);
+    s.schedule(E_IPC, s.hz() / 1000000 * us);
 }
 // ---- the system's devices. Results: 0 or more is right; -4 an argument, -6 not there, -101 and on the file system's
 void System::Ipc::request(System &s, u32 a) {

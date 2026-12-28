@@ -58,7 +58,7 @@ To play with others in one game: [**X, Together**](Multiplayer.md#one-game-on-se
 
 Twelve come with the program: smooth edges, CRT television, scanlines, portable's LCD, dot matrix, in the sun, in the shade, old TV cable, glow, painting, toy bricks, sharper.
 
-On a Switch, for a whole screen: 12 ms the smooth edges, 7 to 9 the glow, in the sun and the painting, 4 to 5 the old cable, the sharper one and the tube, and less the others. The menu warns about those that
+On a Switch, for a whole screen: 7 to 9 ms the glow and in the sun, 4 to 5 the smooth edges, the old cable, the sharper one and the tube, and less the others. The menu warns about those that
 take long, and in a game it says how much the chosen one takes. **If a game slows down, the first thing to look at is its filter.**
 
 More can be put in `/cachalote/filters` (`.glsl`); Toronja Loader's folder is looked in too.

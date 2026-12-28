@@ -14,7 +14,7 @@ if [ -n "$GBA" ]; then
         o=$OUT/gba_$(basename ${f%.cpp}).o; L+=($o)
         if [ ! -e $o ] || [ $f -nt $o ]; then echo "$CXX $FLAGS -w -fno-strict-aliasing -c $f -o $o" >> $OUT/theirs.$$; fi
     done
-    [ -e $OUT/theirs.$$ ] && xargs -P 4 -I{} sh -c '{}' < $OUT/theirs.$$; rm -f $OUT/theirs.$$
+    [ -e $OUT/theirs.$$ ] && xargs -P ${JOBS:-4} -I{} sh -c '{}' < $OUT/theirs.$$; rm -f $OUT/theirs.$$
 fi
 echo "extern const char k_build[]; const char k_build[] = \"$(cat src/common.h src/disc/* src/gx/* src/hw/* src/net/* src/ppc/* | cksum | tr ' ' -)\";" > $OUT/build_id.cpp
 $CXX $FLAGS -c $OUT/build_id.cpp -o $OUT/build_id.o
@@ -22,7 +22,7 @@ ALL="$(ls src/*/*.cpp pc/main.cpp wiiu/about.cpp wiiu/zar.cpp wiiu/disc.cpp | gr
 for f in $ALL; do
     o=$OUT/$(echo ${f%.cpp} | tr / _).o; L+=($o)
     if [ ! -e $o ] || [ -n "$(find src wiiu/*.h $f -newer $o \( -name '*.h' -o -path $f \))" ]; then echo "$CXX $FLAGS -c $f -o $o"; fi
-done | xargs -P 4 -I{} sh -c '{}'
+done | xargs -P ${JOBS:-4} -I{} sh -c '{}'
 for f in $ALL; do L+=($OUT/$(echo ${f%.cpp} | tr / _).o); done
 [ $W = a64 ] && LIBS= || LIBS="-lEGL -lGL -lz"
 $CXX ${L[@]} -o $OUT/cachalote $LIBS

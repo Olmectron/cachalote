@@ -13,6 +13,7 @@ static bool translate_all() {
     const u64 t0 = now();
     const u32 lo = CODE_BASE, hi = program_calls_end();  // (with its calls of the system's, after it)
     std::vector<u32> entries{g_cafe.entry};
+    if (g_cafe.before) entries.push_back(g_cafe.before);
     for (u32 p = DATA_BASE; p < g_cafe.data_end; p += 4) if (const u32 v = *at<b32>(p); v - lo < hi - lo && !(v & 3)) entries.push_back(v);
     if (!translate(g_cafe.code, g_mem, lo, hi, entries)) return false;
     LOG("[code] translated in %.2f s: %u bytes, %u of %u instructions left to C++, %zu places to jump to\n", (double)(now() - t0) / TICKS, g_cafe.code.size, g_cafe.code.rare_words, g_cafe.code.guest_words, entries.size());

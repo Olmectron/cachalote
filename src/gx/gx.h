@@ -29,25 +29,63 @@ struct TextureKey {
 
 struct Renderer;
 
+// Memory the chip reads where it's written, for what's made anew in each picture: a painter may have it (Painter::stores). It comes in blocks, each of which
+// comes back when it has no users: those that fill it and, after them, the chip
+struct Store {
+    struct Block { Store *store; u8 *p; u64 gpu; u32 size; std::atomic<u32> users; };
+    virtual ~Store() = default;
+    virtual Block *take(size_t least, u32 &at) = 0;  // one that's free from `at` to its end, with so many bytes at least; null: there's none
+    virtual void filled(Block *b, size_t to) = 0;    // no more than up to there: the rest is for the next one that asks
+    virtual void leave(Block *b) = 0;
+};
+
 // Something that's filled and emptied over and over: a vector that doesn't clear what's about to be written
 template <class T> struct Pile {
     T *p = nullptr;
     size_t n = 0, room = 0;
+    Store *store = nullptr;         // where its memory comes from, if not from the heap
+    Store::Block *block = nullptr;  // and what it has of it, from `at`
+    u32 at = 0;
     Pile() = default;
     Pile(const Pile &) = delete;
-    ~Pile() { free(p); }
+    ~Pile() { let_go(); }
     T *add(size_t more) {  // (a few more than asked for: whole registers are written at the end)
-        if (n + more + 16 > room) room = 2 * (n + more) + 4096, p = (T *)realloc(p, room * sizeof(T));
+        if (n + more + 16 > room) grow(n + more);
         return n += more, p + n - more;
     }
-    void clear() { n = 0; }
-    void swap(Pile &o) { std::swap(p, o.p), std::swap(n, o.n), std::swap(room, o.room); }
+    void grow(size_t least) {
+        if (!store && !block) { room = 2 * least + 4096, p = (T *)realloc(p, room * sizeof(T)); return; }
+        const size_t want = (n ? 2 * least : least + 4096) * sizeof(T);
+        u32 from = 0;
+        Store::Block *const b = store ? store->take(want, from) : nullptr;
+        T *const to = b ? (T *)(b->p + from) : (T *)malloc(want);
+        if (n) memcpy(to, p, n * sizeof(T));
+        const size_t had = n;
+        let_go(), p = to, n = had, block = b, at = from, room = (b ? b->size - from : want) / sizeof(T);
+    }
+    void let_go() {
+        if (block) block->store->leave(block);
+        else free(p);
+        p = nullptr, block = nullptr, n = room = 0;
+    }
+    void full() { if (block) block->store->filled(block, at + n * sizeof(T)); }  // (nothing more is added)
+    void clear() { if (block || store) let_go(); n = 0; }
+    void swap(Pile &o) { std::swap(p, o.p), std::swap(n, o.n), std::swap(room, o.room), std::swap(block, o.block), std::swap(at, o.at); }  // (each its own store)
     bool empty() const { return !n; }
     size_t size() const { return n; }
     T *data() { return p; }
     const T *data() const { return p; }
     const T &operator[](size_t k) const { return p[k]; }
 };
+
+// All of these bytes are about to be written: the caches needn't read what was there
+inline void will_write(u8 *p, size_t n) {
+#if defined(__SWITCH__) && defined(__aarch64__)
+    for (u8 *q = (u8 *)(((uintptr_t)p + 63) & ~(uintptr_t)63); q + 64 <= p + n; q += 64) asm volatile("dc zva, %0" :: "r"(q) : "memory");
+#else
+    (void)p, (void)n;
+#endif
+}
 
 // How one vertex format is read, part by part: made once for each, until the program changes its description
 struct Column;

@@ -12,17 +12,16 @@
 | *This image's compression isn't read: only Zstandard is* | The `.rvz` was made with another one: convert it again, with Zstandard |
 | *The image isn't whole*, *is damaged* | The copy was cut, or a part of it is missing: copy it again |
 | *The game stopped by itself: its program went on where there's none* | A fault of Cachalote's. `/cachalote/log.txt` says where: [tell of it](#telling-of-a-problem) |
-| *Wii U games run on the Switch 1 for now* | They don't on a Switch 2 |
 | *Made frames can show graphical glitches* | It's *Frames in between*: what can't be known isn't, now and then |
 
 ## It happens that...
 
 **The buttons do nothing, or the game asks for another controller.** A Wii game wants its remote in one way, and doesn't say so to the program: **+ and −**, *Controls*, and [the one it asks
-for](Controls.md#which-one-to-choose). It's kept for that game.
+for](Wii-Remote.md). It's kept for that game.
 
 **The pointer isn't where I touch, or moves by itself.** *Motion, pointer*: leave on only the way you use. *Moving points* needs the middle set now and then: the right stick, pressed.
 
-**It goes slowly.** In this order: the *Picture filter* to None, the *Resolution* down, *Frames in between* off. *Show clocks and load*, in *General*, says who can't keep up. If it's the processor, and
+**It goes slowly.** [Speed](Speed-and-response.md) has it all. In this order: the *Picture filter* to None, the *Resolution* down, *Frames in between* off. *Show clocks and load*, in *General*, says who can't keep up. If it's the processor, and
 not the graphics chip, none of those helps: *Leave pictures out when late* does something. Cachalote never changes the console's clocks.
 
 **It stops for an instant the first time something appears.** The effect is being made. It's kept: the second time it doesn't.
@@ -39,5 +38,5 @@ not the graphics chip, none of those helps: *Leave pictures out when late* does 
 
 ## Telling of a problem
 
-With the game's region, what you were doing, whether it happens again, and `/cachalote/log.txt`, copied **before** opening another game (`log-1.txt` and `log-2.txt` are the two times before). There are no
-keys in it. Don't send the game.
+With the game's region, what you were doing, whether it happens again, and `/cachalote/log.txt` (a Wii U game's is `/cachalote/wiiu/log.txt`), copied **before** opening another game (`log-1.txt` and
+`log-2.txt` are the two times before). There are no keys in it. Don't send the game.

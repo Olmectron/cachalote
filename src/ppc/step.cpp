@@ -1,6 +1,9 @@
 // One PowerPC instruction at a time, written to be read against the manual: the reference the translator is checked against on the PC,
 // and what the translated code calls for the few instructions it leaves (translate.cpp's rare ones).
 #include <cmath>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 
 #include "cpu.h"
 
@@ -12,7 +15,26 @@ u32 mask(u32 mb, u32 me) {
     return mb <= me ? a & b : a | b;
 }
 
-bool is_hw(const Cpu &c, u32 ea) { return HARDWARE && (ea >> HW_BIT & 1 || ((ea & PHYS) >= PAGED && c.spr[25])); }
+// One over the square root, an estimate: the consoles' has some 12 bits right, and programs work the rest out. The host's own with a step after it has 16,
+// in a third of the time its square root and its division take
+double rsqrte(double v) {
+#ifdef __aarch64__
+    const float64_t e = vrsqrted_f64(v);
+    return e * vrsqrtsd_f64(v, e * e);
+#else
+    // (the same to the last bit: that estimate is in the processor's manual)
+    if (!(v > 0) || std::isinf(v)) return 1.0 / std::sqrt(v);
+    int exp;
+    const u32 f = (u32)(std::frexp(v, &exp) * 1024) & 511;  // (v is 1.f by 2 to the exp - 1; its first nine bits)
+    const bool odd = (exp += 1022) & 1;
+    u32 a = odd ? (128 + (f >> 2)) * 2 + 1 : (256 + (f >> 1) & ~1u) * 2 + 2, b = 512;
+    while (a * (b + 1) * (b + 1) < 1u << 28) b++;
+    const double e = std::ldexp((double)((b + 1) / 2), (3068 - exp) / 2 - 1031);
+    return e * (std::fma(-v, e * e, 3) / 2);
+#endif
+}
+
+bool is_hw(const Cpu &c, u32 ea) { return HARDWARE && (ea >> HW_BIT & 1 || ((ea & PHYS) >= PAGED && c.spr[SPR_SDR1])); }
 template <class T> T load(Cpu &c, u32 ea) {
     if (is_hw(c, ea)) {
         if constexpr (sizeof(T) == 8) return (u64)c.read(&c, ea, 4) << 32 | c.read(&c, ea + 4, 4);
@@ -119,10 +141,16 @@ void spr_set(Cpu &c, u32 n, u32 v) {
             c.spr[n] = v;
             if (v & 2) sys_locked_dma(c), c.spr[n] &= ~2u;
             return;
+        case SPR_SDR1:
+            c.spr[n] = v;
+            if (v) sys_page_tables(c);
+            return;
         case SPR_WPAR: c.spr[n] = v & ~31u; return sys_gather_reset(c);
     }
-    if (n >= SPR_GQR0 && n < SPR_GQR0 + 8) c.gqr[n - SPR_GQR0] = v;
-    else c.spr[n] = n == SPR_L2CR ? v & ~1u : v;  // (the L2's invalidation is over at once)
+    if (n >= SPR_GQR0 && n < SPR_GQR0 + 8) {
+        c.gqr[n - SPR_GQR0] = v;
+        if constexpr (HARDWARE) if (n == SPR_GQR0) sys_quantized0(c);
+    } else c.spr[n] = n == SPR_L2CR ? v & ~1u : v;  // (the L2's invalidation is over at once)
 }
 
 u32 class_of(double v) {  // (as FPSCR has it, from its bit 19 up: a number too small isn't left by arithmetic)
@@ -389,7 +417,7 @@ bool op63(Cpu &c, Op &o) {
         case 21: D = flat(A + B); goto done;
         case 23: D = A >= -0.0 ? chosen : as_is; goto done;
         case 25: D = flat(A * C); goto done;
-        case 26: D = 1.0 / std::sqrt(B); goto done;
+        case 26: D = rsqrte(B); goto done;
         case 28: D = flat(std::fma(A, C, -B)); goto done;
         case 29: D = flat(std::fma(A, C, B)); goto done;
         case 30: D = negated(flat(std::fma(A, C, -B))); goto done;
@@ -453,7 +481,7 @@ bool op4(Cpu &c, Op &o) {
         case 23: x = flat(A[0]) >= -0.0 ? C[0] : B[0], y = flat(A[1]) >= -0.0 ? C[1] : B[1]; goto put;
         case 24: x = single(1.0 / B[0]), y = single(1.0 / B[1]); goto put;
         case 25: x = single(A[0] * C[0]), y = single(A[1] * C[1]); goto put;
-        case 26: x = single(1.0 / std::sqrt(flat(B[0]))), y = single(1.0 / std::sqrt(flat(B[1]))); goto put;
+        case 26: x = single(rsqrte(flat(B[0]))), y = single(rsqrte(flat(B[1]))); goto put;
         case 28: x = fused(A[0], C[0], -B[0]), y = fused(A[1], C[1], -B[1]); goto put;
         case 29: x = fused(A[0], C[0], B[0]), y = fused(A[1], C[1], B[1]); goto put;
         case 30: x = negated(fused(A[0], C[0], -B[0])), y = negated(fused(A[1], C[1], -B[1])); goto put;
@@ -596,7 +624,7 @@ u32 classed_by(const u8 *mem, u32 pc) {
     return ~0u;
 }
 u32 ppc_mapped(const Cpu &c, u32 ea) {
-    const u32 where = c.spr[25], s = c.sr[ea >> 28];
+    const u32 where = c.spr[SPR_SDR1], s = c.sr[ea >> 28];
     if (!where || s >> 31) return ea;
     const u32 id = s & 0xFFFFFF, index = ea >> 12 & 0xFFFF, hash = (id & 0x7FFFF) ^ index;
     for (u32 second = 0; second < 2; second++) {

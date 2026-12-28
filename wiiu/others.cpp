@@ -23,7 +23,7 @@ u32 GetSlotNo() { return 1; }
 u32 GetPrincipalId() { return 0x80000001; }
 u32 GetPersistentId() { return 0x80000001; }
 u32 GetParental(u8 *to, u32) { if (to) *to = 1; return 0; }  // (the account whose limits count: the first, with none)
-u32 made(u32 self) { return self ? self : heap_alloc(0x100, 8); }  // (a constructor's: where it is)
+u32 made(u32 self) { if (!self) self = heap_alloc(0x100, 8); return self ? self : system_alloc(0x100, 8); }  // (a constructor's: where it is)
 void last_error(b32 *to) { if (to) *to = 0; }
 s32 none() { return -1; }
 u32 GetMii(u8 *to) { if (to) player_mii(to); return 0; }
@@ -105,8 +105,8 @@ const Export k_mic[] = {
     NAMED("MICSetDataConsumed", none),
 };
 const Export k_procui[] = {  // (always in front: 0)
-    NAMED("ProcUIInit", zero), NAMED("ProcUIShutdown", zero), NAMED("ProcUIProcessMessages", zero), NAMED("ProcUIInForeground", one), NAMED("ProcUIIsRunning", one),
-    NAMED("ProcUIInShutdown", zero), NAMED("ProcUIDrawDoneRelease", zero), NAMED("ProcUIRegisterCallback", zero), NAMED("ProcUISetMEM1Storage", zero), NAMED("ProcUISetBucketStorage", zero),
+    NAMED("ProcUIInit", zero), NAMED("ProcUIInitEx", zero), NAMED("ProcUIShutdown", zero), NAMED("ProcUIProcessMessages", zero), NAMED("ProcUIInForeground", one), NAMED("ProcUIIsRunning", one),
+    NAMED("ProcUIInShutdown", zero), NAMED("ProcUIDrawDoneRelease", zero), NAMED("ProcUIRegisterCallback", zero), NAMED("ProcUIRegisterCallbackCore", zero), NAMED("ProcUISetMEM1Storage", zero), NAMED("ProcUISetBucketStorage", zero),
 };
 const Joins a("nn_act", k_act), b("nn_ac", k_ac), c("nn_boss", k_boss), d("nn_olv", k_olv), e("nsysnet", k_sockets), f("nlibcurl", k_curl), g("sysapp", k_sysapp), h("proc_ui", k_procui),
     i("nn_olv2", k_olv2), j("nn_fp", k_fp), k("nn_ndm", k_ndm), l("mic", k_mic);

@@ -46,6 +46,7 @@ u32 sys_decrementer(Cpu &) { return 0x7FFFFFFF; }
 void sys_set_decrementer(Cpu &, u32) {}
 void sys_check_interrupts(Cpu &) {}
 void sys_locked_dma(Cpu &) {}
+void sys_page_tables(Cpu &) {}
 double sys_shape(Cpu &, u32) { return 1; }
 void sys_syscall(Cpu &c) { c.pc += 4; }
 void sys_code_changed(Cpu &, u32) {}
@@ -147,7 +148,7 @@ static bool run_slice(Thread *t) {
     plat_lock(), t->on = false, g_mine = nullptr;
     g_cores[t->core].cycles += c.slice - std::max(c.cycles, 0);
     if (t->state == Thread::READY) call_for(t);  // (it couldn't go anywhere else until now)
-    return t->state != Thread::RUNNING || c.cycles != -1;
+    return t->state == Thread::READY && t->gave_way ? t->gave_way < 32 : t->state != Thread::RUNNING || c.cycles != -1;
 }
 void chip_is_done() {  // (a host's thread of the chip's: it mustn't wait for the lock, for who has it may be waiting for the chip)
     if (!resting.load(std::memory_order_relaxed) || !plat_try_lock()) return;
@@ -232,7 +233,8 @@ struct Event { b32 tag, name, a, value, queue[4], kind; };
 struct Mutex { b32 tag, name, a, queue[4], owner, count, link[2]; };
 struct Condition { b32 tag, name, a, queue[4]; };
 struct Semaphore { b32 tag, name, a; bs32 count; b32 queue[4]; };
-struct Rendezvous { b32 there[3], a[2]; };
+struct Rendezvous { b32 there[3], a; };
+static_assert(sizeof(Rendezvous) == 16);  // (programs have them one after another)
 struct SpinLock { b32 owner, a, count, b; };
 struct FastMutex { b32 tag, name, a, queue[4], owner, count, link[2]; };
 static_assert(sizeof(MessageQueue) == 0x3C && sizeof(Event) == 0x24 && sizeof(Mutex) == 0x2C);
@@ -254,6 +256,7 @@ s32 OSResumeThread(OSThread *t) {
     if (old == 1) runs_again(t);
     return old;
 }
+void OSTestThreadCancel() {}  // (nobody cancels one)
 s32 OSContinueThread(OSThread *t) { const s32 old = t->suspended; return t->suspended = 0, runs_again(t), old; }
 s32 OSSuspendThread(OSThread *t) {
     const s32 old = t->suspended;
@@ -304,7 +307,12 @@ u32 OSGetCoreId() { return g_mine->core; }
 u32 OSGetCoreCount() { return CORES; }
 u32 OSGetMainCoreId() { return 1; }
 u32 OSIsMainCore() { return g_now->core == 1; }
-void OSYieldThread() { stop_running(g_now, Thread::READY), switch_soon(); }
+// (Who waits so for something, the chip say, does it thousands of times in a picture's time: it's known by its place and by how little it does)
+void OSYieldThread() {
+    Thread &t = *g_now;
+    t.gave_way = t.cpu.lr == t.gives_at && t.cpu.slice - t.cpu.cycles < 400 ? t.gave_way + 1 : 0, t.gives_at = t.cpu.lr;
+    stop_running(&t, Thread::READY), switch_soon();
+}
 void OSSleepTicks(u64 t) { sleep_until(now() + t); }
 s32 OSSetThreadRunQuantum(OSThread *, u32) { return 1; }
 s32 OSCheckActiveThreads() { return (s32)threads.size(); }
@@ -384,7 +392,7 @@ u32 OSGetSystemMessageQueue() { static u32 q; if (!q) q = system_alloc(sizeof(Me
 
 void OSInitRendezvous(Rendezvous *r) { memset(r, 0, sizeof *r); }
 s32 OSWaitRendezvousWithTimeout(Rendezvous *r, u32 cores, u64 t) {
-    r->there[g_now->core] = 1, wake(ea(r));
+    if (!r->there[g_now->core]) r->there[g_now->core] = 1, wake(ea(r));  // (woken, it asks again: that's no news for the others)
     for (u32 k = 0; k < CORES; k++) if (cores >> k & 1 && !r->there[k]) {
         if (std::exchange(g_now->late, false)) return 0;
         return wait(ea(r), until_of(t)), 0;
@@ -406,8 +414,14 @@ b32 *__ghs_flock_ptr(u32) { return c_lock(); }
 void __ghs_flock_file(u32) { __ghsLock(); }
 void __ghs_funlock_file(u32) { __ghsUnlock(); }
 void __ghs_flock_destroy(u32) {}
-void __ghs_mtx_init(b32 *to) { const u32 m = heap_alloc(sizeof(Mutex), 8); OSInitMutex(at<Mutex>(m)), *to = m; }
-void __ghs_mtx_dst(b32 *to) { heap_free(*to), *to = 0; }
+// (the system's memory, not the program's heap: one that has taken it all still gets them)
+std::vector<u32> spare_locks;
+void __ghs_mtx_init(b32 *to) {
+    u32 m = 0;
+    if (spare_locks.empty()) m = system_alloc(sizeof(Mutex), 8); else m = spare_locks.back(), spare_locks.pop_back();
+    OSInitMutex(at<Mutex>(m)), *to = m;
+}
+void __ghs_mtx_dst(b32 *to) { if (*to) spare_locks.push_back(*to), *to = 0; }
 void __ghs_mtx_lock(b32 *to) { OSLockMutex(at<Mutex>(*to)); }
 void __ghs_mtx_unlock(b32 *to) { OSUnlockMutex(at<Mutex>(*to)); }
 b32 *__gh_errno_ptr() { return &g_now->os->context[0xC0]; }
@@ -415,7 +429,7 @@ void __gh_set_errno(u32 e) { g_now->os->context[0xC0] = e; }
 u32 __gh_get_errno() { return g_now->os->context[0xC0]; }
 
 const Export k_list[] = {
-    OURS(OSCreateThread), OURS(OSResumeThread), OURS(OSContinueThread), OURS(OSSuspendThread), OURS(OSExitThread), OURS(OSJoinThread), OURS(OSDetachThread),
+    OURS(OSCreateThread), OURS(OSResumeThread), OURS(OSContinueThread), OURS(OSTestThreadCancel), OURS(OSSuspendThread), OURS(OSExitThread), OURS(OSJoinThread), OURS(OSDetachThread),
     OURS(OSIsThreadTerminated), OURS(OSIsThreadSuspended), OURS(OSSetThreadPriority), OURS(OSGetThreadPriority), OURS(OSSetThreadAffinity), OURS(OSGetThreadAffinity),
     OURS(OSSetThreadName), OURS(OSGetThreadName), OURS(OSSetThreadSpecific), OURS(OSGetThreadSpecific), OURS(OSGetCurrentThread), OURS(OSGetDefaultThread), OURS(OSRunThread),
     OURS(OSGetCoreId), OURS(OSGetCoreCount), OURS(OSGetMainCoreId), OURS(OSIsMainCore), OURS(OSYieldThread), OURS(OSSleepTicks), OURS(OSSetThreadRunQuantum),
@@ -442,7 +456,19 @@ void start_program() {
     const u32 os = system_alloc(sizeof(OSThread)), stack = system_alloc(g_cafe.stack, 64);
     const u32 name = system_alloc(64), argv = system_alloc(8);
     strcpy(at<char>(name), "program.rpx"), *at<b32>(argv) = name;
-    Thread *t = new_thread(os, g_cafe.entry, 1, argv, stack + g_cafe.stack, 16, 2, true);
+    u32 entry = g_cafe.entry;
+    if (g_cafe.before) {  // its own goes first with where the heaps are, r3 to r5, and what it leaves there is what there is from then on
+        const u32 a[] = {g_cafe.before, heaps_shared(), stub_of(thread_over, "a thread's end"), entry};
+        std::vector<u32> w;
+        const auto r12 = [&](u32 v) { w.insert(w.end(), {0x3D800000 | v >> 16, 0x618C0000 | (v & 0xFFFF)}); };
+        for (u32 k = 0; k < 2; k++) r12(a[k]), w.insert(w.end(), {0x7D8903A6, 0x4E800421});
+        r12(a[2]), w.push_back(0x7D8803A6), r12(a[3]);
+        w.insert(w.end(), {0x7D8903A6, 0x38600001, 0x3C800000 | argv >> 16, 0x60840000 | (argv & 0xFFFF), 0x4E800420, 0});
+        entry = code_room(w.size());
+        for (u32 k = 0; k < w.size(); k++) *at<b32>(entry + 4 * k) = w[k];
+    }
+    Thread *t = new_thread(os, entry, 1, argv, stack + g_cafe.stack, 16, 2, true);
+    if (g_cafe.before) { const u32 h = heaps_shown(); for (u32 k = 0; k < 3; k++) t->cpu.gpr[3 + k] = h + 4 * k; }
     t->os->stack_end = stack;
 }
 void tell_time() {  // what each processor has done for each field since it was last told

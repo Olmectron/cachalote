@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <strings.h>
 
+#include <algorithm>
 #include <mutex>
 
 #include "../src/disc/parts.h"
@@ -149,6 +150,25 @@ struct Folder : Tree {
         return closedir(d), true;
     }
 };
+// A game with its update over it: what the update has is taken from there
+struct Updated : Tree {
+    std::unique_ptr<Tree> game, update;
+    std::unique_ptr<File> open(const std::string &path) override { auto f = update->open(path); return f ? std::move(f) : game->open(path); }
+    bool look(const std::string &path, Entry &e) override { return update->look(path, e) || game->look(path, e); }
+    bool list(const std::string &path, std::vector<Entry> &to) override {
+        const size_t from = to.size();
+        const bool one = update->list(path, to);
+        const size_t k = to.size();
+        const bool two = game->list(path, to);
+        to.erase(std::remove_if(to.begin() + k, to.end(), [&, end = to.data() + k](const Entry &e) { return std::any_of(to.data() + from, end, [&](const Entry &u) { return !strcasecmp(u.name.c_str(), e.name.c_str()); }); }), to.end());
+        return one || two;
+    }
+};
+std::unique_ptr<Tree> with(std::unique_ptr<Tree> game, std::unique_ptr<Tree> update) {
+    auto t = std::make_unique<Updated>();
+    t->game = std::move(game), t->update = std::move(update);
+    return t;
+}
 }  // namespace
 
 std::unique_ptr<Tree> open_tree(const std::string &path, const std::string &home, std::string &why) {
@@ -157,16 +177,32 @@ std::unique_ptr<Tree> open_tree(const std::string &path, const std::string &home
     if (!stat(path.c_str(), &s) && S_ISDIR(s.st_mode)) {
         auto f = std::make_unique<Folder>();
         f->top = path + "/";
-        if (Tree::Entry e; !f->look("code", e)) return why = "There's no `code` folder in it.", nullptr;
-        return f;
+        Tree::Entry e;
+        if (!f->look("code", e)) return why = "There's no `code` folder in it.", nullptr;
+        if (!f->look("update/code", e)) return f;
+        auto u = std::make_unique<Folder>();
+        return u->top = path + "/update/", with(std::move(f), std::move(u));
     }
     auto t = std::make_unique<Title>();
     t->z = std::make_shared<Archive>();
     if (!t->z->open(path, why)) return nullptr;
     const auto root = t->z->node(0);
+    u32 game = 0;
+    std::string id;
     for (u32 k = 0; k < root.b; k++) {  // its titles: 0005000010xxxxxx_v0. 0005000e are updates, 0005000c more content
         const std::string n = t->z->name(t->z->node(root.a + k));
-        if (!strncasecmp(n.c_str(), "00050000", 8) || !strncasecmp(n.c_str(), "00050002", 8)) return t->top = root.a + k, std::move(t);
+        if (!game && (!strncasecmp(n.c_str(), "00050000", 8) || !strncasecmp(n.c_str(), "00050002", 8))) game = root.a + k, id = n.substr(8, 8);
     }
-    return why = "There's no game in it.", nullptr;
+    if (!game) return why = "There's no game in it.", nullptr;
+    t->top = game;
+    auto u = std::make_unique<Title>();
+    long newest = -1;
+    for (u32 k = 0; k < root.b; k++) {  // (its newest update)
+        const std::string n = t->z->name(t->z->node(root.a + k));
+        const size_t v = n.find_last_of('v');
+        if (strncasecmp(n.c_str(), "0005000e", 8) || strcasecmp(n.substr(8, 8).c_str(), id.c_str()) || v == std::string::npos) continue;
+        if (const long is = strtol(&n[v + 1], nullptr, 10); is > newest) newest = is, u->top = root.a + k;
+    }
+    if (newest < 0) return t;
+    return u->z = t->z, with(std::move(t), std::move(u));
 }

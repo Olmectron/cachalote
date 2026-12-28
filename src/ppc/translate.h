@@ -7,7 +7,7 @@
 
 #include "cpu.h"
 
-constexpr u32 k_translator = 4;  // raise it when the code made changes: what was kept on the card is made again
+constexpr u32 k_translator = 5;  // raise it when the code made changes: what was kept on the card is made again
 
 struct Code {
     u8 *rw = nullptr;       // the code's memory, to write
@@ -26,6 +26,14 @@ struct Code {
     // the hardware is. (The platform says so before code_init, and gives faults in the code to code_fault.) Then an access is one instruction.
     // Otherwise each looks at its address first, and masks it.
     bool faults = false;
+    // Without them, for a program that has page tables of its own (it has written their register): addresses past the memory are looked at as well
+    bool paged = false;
+    // Whether GQR0 is as the consoles' systems leave it, for floats as they are: pairs that go by it are loaded and stored without looking at it. Writing it
+    // leaves the translated code, and a program that ever gives it another kind is translated again without this (sys_quantized0)
+    bool floats0 = false;
+    // What each GQR is given most often by the program, when that's a constant, and how often: pairs that go by it are turned into numbers in place,
+    // having looked that it's so
+    struct { u32 is = 0, times = 0; } usual[8];
     struct Site { u32 at, away; };  // an access that may turn out not to be to memory, and what to do then: places in words
     std::vector<Site> sites;
     u32 sites_away = 0;     // those that did

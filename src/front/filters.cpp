@@ -29,9 +29,9 @@ static Filter from(const std::string &file, const std::string &text) {
     };
     Filter f{file, line("// name:"), line("// about:"), text};
     if (f.name.empty()) f.name = file.substr(0, file.rfind('.'));
-    // Measured on a console in its dock, for a picture over the whole screen (2026-12-26). In the hands it's this, a ninth more: the chip goes two and a half times
+    // Measured on a console in its dock, for a picture over the whole screen (2026-12-26; the smooth edges, 12-28). In the hands it's this, a ninth more: the chip goes two and a half times
     // slower and the screen has two and a quarter times fewer points. Those that aren't here take less than 4; tools/filtercost.py says how much a new one could, at most
-    static const struct { const char *file; float ms; } k_heavy[] = {{"smooth-edges.glsl", 12}, {"glow.glsl", 8.4f}, {"in-the-sun.glsl", 7.6f}, {"painting.glsl", 7}, {"antenna-cable.glsl", 5},
+    static const struct { const char *file; float ms; } k_heavy[] = {{"glow.glsl", 8.4f}, {"in-the-sun.glsl", 7.6f}, {"smooth-edges.glsl", 5.2f}, {"antenna-cable.glsl", 5},
                                                                   {"sharper.glsl", 4.3f}, {"crt.glsl", 4}};
 #ifndef __SWITCH2__
     for (const auto &h : k_heavy) if (!strcasecmp(file.c_str(), h.file)) f.heavy = h.ms;

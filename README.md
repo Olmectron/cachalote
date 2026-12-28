@@ -1,10 +1,10 @@
 # Cachalote
 
-One program for the Switch and the Switch 2 that plays **your own** GameCube and Wii games straight from their files: put a disc's image on the card and choose it. On the
-Switch it plays Wii U games too. Version 0.1.0.
+One program for the Switch and the Switch 2 that plays **your own** GameCube, Wii and Wii U games straight from their files: put a disc's image on the card and choose it.
+Version 0.1.2.
 
 A game's code isn't followed instruction by instruction while it plays, as an emulator does: it's translated to the console's own, all of it, before the game starts (*static
-recompilation*). The console does that by itself, in about a second for most games and up to five for the largest. No PC is needed.
+recompilation*). The console does that by itself, in one or two seconds for most games, and four to six for those of the Wii U. No PC is needed.
 
 > [!WARNING]
 > Unofficial software, provided "as is", with no warranty of any kind. Back up your SD card and your saves first, and use only dumps of games you own. It includes no
@@ -20,7 +20,7 @@ In a game, **+ and − together** open its settings; held for a second and a hal
 
 ## What it does
 
-- **GameCube, Wii and the Wii's shop** (`.wad`), with games of several discs, and discs with several games, handled by themselves. **Wii U** on the Switch.
+- **GameCube, Wii and the Wii's shop** (`.wad`), with games of several discs, and discs with several games, handled by themselves. **Wii U** games, with their updates.
 - **Any controller as any other**: a GameCube's, a Wii Remote upright, sideways, with a Nunchuk or with a Classic Controller, for four players, with its own buttons for each
   game. Two Joy-Cons are a remote and a Nunchuk, with their motion; the touch screen, a stick or a mouse point.
 - **Game Boy Advances** on the GameCube's controller ports: up to four **on the same screen**, or each on **another console** with Toronja Loader.
@@ -35,7 +35,7 @@ What has been tried, how fast it goes and what isn't there: **[What works](docs/
 | | Switch | Switch 2 (kaiHEN) |
 |---|---|---|
 | GameCube, Wii | Yes | Yes, much less tried |
-| Wii U | Yes, in the making | Not yet |
+| Wii U | Yes, in the making | Yes, in the making, much less tried |
 | Icon in the HOME menu | Yes | No |
 | A Joy-Con as a mouse | | Yes, not tried yet |
 
@@ -44,19 +44,20 @@ What has been tried, how fast it goes and what isn't there: **[What works](docs/
 | Page | |
 |---|---|
 | [Get started](docs/wiki/Get-started.md) | The first game, the list, the menu in a game |
-| [Files and folders](docs/wiki/Files-and-folders.md) · [Keys](docs/wiki/Keys.md) | What files it opens, large ones on a FAT32 card, where all goes; the few games that need a key |
-| [Controls](docs/wiki/Controls.md) | Which controller each game wants, every button, Joy-Cons, motion, pointing |
+| [Files and folders](docs/wiki/Files-and-folders.md) · [Saves](docs/wiki/Saves.md) · [Keys](docs/wiki/Keys.md) | What files it opens, large ones on a FAT32 card, where all goes; keeping your saves; the few games that need a key |
+| [Controls](docs/wiki/Controls.md) | Which controller each game wants, and every button |
+| [The Wii Remote](docs/wiki/Wii-Remote.md) · [The controllers in your hands](docs/wiki/Controllers.md) | Motion, pointing, held sideways, setups that work well; what each controller can do, four players |
 | [Multiplayer](docs/wiki/Multiplayer.md) | Several players on one console, or on several |
 | [Game Boy Advances on the screen](docs/wiki/GBA-on-the-screen.md) · [on other consoles](docs/wiki/GBA-with-Toronja-Loader.md) | For the GameCube games that use them |
 | [Toronja Link](docs/wiki/Toronja-Link.md) | The game on another console's screen |
-| [Settings](docs/wiki/Settings.md) | Each option, and what it costs |
+| [Settings](docs/wiki/Settings.md) · [Speed](docs/wiki/Speed-and-response.md) | Each option, and what it costs; when a game is slow, and how soon a button is seen |
 | [Wii U games](docs/wiki/Wii-U.md) | Two screens, players, amiibo |
 | [An icon in the HOME menu](docs/wiki/HOME-menu-icon.md) | Switch only |
 | [What works](docs/wiki/What-works.md) · [Problems](docs/wiki/Problems.md) | Speeds, what's missing, what each message means |
 
 ## Building
 
-In devkitPro's shell (devkitA64, libnx, switch-mesa, switch-glad), `bash switch/libs.sh build/libs` once, and then:
+In devkitPro's shell (devkitA64, libnx, switch-mesa, switch-glad). The first time it also makes the graphics libraries, for some minutes:
 
     bash switch/build.sh                    # the Switch: build/switch/cachalote.nro
     TARGET=switch2 bash switch/build.sh     # the Switch 2, with ounce-devkit: build/switch2/cachalote.nro

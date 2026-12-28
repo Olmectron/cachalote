@@ -4,6 +4,7 @@
 // floor(), which takes the Switch's chip as long as four additions: added to 1.5 * 2^23, a number has no room for what's after its point.
 #include <algorithm>
 #include <cstdarg>
+#include <unordered_set>
 
 #include "paint.h"
 
@@ -29,6 +30,7 @@ __attribute__((format(printf, 1, 2))) std::string form(const char *f, ...) {
 enum { K_MASK, K_GEN, K_CHANS, K_CTRL, K_TEXGENS = K_CTRL + 4, K_DUAL, K_TEX, K_POST = K_TEX + 8, K_OUT = K_POST + 8, K_ALPHA, K_FOG, K_ZTEX, K_IND, K_SCALE, K_STAGES = K_SCALE + 2 };
 constexpr u32 QUICK = 0x100;  // in K_OUT: g_quick_colors, where it can be
 constexpr u32 UNSEEN = 0x200;  // too: a point without alpha changes nothing where it's written
+constexpr u32 KEEPS_ALPHA = 0x400;  // with that: the frame buffer has alpha of its own and it's written, so a little of it isn't nothing
 constexpr u32 PER_STAGE = 3;  // color, alpha, and the rest: map, coordinate, channel, constants, swaps, indirect
 
 const char *k_block = R"(
@@ -117,18 +119,51 @@ static bool projected(const ShaderKey &k, u32 t) {
 }
 std::vector<ShaderKey> read_keys(const std::string &path, FILE *&to) {
     std::vector<ShaderKey> known;
+    std::unordered_set<ShaderKey, ShaderKeyHash> seen;
     u32 head = 0;
-    if (FILE *f = fopen(path.c_str(), "rb")) {
+    bool whole = false;
+    if (FILE *f = open_file(path.c_str(), "rb")) {
         ShaderKey k;
-        if (fread(&head, 4, 1, f) == 1 && head == SHADER_KEYS) while (fread(&k.n, 4, 1, f) == 1 && k.n && k.n <= std::size(k.v) && fread(k.v, 4, k.n, f) == k.n) { k = renewed(k); if (std::find(known.begin(), known.end(), k) == known.end()) known.push_back(k); }
-        fclose(f);
+        long good = 4;
+        whole = true;
+        if (fread(&head, 4, 1, f) == 1 && head == SHADER_KEYS) while (fread(&k.n, 4, 1, f) == 1 && k.n && k.n <= std::size(k.v) && fread(k.v, 4, k.n, f) == k.n) {
+            const ShaderKey as = renewed(k);
+            good += 4 + 4 * k.n, whole &= as == k;
+            if (seen.insert(as).second) known.push_back(as);
+            else whole = false;
+        }
+        whole = whole && head == SHADER_KEYS && !fseek(f, 0, SEEK_END) && ftell(f) == good, fclose(f);
     }
-    to = fopen(path.c_str(), "wb");  // (written again: the end of a file cut short goes)
+    if (whole && (to = fopen(path.c_str(), "ab"))) return known;
+    to = open_file(path.c_str(), "wb");  // (written again: the end of a file cut short goes)
     if (!to) return known;
     head = SHADER_KEYS, fwrite(&head, 4, 1, to);
     for (const ShaderKey &k : known) fwrite(&k.n, 4, 1, to), fwrite(k.v, 4, k.n, to);
     fflush(to);
     return known;
+}
+
+// Blended by its alpha, or not at all, and no depth: a point without alpha leaves what's there as it was
+static bool needs_alpha(const Gx &g) {
+    const u32 blend = g.bp[0x41], from = blend >> 8 & 7, to = blend >> 5 & 7;
+    return (blend & 1) && !(blend >> 11 & 1) && (from == 4 || from == 0) && (to == 5 || to == 1) && (g.bp[0x40] & 0x11) != 0x11;
+}
+// Programs draw what they've faded out: whole windows, one over another, that nobody sees and the chip blends as if they were. If the alpha that comes out is
+// something times the first color's, a drawing whose corners have none can be left out
+bool fades(const Gx &g) {
+    if (!needs_alpha(g) || !(g.xf_reg[0x09] & 3) || g.xf_reg[0x10] & 2) return false;
+    if (g.bp[0x42] >> 8 & 1 && g.bp[0x41] >> 4 & 1 && (g.bp[0x43] & 7) == 1) return false;  // (a constant one is written)
+    bool none[4];  // the registers that are 0 then
+    for (u32 n = 0; n < 4; n++) none[n] = !g.tev_color[n][3];
+    u32 to = 0;
+    for (u32 n = 0; n <= (g.bp[0] >> 10 & 15); n++) {
+        const u32 a = g.bp[0xC1 + 2 * n], colors = g.bp[0x28 + n / 2] >> (n & 1 ? 19 : 7) & 7;
+        const bool its = colors == 7 || (!colors && (g.bp[0xF7 + 2 * (a & 3)] >> 2 & 3) == 3);
+        const auto is = [&](u32 at) { const u32 x = a >> at & 7; return x < 4 ? none[x] : x == 5 ? its : x == 7; };
+        const bool d = is(4), c = is(7);
+        none[to = a >> 22 & 3] = d && ((a >> 16 & 3) == 3 ? c : !(a >> 16 & 3) && is(13) && (is(10) || c));  // (a comparison gives the third, or nothing)
+    }
+    return none[to];
 }
 
 ShaderKey shader_key(const Gx &g, bool alpha_pass) {
@@ -143,10 +178,9 @@ ShaderKey shader_key(const Gx &g, bool alpha_pass) {
         const u32 after = t < gens && k.v[K_DUAL] ? g.xf_reg[0x50 + t] & 0x13F : 0;
         k.add(after == NOTHING_AT && nothing() ? after | SAME_AFTER : after);
     }
-    // Blended by its alpha, or not at all: at zero what's there stays. Such points are left out: a layer of writing over the picture is mostly that
-    const u32 blend = g.bp[0x41], from = blend >> 8 & 7, to = blend >> 5 & 7;
-    const bool unseen = !alpha_pass && (blend & 1) && !(blend >> 11 & 1) && (from == 4 || from == 0) && (to == 5 || to == 1) && !(blend >> 4 & 1 && (g.bp[0x43] & 7) == 1) && (g.bp[0x40] & 0x11) != 0x11;
-    k.add((g.bp[0x43] & 7) | (g.bp[0x42] >> 8 & 1) << 3 | (u32)alpha_pass << 4 | (g.bp[0x43] >> 6 & 1) << 5 | (unseen ? UNSEEN : 0));
+    // (points that change nothing are left out: a layer of writing over the picture is mostly that)
+    const u32 unseen = alpha_pass || !needs_alpha(g) ? 0 : UNSEEN | (g.bp[0x41] >> 4 & 1 && (g.bp[0x43] & 7) == 1 ? KEEPS_ALPHA : 0);
+    k.add((g.bp[0x43] & 7) | (g.bp[0x42] >> 8 & 1) << 3 | (u32)alpha_pass << 4 | (g.bp[0x43] >> 6 & 1) << 5 | unseen);
     k.add(g.bp[0xF3] >> 16 & 0xFF);
     k.add(g.bp[0xF1] >> 20 & 15);  // the fog's kind, and orthographic
     k.add(g.bp[0x43] >> 6 & 1 ? 0 : g.bp[0xF5] & 15);  // depth from a texture: not when it's tested before the textures, the one written is the pixel's own then
@@ -466,7 +500,7 @@ std::string fragment_shader(const ShaderKey &k) {
     };
     static const char *joins[4] = {"&&", "||", "!=", "=="};
     if (may_discard) o("  if (!((%s) %s (%s))) discard;\n", test(f0, "alpha_ref.x").c_str(), joins[op], test(f1, "alpha_ref.y").c_str());
-    if (out & UNSEEN) o("  if (r.a < %s) discard;\n", (out & 7) == 1 ? "4.0" : "0.5");
+    if (out & UNSEEN) o("  if (r.a < %s) discard;\n", (out & 7) == 1 && !(out & KEEPS_ALPHA) ? "4.0" : "0.5");
     // depth from the last stage's texture, 8, 16 or 24 bits of it: in place of the pixel's own, or added to it
     if (zt == 1 || zt == 2) {
         static const char *part[4] = {"iz.a", "iz.a << 8 | iz.r", "iz.r << 16 | iz.g << 8 | iz.b", "0"};

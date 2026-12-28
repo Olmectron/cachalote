@@ -2,6 +2,7 @@
 // only spoils its own. A heap's handle is where it begins, and 64 bytes there say what it is.
 #include <algorithm>
 #include <map>
+#include <string>
 
 #include "cafe.h"
 
@@ -92,7 +93,7 @@ u32 MEMGetAllocatableSizeForExpHeapEx(u32 h, s32 align) {
     if (x) for (const auto &[from, size] : x->free) if (const u32 w = up(from + BLOCK_HEAD, a); w < from + size) most = std::max(most, from + size - w);
     return most;
 }
-u32 MEMGetTotalFreeSizeForExpHeap(u32 h) { Heap *x = heap(h); u32 n = 0; if (x) for (const auto &f : x->free) n += f.second; return n; }
+u32 MEMGetTotalFreeSizeForExpHeap(u32 h) { Heap *x = heap(h); u32 n = 0; if (x) for (const auto &f : x->free) n += f.second - std::min(f.second, BLOCK_HEAD); return n; }  // (without their heads: a program takes a new heap whole by it)
 u32 MEMGetSizeForMBlockExpHeap(u32 where) { return at<b32>(where - BLOCK_HEAD)[3]; }
 u32 MEMSetGroupIDForExpHeap(u32 h, u32 g) { Heap *x = heap(h); return x ? std::exchange(x->group, g) : 0; }
 u32 MEMGetGroupIDForExpHeap(u32 h) { Heap *x = heap(h); return x ? x->group : 0; }
@@ -175,7 +176,7 @@ void MEMInitAllocatorForUnitHeap(Allocator *a, u32 h) { allocator(a, h, 4); }
 u32 MEMAllocFromAllocator(Allocator *a, u32 size) { return allocator_alloc(a, size); }
 void MEMFreeToAllocator(Allocator *a, u32 where) { allocator_free(a, where); }
 
-template <auto fn> void pointer_to(u32 a) { *at<b32>(a) = stub_of(ours<fn>, "of the default heap"); }
+template <auto fn, u32 n> void pointer_to(u32 a) { *at<b32>(a) = stub_of(ours<fn>, ("the default heap's " + std::to_string(n)).c_str()); }  // (by its name: each needs its own)
 const Export k_list[] = {
     OURS(MEMCreateExpHeapEx), OURS(MEMDestroyExpHeap), OURS(MEMAllocFromExpHeapEx), OURS(MEMFreeToExpHeap), OURS(MEMGetAllocatableSizeForExpHeapEx), OURS(MEMGetTotalFreeSizeForExpHeap),
     OURS(MEMGetSizeForMBlockExpHeap), OURS(MEMSetGroupIDForExpHeap), OURS(MEMGetGroupIDForExpHeap), OURS(MEMResizeForMBlockExpHeap), OURS(MEMAdjustExpHeap), OURS(MEMCheckExpHeap),
@@ -184,9 +185,9 @@ const Export k_list[] = {
     OURS(MEMFreeToUnitHeap), OURS(MEMCountFreeBlockForUnitHeap), NAMED("MEMDestroyUnitHeap", MEMDestroyExpHeap), OURS(MEMGetBaseHeapHandle), OURS(MEMSetBaseHeapHandle),
     OURS(MEMGetArena), OURS(MEMFindContainHeap), OURS(MEMInitAllocatorForDefaultHeap), OURS(MEMInitAllocatorForExpHeap), OURS(MEMInitAllocatorForFrmHeap),
     OURS(MEMInitAllocatorForUnitHeap), OURS(MEMAllocFromAllocator), OURS(MEMFreeToAllocator),
-    {"MEMAllocFromDefaultHeap", ours<MEMAllocFromDefaultHeap>, 4, pointer_to<MEMAllocFromDefaultHeap>},
-    {"MEMAllocFromDefaultHeapEx", ours<MEMAllocFromDefaultHeapEx>, 4, pointer_to<MEMAllocFromDefaultHeapEx>},
-    {"MEMFreeToDefaultHeap", ours<MEMFreeToDefaultHeap>, 4, pointer_to<MEMFreeToDefaultHeap>},
+    {"MEMAllocFromDefaultHeap", ours<MEMAllocFromDefaultHeap>, 4, pointer_to<MEMAllocFromDefaultHeap, 0>},
+    {"MEMAllocFromDefaultHeapEx", ours<MEMAllocFromDefaultHeapEx>, 4, pointer_to<MEMAllocFromDefaultHeapEx, 1>},
+    {"MEMFreeToDefaultHeap", ours<MEMFreeToDefaultHeap>, 4, pointer_to<MEMFreeToDefaultHeap, 2>},
 };
 const Joins joins("coreinit", k_list);
 }  // namespace
@@ -199,6 +200,20 @@ u32 heap_alloc(u32 size, s32 align) {
     return a;
 }
 void heap_free(u32 where) { if (Heap *h = heap(g_default); h && where) exp_free(*h, where); }
+static u32 g_shown;
+static void shared() {
+    for (u32 k = 0; k < 3; k++) {
+        u32 &b = base[k ? 3 - k : 0];  // (theirs come MEM1, the foreground's, MEM2)
+        const u32 v = at<b32>(g_shown)[k];
+        LOG("[heap] the program's own %s: %08x, was %08x\n", k ? k > 1 ? "MEM2" : "foreground" : "MEM1", v, b), b = v;
+    }
+}
+u32 heaps_shown() {
+    g_shown = system_alloc(12);
+    at<b32>(g_shown)[0] = base[0], at<b32>(g_shown)[1] = base[2], at<b32>(g_shown)[2] = base[1];
+    return g_shown;
+}
+u32 heaps_shared() { return stub_of(ours<shared>, "the memory is shared"); }
 void heaps_start(u32 from, u32 to) {
     base[0] = create(MEM1_BASE, MEM1_SIZE, 0, Heap::FRAME), base[1] = g_default = create(from, to - from, 0, Heap::EXP), base[2] = create(FG_BASE, FG_SIZE, 0, Heap::FRAME);
 }

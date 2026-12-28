@@ -166,23 +166,19 @@ vec3 filter_at(vec2 p) {
 )GLSL"},
     {"painting.glsl", R"GLSL(// name: Painting
 // about: Flat strokes of the colours around each point, as with a brush.
-const float BRUSH = 0.60;
+const float BRUSH = 1.2;
 // how even a corner of the surroundings is (w: the less, the more even), and its colour
-vec4 corner(vec2 p, vec2 to) {
-    vec3 sum = vec3(0.0), squares = vec3(0.0);
-    for (int y = 0; y < 3; y++)
-        for (int x = 0; x < 3; x++) {
-            vec3 c = soft(p + to * vec2(float(x), float(y)) * BRUSH);
-            sum += c, squares += c * c;
-        }
-    sum /= 9.0;
-    vec3 v = squares / 9.0 - sum * sum;
-    return vec4(sum, v.r + v.g + v.b);
+vec4 corner(vec3 a, vec3 b, vec3 c, vec3 d) {
+    vec3 mean = (a + b + c + d) * 0.25;
+    return vec4(mean, (dot(a, a) + dot(b, b) + dot(c, c) + dot(d, d)) * 0.25 - dot(mean, mean));
 }
 vec3 filter_at(vec2 p) {
-    vec4 a = corner(p, vec2(1.0, 1.0)), b = corner(p, vec2(-1.0, 1.0)), c = corner(p, vec2(1.0, -1.0)), d = corner(p, vec2(-1.0, -1.0));
+    // (nine points for the four corners, which share them: each read is of four of the picture's already)
+    vec3 q[9];
+    for (int k = 0; k < 9; k++) q[k] = soft(p + vec2(float(k % 3 - 1), float(k / 3 - 1)) * BRUSH);
+    vec4 a = corner(q[4], q[5], q[7], q[8]), b = corner(q[4], q[3], q[7], q[6]), c = corner(q[4], q[5], q[1], q[2]), d = corner(q[4], q[3], q[1], q[0]);
     // (the even ones count for nearly everything)
-    vec4 w = 1.0 / (pow(vec4(a.w, b.w, c.w, d.w), vec4(2.0)) * 40000.0 + 0.02);
+    vec4 even = vec4(a.w, b.w, c.w, d.w), w = 1.0 / (even * even * 40000.0 + 0.02);
     vec3 paint = (a.rgb * w.x + b.rgb * w.y + c.rgb * w.z + d.rgb * w.w) / dot(w, vec4(1.0));
     float cloth = sin(p.x * 6.2832) * sin(p.y * 6.2832);
     return clamp(paint * (1.0 + 0.025 * cloth), 0.0, 1.0);
@@ -250,31 +246,33 @@ float apart(vec3 a, vec3 b) {  // how different two colours look
     float y = bright(d);
     return abs(y) * 48.0 + abs(d.b - y) * 7.0 + abs(d.r - y) * 6.0;
 }
-// one corner of the pixel e; x and y point to it. q: where in the pixel, from its centre, towards the corner
-vec3 corner(vec3 now, vec3 e, vec2 c, vec2 x, vec2 y, vec2 q, float blur) {
-    vec3 f = pixel(c + x), h = pixel(c + y), i = pixel(c + x + y);
-    if (apart(e, f) + apart(e, h) < 1.0) return now;
-    vec3 b = pixel(c - y), d = pixel(c - x), cc = pixel(c + x - y), g = pixel(c - x + y);
+// one corner of the pixel e; x and y point to it. The colours around: f and h beside it, i between them, b and d across, g and k at the two other corners
+// q: where in the pixel, from its centre, towards the corner
+vec3 corner(vec3 now, vec3 e, vec2 c, vec2 x, vec2 y, vec3 f, vec3 h, vec3 i, vec3 b, vec3 d, vec3 g, vec3 k, float ef, float eh, vec2 q, float blur) {
+    if (ef + eh < 1.0) return now;
     vec3 f4 = pixel(c + 2.0 * x), h5 = pixel(c + 2.0 * y), i4 = pixel(c + 2.0 * x + y), i5 = pixel(c + x + 2.0 * y);
-    float along = apart(e, cc) + apart(e, g) + apart(i, h5) + apart(i, f4) + 4.0 * apart(h, f);
+    float ek = apart(e, k), eg = apart(e, g);
+    float along = ek + eg + apart(i, h5) + apart(i, f4) + 4.0 * apart(h, f);
     float across = apart(h, d) + apart(h, i5) + apart(f, i4) + apart(f, b) + 4.0 * apart(e, i);
     if (along >= across) return now;
-    vec3 other = apart(e, f) <= apart(e, h) ? f : h;
-    float fg = apart(f, g), hc = apart(h, cc);
-    float edge = q.x + q.y - 0.5;                                                // the line that joins the middles of the two sides
-    if (fg * 2.0 <= hc && apart(e, g) > 1.0) edge = max(edge, (q.x + 2.0 * q.y - 0.5) * 0.7);  // a flatter one
-    if (hc * 2.0 <= fg && apart(e, cc) > 1.0) edge = max(edge, (2.0 * q.x + q.y - 0.5) * 0.7);  // a steeper one
+    vec3 other = ef <= eh ? f : h;
+    float fg = apart(f, g), hk = apart(h, k);
+    float edge = q.x + q.y - 0.5;                                      // the line that joins the middles of the two sides
+    if (fg * 2.0 <= hk && eg > 1.0) edge = max(edge, (q.x + 2.0 * q.y - 0.5) * 0.7);  // a flatter one
+    if (hk * 2.0 <= fg && ek > 1.0) edge = max(edge, (2.0 * q.x + q.y - 0.5) * 0.7);  // a steeper one
     return mix(now, other, smoothstep(-blur, blur, edge));
 }
 vec3 filter_at(vec2 p) {
-    vec2 c = floor(p) + 0.5, q = p - c;
+    vec2 c = floor(p) + 0.5, q = p - c, x = vec2(1.0, 0.0), y = vec2(0.0, 1.0);
     float blur = 0.7 / min(SCALE.x, SCALE.y);
-    vec3 e = pixel(c), now = e;
-    vec2 x = vec2(1.0, 0.0), y = vec2(0.0, 1.0);
-    now = corner(now, e, c, x, y, q, blur);
-    now = corner(now, e, c, -x, y, vec2(-q.x, q.y), blur);
-    now = corner(now, e, c, x, -y, vec2(q.x, -q.y), blur);
-    now = corner(now, e, c, -x, -y, -q, blur);
+    vec3 e = pixel(c), l = pixel(c - x), r = pixel(c + x), u = pixel(c - y), d = pixel(c + y);
+    float el = apart(e, l), er = apart(e, r), eu = apart(e, u), ed = apart(e, d);
+    if (max(el, er) + max(eu, ed) < 1.0) return e;                     // (most of a picture: no corner has an edge)
+    vec3 lu = pixel(c - x - y), ru = pixel(c + x - y), ld = pixel(c - x + y), rd = pixel(c + x + y), now = e;
+    now = corner(now, e, c, x, y, r, d, rd, u, l, ld, ru, er, ed, q, blur);
+    now = corner(now, e, c, -x, y, l, d, ld, u, r, rd, lu, el, ed, vec2(-q.x, q.y), blur);
+    now = corner(now, e, c, x, -y, r, u, ru, d, l, lu, rd, er, eu, vec2(q.x, -q.y), blur);
+    now = corner(now, e, c, -x, -y, l, u, lu, d, r, ru, ld, el, eu, -q, blur);
     return now;
 }
 )GLSL"},

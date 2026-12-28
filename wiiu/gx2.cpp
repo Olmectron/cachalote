@@ -156,6 +156,15 @@ void GX2CopySurface(const Surface *a, u32 mip, u32 slice, const Surface *b, u32 
     p[0] = packet(PK_COPY, 32), p[1] = a->use & 4 ? 1 : 0, p[2] = b->use & 4 ? 1 : 0, put_target(p + 3, &x), put_target(p + 18, &y);
     if (here) gpu_copy_now(p + 1);
 }
+// (pictures here have one sample a pixel whatever they're said to have: what's drawn there is what it comes to)
+void GX2ResolveAAColorBuffer(const ColorBuffer *c, const Surface *to, u32 mip, u32 slice) { GX2CopySurface(&c->s, c->mip, c->first_slice, to, mip, slice); }
+u32 GX2RCreateSurfaceUserMemory(Surface *s, u32 image, u32 mipmaps, u32 use) { return GX2CalcSurfaceSizeAndAlignment(s), s->image = image, s->mipmaps = mipmaps, s->use = s->use | use, 1; }
+void GX2RInvalidateSurface(const Surface *s, s32 level, u32) { if (level <= 0 && s->image) gpu_changed(s->image, s->image_size); if (level && s->mipmaps) gpu_changed(s->mipmaps, s->mip_size); }
+u32 GX2GetSurfaceSwizzle(const Surface *s) { return mode_macro(s->mode) ? s->swizzle >> 8 & 255 : 0; }
+u32 GX2GetSurfaceFormatBits(u32 format) { return format_bits(format); }
+u32 GX2SurfaceIsCompressed(u32 format) { return format_blocks(format); }
+u32 GX2GetSystemTVScanMode() { return 4; }     // 720 lines
+u32 GX2GetSystemTVAspectRatio() { return 1; }  // 16:9
 void GX2SetTVEnable(u32 on) { LOG("[gx2] the television %s at field %llu\n", on ? "on" : "off", (unsigned long long)g_cafe.fields); if (on) g_cafe.seen = true; }
 // What's shown is kept in pictures the program says the format of. Of an sRGB one it's what's written there that's turned from light, and not by the program
 u32 g_shown[2];
@@ -302,6 +311,12 @@ void GX2SetPointSize(float w, float h) { reg(R_POINT_SIZE, (u32)(h * 8) | (u32)(
 void GX2SetRasterizerClipControl(u32 raster, u32 clip) { reg(R_CLIP, (raster ? 0 : 1) << 22 | (clip ? 0 : 3) << 26 | 1 << 24); }
 void GX2SetTargetChannelMasks(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h) { reg(R_TARGET_MASK, a | b << 4 | c << 8 | d << 12 | e << 16 | f << 20 | g << 24 | h << 28); }
 
+// What a program of the vertices writes to memory (stream.cpp): where to, and from where in it
+struct OutputStream { b32 size, data, stride, resource[4], context; };
+void GX2SetStreamOutEnable(u32 on) { reg(R_STREAMS, on); }
+void GX2SetStreamOutBuffer(u32 n, const OutputStream *s) { put(PK_STREAM, n, (u32)s->size, (u32)s->data, (u32)s->stride); }
+void GX2SetStreamOutContext(u32 n, const OutputStream *s, u32 mode) { put(PK_STREAM_AT, n, (u32)s->context, mode); }  // 0: on from where it was, 1: from the beginning
+void GX2SaveStreamOutContext(u32 n, const OutputStream *s) { put(PK_STREAM_KEEP, n, (u32)s->context); }
 void GX2SetSpecialState(u32 which, u32 on) {  // 0: what a clear is drawn with, places in pixels and nothing cut
     if (which == 0) on ? (reg(R_VTE, 0x300), reg(R_CLIP, 1 << 16)) : (reg(R_VTE, 0x43F), GX2SetRasterizerClipControl(1, 1));
 }
@@ -366,6 +381,8 @@ u32 GX2TempGetGPUVersion() { return 2; }
 u32 zero() { return 0; }
 
 const Export k_list[] = {
+    OURS(GX2ResolveAAColorBuffer), OURS(GX2RCreateSurfaceUserMemory), OURS(GX2RInvalidateSurface), OURS(GX2GetSurfaceSwizzle), OURS(GX2GetSurfaceFormatBits), OURS(GX2SurfaceIsCompressed),
+    OURS(GX2GetSystemTVScanMode), OURS(GX2GetSystemTVAspectRatio), NAMED("GX2SetDebugMode", nothing),
     OURS(GX2CalcSurfaceSizeAndAlignment), OURS(GX2SetSurfaceSwizzle), OURS(GX2InitTextureRegs), OURS(GX2SetPixelTexture), OURS(GX2SetVertexTexture), OURS(GX2SetGeometryTexture),
     OURS(GX2InitColorBufferRegs), OURS(GX2InitDepthBufferRegs), OURS(GX2InitDepthBufferHiZEnable), OURS(GX2CalcColorBufferAuxInfo), OURS(GX2CalcDepthBufferHiZInfo), OURS(GX2SetColorBuffer),
     OURS(GX2SetDepthBuffer), OURS(GX2ClearColor), OURS(GX2ClearDepthStencilEx), OURS(GX2ClearBuffersEx), OURS(GX2SetClearDepthStencil), OURS(GX2CopySurface), OURS(GX2CopyColorBufferToScanBuffer),
@@ -390,10 +407,12 @@ const Export k_list[] = {
     NAMED("GX2SetDefaultState", usual_state), NAMED("GX2GetLastFrame", zero), NAMED("GX2GetLastFrameGamma", zero), NAMED("GX2DebugTagUserString", nothing), NAMED("GX2DebugTagUserStringVA", nothing),
     NAMED("GX2SetAAMode", nothing), NAMED("GX2SetTVGamma", nothing), NAMED("GX2SetDRCGamma", nothing), NAMED("GX2SetHiStencilInfo", nothing), OURS(GX2SetSpecialState),
     NAMED("GX2SetPointLimits", nothing), NAMED("GX2SetTessellation", nothing), NAMED("GX2SetMaxTessellationLevel", nothing), NAMED("GX2SetMinTessellationLevel", nothing),
-    NAMED("GX2SetStreamOutEnable", nothing),  // (what a shader writes to memory, what's counted of a drawing and programs that don't draw aren't done, and say so: "missing")
+    OURS(GX2SetStreamOutEnable), OURS(GX2SetStreamOutBuffer), OURS(GX2SetStreamOutContext), OURS(GX2SaveStreamOutContext),  // (what's counted of a drawing and programs that don't draw aren't done, and say so: "missing")
 };
 const Joins joins("gx2", k_list);
 }  // namespace
+
+u32 fields_a_picture() { return g_interval; }
 
 void gx2_field() {
     g_field++, g_last_field = now();

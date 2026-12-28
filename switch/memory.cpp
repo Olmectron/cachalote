@@ -2,6 +2,9 @@
 
 #include <malloc.h>
 #include <switch.h>
+#if defined(CAFE) && defined(__SWITCH2__)
+#include <kaihen.h>
+#endif
 
 #include <algorithm>
 #include <iterator>
@@ -29,6 +32,36 @@ static Again again[] = {
 #endif
 static VirtmemReservation *kept;
 static u8 *flat;  // the other way: all of it, one block
+constexpr u64 WIDE = 0x40000000;  // with every address there is, if there's memory to spare: where nothing answers there's some that means nothing
+static u64 flat_size;
+#if defined(CAFE) && defined(__SWITCH2__)
+// (the Switch 2 gives a program some 9 GB: the Wii U's 4 GB of addresses are all there, and nothing in the made code can fault)
+constexpr u64 WHOLE = ALL + 2 * EDGE + BIG;
+bool open(bool) {
+    if (!(flat = (u8 *)memalign(0x1000, WHOLE))) return LOG("[memory] no %llu MB in one block: %llu MB free of %llu\n", (unsigned long long)WHOLE >> 20, (unsigned long long)heapGetFreeSize() >> 20, (unsigned long long)heapGetTotalSize() >> 20), false;
+    at = (u8 *)(((u64)flat + EDGE + BIG - 1) & ~(BIG - 1));
+    LOG("[memory] one block of 4 GB, at %p; %llu MB more free\n", at, (unsigned long long)heapGetFreeSize() >> 20);
+    return clear(), true;
+}
+void clear() { for (const Block &b : blocks) memset(at + b.phys, 0, b.size); }
+void close() { free(flat), flat = at = nullptr; }
+
+static Jit jit;
+bool open_code(u32 size) {
+    if (const Result rc = jitCreate(&jit, size); R_FAILED(rc)) return LOG("[memory] code, %u MB: %08x\n", size >> 20, rc), false;
+    if (const Result rc = jitTransitionToExecutable(&jit); R_FAILED(rc)) return LOG("[memory] code that runs: %08x\n", rc), jitClose(&jit), false;
+    code_rw = (u8 *)jitGetRwAddr(&jit), code_rx = (u8 *)jitGetRxAddr(&jit);
+    LOG("[memory] code: %u MB, written at %p, run at %p\n", size >> 20, code_rw, code_rx);
+    return true;
+}
+void close_code() { if (code_rx) jitClose(&jit), code_rw = code_rx = nullptr; }
+void publish(u32 from, u32 size) {  // (a program's code, made at once, is tens of megabytes, and each piece is copied to be sent)
+    for (u32 n; size; from += n, size -= n) {
+        const KaihenJitRange r = {from, n = std::min(size, 1u << 20)};
+        if (const Result rc = kaihenJitPublishRanges(&jit, &r, 1); R_FAILED(rc)) return LOG("[memory] kaiHEN didn't take %u bytes of code: %08x\n", size, rc);
+    }
+}
+#else
 
 static void let_go() {
     const Handle us = envGetOwnProcessHandle();
@@ -91,15 +124,18 @@ bool open(bool everywhere) {
     if (!faults) return false;  // (its addresses are too far apart)
 #endif
     if (!faults) {
-        if (!(flat = (u8 *)memalign(0x1000, FLAT + 2 * EDGE))) return false;
-        at = flat + EDGE;
+        flat_size = FLAT;
+#ifdef __SWITCH2__
+        if (heapGetFreeSize() > 3 * WIDE) flat_size = WIDE;
+#endif
+        if (!(flat = (u8 *)memalign(0x1000, flat_size + 2 * EDGE))) return false;
+        at = flat + EDGE, memset(flat, 0, flat_size + 2 * EDGE);
     }
-    LOG("[memory] %s, at %p\n", faults ? "everywhere" : "one block", at);
+    LOG("[memory] %s, at %p\n", faults ? "everywhere" : flat_size == WIDE ? "one block, with every address" : "one block", at);
     return clear(), true;
 }
 void clear() {
-    if (!faults) memset(flat, 0, FLAT + 2 * EDGE);
-    else for (const Block &b : blocks) memset(at + b.phys, 0, b.size);
+    for (const Block &b : blocks) memset(at + b.phys, 0, b.size);
 }
 
 // Code: a game's is 20 MB that runs all over, and by pages of 4 KB (the library's way: any address does) the processor would spend its time looking
@@ -134,6 +170,7 @@ void close() {
     if (faults) let_go();
     free(flat), flat = at = nullptr;
 }
+#endif
 }  // namespace memory
 
 // ---- A fault in translated code. The system comes back into the program at its start, which goes to the library's entry for them; it's ours first
@@ -176,3 +213,47 @@ __wrap___libnx_exception_entry:
 1:  b __real___libnx_exception_entry
 )");
 #endif
+
+// ---- Files into the program's memory. The system takes away the pages it's writing until it's done (and lets nobody write those it reads), and meanwhile
+// another thread may be looking at them: the one that shows a picture, that looks whether what it has is still so. They go through memory of their own
+namespace {
+struct Room {
+    u64 size;
+    u8 *p;
+    explicit Room(u64 n) : size(std::min<u64>(n, memory::MB)), p((u8 *)memalign(0x1000, size)) { if (!p) p = (u8 *)memalign(0x1000, size = std::min<u64>(size, 0x4000)); }
+    ~Room() { free(p); }
+};
+bool of_program(const void *p) {
+#ifdef CAFE
+    const u64 all = memory::ALL;
+#else
+    const u64 all = memory::faults ? memory::ALL : memory::flat_size;
+#endif
+    return memory::at && (u64)p - (u64)memory::at < all;
+}
+}  // namespace
+extern "C" Result __real_fsFileRead(FsFile *, s64, void *, u64, u32, u64 *);
+extern "C" Result __real_fsFileWrite(FsFile *, s64, const void *, u64, u32);
+extern "C" Result __wrap_fsFileRead(FsFile *f, s64 at, void *to, u64 size, u32 option, u64 *got) {
+    if (!size || !of_program(to)) return __real_fsFileRead(f, at, to, size, option, got);
+    const Room room(size);
+    if (!room.p) return __real_fsFileRead(f, at, to, size, option, got);
+    for (*got = 0; *got < size;) {
+        u64 n = 0;
+        if (const Result rc = __real_fsFileRead(f, at + *got, room.p, std::min(size - *got, room.size), option, &n); R_FAILED(rc)) return rc;
+        memcpy((u8 *)to + *got, room.p, n), *got += n;
+        if (n < room.size) break;
+    }
+    return 0;
+}
+extern "C" Result __wrap_fsFileWrite(FsFile *f, s64 at, const void *from, u64 size, u32 option) {
+    if (!size || !of_program(from)) return __real_fsFileWrite(f, at, from, size, option);
+    const Room room(size);
+    if (!room.p) return __real_fsFileWrite(f, at, from, size, option);
+    for (u64 k = 0; k < size; k += room.size) {
+        const u64 n = std::min(size - k, room.size);
+        memcpy(room.p, (const u8 *)from + k, n);
+        if (const Result rc = __real_fsFileWrite(f, at + k, room.p, n, option); R_FAILED(rc)) return rc;
+    }
+    return 0;
+}

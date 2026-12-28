@@ -75,6 +75,11 @@ struct Renderer {
     std::atomic<u64> chip = 0;       // ns the graphics chip worked, where it says
     std::atomic<u32> chip_showing = 0;  // and of the last one, to put it on the screen: its filter, above all
     u64 waited = 0;                  // ticks for the other thread, by the one that asks
+    // For the pace (switch/pace.h): when this field began, said before anything's drawn in it; how many pictures were shown; and who's told of each when it's
+    // painted (Painter::done), said before painting goes to another thread
+    u64 began = 0;
+    u32 shows = 0;
+    virtual void watch(const std::function<void(const struct Sent &)> &) {}
 };
 // Needs a current OpenGL 3.3 context. scale: the frame buffer's pixels for each of the console's; shown: called after each picture is drawn
 Renderer *new_gl_renderer(u32 scale, const std::function<void()> &shown = {});
@@ -97,6 +102,7 @@ struct ShaderKeyHash {
     }
 };
 ShaderKey shader_key(const Gx &g, bool alpha_pass);
+bool fades(const Gx &g);  // nothing is seen of a drawing none of whose vertices has alpha in its first color
 // Colors aren't rounded to whole numbers at each of the combiners' stages, only where it could be seen: half the work, and a point in 255 away at times
 inline bool g_quick_colors = false;
 std::string vertex_shader(const ShaderKey &k);

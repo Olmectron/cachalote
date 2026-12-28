@@ -13,12 +13,13 @@
 struct Draw {
     u32 gen, z, blend, alpha, pixel, scissor[3], range[2];
     u32 mode, mask, size;
-    u32 vb, vb_size, ib, ib_count;  // bytes, bytes, indexes, indexes
+    u32 vb, vb_size, ib, ib_count;  // bytes, bytes, indexes, indexes: none, and only the state it brings counts
     s32 key[2], uniforms;           // -1: as the draw before; uniforms: which of `changes`
     bool constant;                  // a constant alpha is written by a second pass, its own is for the blending
     u32 used;                       // the texture units it reads, a bit each
     bool fills;                     // what's drawn goes all over the picture, not a part of it
     u32 thick;                      // of lines and points, in sixths of the console's pixel
+    u32 fades;                      // where its vertices have their color, if nothing's seen of it when none has alpha; 0: it is
 };
 constexpr float LINES_UP = 1 / 12.0f;  // how far to the left and above lines and points go, in its pixels: it looks at 7/12 of each, not at its middle, and theirs end there
 
@@ -29,12 +30,15 @@ struct Copied {
     bool half, depth, clear, clear_color, clear_alpha, clear_depth, shown;
     float color[4], z;
     u32 wide, tall;  // the texture's whole size: it may be only a corner of it
+    bool kept = false;  // the texture has it already: only what's cleared after it is left
 };
 struct Shown {
     u32 addr, raw, stride, width, height, w, h, x, y;
     bool copy, bare = false;
     u32 screen_w = 0, screen_h = 0;
     float part[4] = {0, 0, 1, 1};  // what's seen of the copy: x, y from above, w, h. A program may leave out its borders
+    u32 number = 0;                // of the pictures shown, and when the field it was made in began, in ticks (0: nobody asks): for who watches (Painter::done)
+    u64 began = 0;
     bool cut() const { return part[2] < 1 || part[3] < 1; }
     Place all() const {            // where all of it would be
         const float aw = w / part[2], ah = h / part[3];
@@ -131,6 +135,9 @@ struct Packet {
 };
 constexpr u32 TILE_W = 240, TILE_H = 160;
 constexpr u32 Sharing_H = 480;
+// A picture's on its way to the screen: when it began, was sent and will be done by the chip, and when it would be had the chip nothing else; how long that
+// takes for one; what was waited for the screen in between, in ticks; and how many others the screen has yet to take before it
+struct Sent { u32 number; u64 began, sent, ready, alone, chip, blocked; u32 before; };
 struct Painter {
     virtual ~Painter() = default;
     virtual void paint(const Packet &p) = 0;
@@ -141,7 +148,9 @@ struct Painter {
     Sizer size;  // of the scene
     std::atomic<u32> slanted = 1;  // samples of a texture seen at a slant, at most: 1, as the program asks
     std::atomic<bool> patient = false;  // pictures wait for programs that are new; otherwise what's drawn with them is left out until they're made
+    Store *stores[2]{};  // for the vertices and the indexes, if the chip can read them where they're made
     struct Sharing *sharing = nullptr;  // who else wants the pictures shown (input/link.h)
+    std::function<void(const Sent &)> done;
 };
 Painter *new_painter(u32 scale, const std::function<void()> &shown);  // shown: called after each picture
 // Null if deko3d doesn't start. before, after: called around the wait for the screen

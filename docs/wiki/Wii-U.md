@@ -1,9 +1,11 @@
 # Wii U games: the screens, the controllers, amiibo and Toronja Link
 
 > [!NOTE]
-> Wii U games run on the **Switch 1** for now. On a Switch 2 the list shows them, and says so when one is opened.
+> Wii U games are the youngest part of Cachalote: a few have been played, for some minutes each. On a Switch one that draws 60 pictures a second may not reach them everywhere; the Switch 2 has more to
+> spare, and it's been tried less.
 
-Put your own dumps in the card's `cachalote/games`: `.wua`, a folder with `code`, `content` and `meta`, or `.wux` and `.wud` with [their keys](Keys.md).
+Put your own dumps in the card's `cachalote/games`: `.wua`, a folder with `code`, `content` and `meta`, or `.wux` and `.wud` with [their keys](Keys.md). A game's **update** is used when it's
+in the same `.wua`: [how to put them together](Files-and-folders.md#a-wii-u-game-with-its-update).
 
 Each game has its own settings: **Y** in its window before it starts, or **+** and **−** together while you play. They're kept in `cachalote/settings`, and the game waits
 while they're open.
@@ -24,6 +26,9 @@ A Wii U shows one picture on the television and another on the GamePad. Here the
 - No touch screen at hand? Hold **L3**: the right stick moves a finger over the GamePad's picture, and **ZR** touches. L3 pressed and let go alone is the game's own
 
 All of these buttons can be others, in *Screens* and *Buttons*.
+
+**A screen that isn't shown isn't drawn**, so with *TV only* a game that hardly keeps up has more to spare. When both are shown and the graphics chip can't draw them in time, the smaller picture is
+drawn every second time, or less, and the larger one keeps its speed. It does so by itself, and stops when there's time for both.
 
 ## The controllers
 
@@ -80,5 +85,5 @@ Pictures arrive some moments later than here, more by a busy network: for quick 
 
 ## What isn't there
 
-Updates and downloaded content of games, the network, the microphone and the camera, the sound of the Wii Remotes' own speakers, and Miis' faces without the pieces from your own
+Downloaded content of games, the network, the microphone and the camera, the sound of the Wii Remotes' own speakers, and Miis' faces without the pieces from your own
 console ([The Wii U](../wiiu.md)).

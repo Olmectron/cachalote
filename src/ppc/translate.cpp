@@ -16,6 +16,7 @@
 #include <map>
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
 #include "a64.h"
 
@@ -31,7 +32,7 @@ constexpr int host_fpr(u32 f) { return f < 14 ? (int)f : f >= 20 ? 14 + 31 - (in
 
 // the fixed parts' places, the same in every Code (code_init writes them first)
 struct Stubs {
-    u32 leave, enter, rare, rare_leave, lost, direct[2], read[4], write[4], psq_l[2], psq_st[2];
+    u32 leave, enter, rare, rare_leave, lost, locked, direct[2], read[4], write[4], psq_l[2], psq_st[2];
 } stubs;
 void *direct_of(u32 w, bool &floats) { return HARDWARE || w >> 26 != 1 || !g_code_direct ? nullptr : g_code_direct(w, floats); }
 
@@ -137,7 +138,8 @@ Effects effects(I i) {
                 case 467: {
                     const u32 n = i.a() | i.b() << 5;
                     if (n == SPR_XER) rare(), e.ca_write = true;
-                    else if (spr_off(n) == ~0u) rare();
+                    else if (HARDWARE && n == SPR_GQR0) e.kind = END_RARE, e.cr_read = 0xFF, e.ca_read = true;  // (Code::floats0)
+                    else if (spr_off(n) == ~0u && !(HARDWARE && n == SPR_DMAL)) rare();
                     break;
                 }
                 case 19: e.cr_read = 0xFF; break;
@@ -267,7 +269,9 @@ struct Tr {
     // a block starts here; and the slice is checked; not part of this range's code; the block is only reached from the one before it, whose
     // state goes on in it
     enum : u8 { LEAD = 1, CHECK = 2, SKIP = 4, CONT = 8, HARD = 16 };
-    std::vector<u8> flags, live_cr, live_ca;  // (live: needed after the instruction)
+    std::vector<u8> flags, live_cr, live_ca, in_cr;  // (live: needed after the instruction)
+    std::vector<u8> back_cr, back_ca;                // what a return hands back that no convention says (the floats: back_fp)
+    std::vector<u32> back_fp;
     std::vector<u32> live_fp, in_fp;          // (in: needed before it)
     std::vector<u32> moved, in_moved;         // floating point registers that something after it (or from it on) stores or moves as they are
     std::vector<u64> may;                     // before it: those that may hold what memory had. The high half: also as a function's first ones
@@ -287,10 +291,43 @@ struct Tr {
     bool inside(u32 pc) const { return pc - lo < hi - lo && !(flags[idx(pc)] & SKIP); }
 
     void e(u32 w) {
+        track(w);
         if (at < end) *at++ = w;
         else full = true;
     }
-    u32 here() const { return (u32)(at - start); }
+    // A place something may come to from elsewhere (or that's told to it, before it goes): nothing's known of T0, T1 and T2 there
+    u32 here() { return forget(), (u32)(at - start); }
+
+    // Which of the guest's registers with no host's one T0, T1 and T2 are the same as: a program that has many in use works on the same one several
+    // times in a row, and reading it back from Cpu just after writing it there is the slowest part. (Seen in the code as it's made; what's not known
+    // to leave them as they are, doesn't)
+    struct Held { u8 g = NONE; bool wide = true; static constexpr u8 NONE = 32; } held[3];  // (wide: maybe with something past its 32 bits)
+    u32 unsure = 0;  // up to there it may be skipped
+    static int temp(u32 r) { return r == T0 ? 0 : r == T1 ? 1 : r == T2 ? 2 : -1; }
+    void forget() { for (Held &h : held) h = {}; }
+    void track(u32 w) {
+        const u32 d = w & 31, n = w >> 5 & 31, group = w >> 25 & 15, imm = w >> 10 & 0xFFF, place = (u32)(at - start);
+        const auto lost = [&](u32 r, bool wide) { if (const int t = temp(r); t >= 0) held[t].g = Held::NONE, held[t].wide = wide; };
+        static_assert(OFF(gpr) == 0);
+        if ((w & 0xFF800000) == 0xB9000000 && n == CTX && imm < 32) {  // a register to or from Cpu
+            const int t = temp(d);
+            if (w >> 22 & 1) lost(d, false);
+            else for (Held &h : held) if (h.g == imm) h.g = Held::NONE;
+            if (t >= 0 && !held[t].wide) held[t].g = (u8)imm;
+        } else if ((group & 5) == 4) {
+            const bool by_number = (w >> 24 & 0x3B) == 0x39, load = w >> 22 & 3;
+            if (!by_number && ((w >> 24 & 0x3B) != 0x38 || (w >> 10 & 3) != (w >> 20 & 2))) forget();  // (pairs, and what moves its base)
+            else if (n == CTX && !load && !(by_number && imm << (w >> 30) >= 128)) forget();
+            else if (load && !(w >> 26 & 1)) lost(d, w >> 30 == 3 || (w >> 22 & 3) == 2);
+        } else if ((group & 14) == 10) {
+            const u32 kind = w >> 24;
+            if (kind == 0x54 || (kind & 0x7C) == 0x34) {  // one that may go on
+                const s32 far = (kind & 0x7E) == 0x36 ? (s32)(w << 13) >> 18 : (s32)(w << 8) >> 13;
+                if (far > 0) unsure = std::max(unsure, place + far);
+            } else if ((w & 0xFFFFF01F) != 0xD503301F) forget();
+        } else lost(d, (group & 7) == 7 || w >> 31 || (w & 0x1F000000) == 0x10000000);  // (adr has no bit for it)
+        if (place < unsure) forget();
+    }
 
     // ---- constants, registers
     void mov32(u32 r, u32 v) {
@@ -305,6 +342,12 @@ struct Tr {
     u32 rd(u32 g, u32 t) {  // the register that has a guest's one: its own or t
         const int h = host_gpr(g);
         if (h >= 0) return h;
+        const int its = temp(t);
+        if (its >= 0) for (int k_ = 0; k_ < 3; k_++) if (held[(its + k_) % 3].g == g) {
+            constexpr u32 r[3] = {T0, T1, T2};
+            if (k_) e(mov(t, r[(its + k_) % 3])), held[its] = {(u8)g, false};
+            return t;
+        }
         e(ls(true, 2, t, CTX, OFF(gpr) + 4 * g));
         return t;
     }
@@ -330,6 +373,56 @@ struct Tr {
     // double it's one too small as well, its fraction at the same place. Arithmetic never gives any.
     // Only where that can matter: `moved` and `may` say so.
     u32 loaded = 0;
+    // What's known where a block that's jumped to starts, when all the ways to it are: the registers that are floats there, and that MSR_FP is on.
+    // Loops keep both from one time round to the next. Who comes from the table of places (the ways that aren't known, a program that was left at the
+    // block's start) has nothing of that and comes in by a door of its own, which looks at MSR_FP and makes them floats.
+    struct State {
+        u32 one = 0, two = 0;  // (one float that is both halves, two)
+        bool fp = false;
+        enum : u8 { NOT_YET, SEEN, ANY } how = NOT_YET;  // (ANY: nothing's known)
+    };
+    std::vector<State> first;
+    std::vector<u32> first_of;  // by instruction, for a HARD block's: which of them
+    struct Door { u32 block, at; };
+    std::vector<Door> doors;
+    State entry(u32 n) const {  // (only what's needed there)
+        State s = first[first_of[n]];
+        if (s.how != State::SEEN || (HARDWARE && !s.fp)) return {};
+        s.one &= in_fp[n], s.two &= in_fp[n];
+        return s;
+    }
+    u32 maybe_loaded(u32 n) const { return (u32)may[n] | (u32)(may[n] >> 32); }
+    // From the state here to another: registers to make doubles (of one float, of two), to make two floats of one, or of doubles; and those that may
+    // be too small for normal floats
+    struct Change {
+        u32 up1 = 0, up2 = 0, dup = 0, down = 0, as_is = 0;
+        explicit operator bool() const { return up1 | up2 | dup | down; }
+    };
+    Change change(const State &s, u32 live, u32 moved_, u32 loaded_there) const {
+        Change c;
+        for (u32 f = 0; f < 32; f++) if (const u32 b = 1u << f; live & b && host_fpr(f) >= 0) {
+            if (!((s.one | s.two) & b)) (form[f] == S1 ? c.up1 : c.up2) |= form[f] == D2 ? 0 : b;
+            else if (form[f] == D2) c.down |= b;
+            else if (s.two & b && form[f] == S1) c.dup |= b;
+        }
+        c.as_is = (loaded & moved_ & ~c.down) | (loaded_there & c.down);
+        return c;
+    }
+    Change change_to(u32 n) const { return change(entry(n), in_fp[n], in_moved[n], maybe_loaded(n)); }  // (a block of this range)
+    void make(const Change &c) {
+        for (u32 f = 0; f < 32; f++) if (const u32 b = 1u << f; (c.up1 | c.up2 | c.dup | c.down) & b) {
+            const u32 h = host_fpr(f);
+            if ((c.up1 | c.up2) & b) raise(h, c.up1 & b ? S1 : P2, c.as_is & b);
+            else if (c.dup & b) e(rr(DUP_2S, h, h));
+            else if (c.as_is & b) narrow(h, h);
+            else e(rr(FCVTN, h, h));
+        }
+    }
+    void arrive(u32 n) {  // at a block's end, the next one being HARD
+        make(change_to(n));
+        const State s = entry(n);
+        for (u32 f = 0; f < 32; f++) form[f] = s.one >> f & 1 ? S1 : s.two >> f & 1 ? P2 : D2;
+    }
     bool kept(u32 f, u32 which) const { return loaded & which & 1u << f; }
     u32 moved_here() const { return moved[idx(pc)] | in_moved[idx(pc)]; }
     bool may_be_loaded(u32 f, bool pair) const { return may[idx(pc)] >> (pair ? 32 + f : f) & 1; }
@@ -357,7 +450,6 @@ struct Tr {
         }
     }
     void canon(u32 which) { for (u32 f = 0; f < 32; f++) if (which >> f & 1) canon1(f); }
-    u32 raised(u32 which) const { u32 m = 0; for (u32 f = 0; f < 32; f++) if (form[f] && which >> f & 1) m |= 1u << f; return m; }
     // (as_is: to move or store it, not for arithmetic)
     u32 fdbl(u32 f, u32 t, bool as_is = false) {  // a register whose first half is the double
         if (!form[f]) return frd(f, t);
@@ -385,17 +477,23 @@ struct Tr {
     void fdone(u32 f, u32 h) { if (host_fpr(f) < 0) e(ls(false, Q, h, CTX, OFF(fpr) + 16 * f)); }
 
     // ---- code out of the way: slow paths, put after a block that never falls through
-    struct Cold { u32 from; u32 kind, a, b, c, back; u32 v, f, fifo; bool faults = false; };  // (faults: `from` is the access itself)
+    struct Cold { u32 from; u32 kind, a, b, c, back; u32 v, f, fifo; bool faults = false; Change change = {}; };  // (faults: `from` is the access itself)
     std::vector<Cold> cold;
     std::vector<Code::Site> sites;
     std::map<u32, u32> rare_back;
     u32 last_flush = 0;
     enum : u32 { C_LEAVE, C_IDLE, C_READ, C_WRITE, C_RARE, C_PSQ, C_FP, C_EDGE, C_LOST };
+    static constexpr u32 AGAIN = 8;  // C_PSQ's a
     static constexpr u32 SWAP = 64;  // C_READ's and C_WRITE's a: a byte-reversed access, or a pair, whose first word goes low
     static constexpr u32 TURNED = 32;  // C_WRITE's c: the value is in T1, already in memory's order
     void to_cold(u32 w, u32 kind, u32 a = 0, u32 b = 0, u32 c = 0) {
         cold.push_back({here(), kind, a, b, c, here() + 1, 0, 0, fifo});
         e(w);
+        forget();  // (it comes back there)
+    }
+    void away(u32 at, u32 kind, u32 a, u32 b, u32 c = 0) {  // to the slow path, if this address (in a register) isn't memory's
+        to_cold(tb(TBNZ, at, HW_BIT), kind, a, b, c);
+        if (k.paged) to_cold(tb(TBNZ, at, PAGED_BIT), kind, a, b, c);
     }
     void may_fault(u32 w, u32 kind, u32 a, u32 b, u32 c = 0) { to_cold(w, kind, a, b, c), cold.back().faults = true; }
     void patch(u32 from, u32 to) {
@@ -415,12 +513,11 @@ struct Tr {
             if (c.faults) sites.push_back({c.from, here()});
             else patch(c.from, here());
             switch (c.kind) {
-                case C_LEAVE: mov32(T0, c.a), b_stub(B_, stubs.leave); continue;
+                case C_LEAVE: make(c.change), mov32(T0, c.a), b_stub(B_, stubs.leave); continue;
                 case C_FP: e(movz(T1, 1)), e(ls(false, 2, T1, CTX, OFF(trap))), mov32(T0, c.a), b_stub(B_, stubs.leave); continue;
-                case C_IDLE: e(movn(CYC, 0)), mov32(T0, c.a), b_stub(B_, stubs.leave); continue;
-                case C_EDGE:  // a: where a branch goes, b, c: the registers to make doubles first (of one float, of two), v: which were loaded
-                    for (u32 f = 0; f < 32; f++) if ((c.b | c.c) >> f & 1) raise(host_fpr(f), c.b >> f & 1 ? S1 : P2, c.v >> f & 1);
-                    fixes.push_back({here(), c.a}), e(B_);
+                case C_IDLE: make(c.change), e(movn(CYC, 0)), mov32(T0, c.a), b_stub(B_, stubs.leave); continue;
+                case C_EDGE:  // a: where a branch goes
+                    make(c.change), fixes.push_back({here(), c.a}), e(B_);
                     continue;
                 case C_LOST: b_stub(B_, stubs.lost); continue;
                 case C_READ:  // a: the size, b: its address (eas), c: where the value goes
@@ -444,21 +541,25 @@ struct Tr {
                     if (c.fifo) e(ldrx(c.fifo, CTX, OFF(wgp)));
                     break;
                 case C_PSQ: {  // a: 1 one value, 2 a load; b: its address; c: the instruction's; v: the floats to store; f: the register when it has
-                               // floats now (one more than it). The GQR is in T1
+                               // floats now (one more than it). The GQR is in T1, or it's to be read AGAIN: a's next three bits
                     ea_again(c.b);
+                    const auto gqr_again = [&] { if (c.a & AGAIN) e(ls(true, 2, T1, CTX, OFF(gqr) + (c.a >> 4 & 7) * 4)); };
                     if (!HARDWARE) {
+                        gqr_again();
                         if (!(c.a & 2) && c.v != V0) e(vmov(V0, c.v));
                         b_stub(BL, c.a & 2 ? stubs.psq_l[c.a & 1] : stubs.psq_st[c.a & 1]);
                         if (c.a & 2) e(vmov(c.v, V0));
                         break;
                     }
-                    e(tb(TBZ, T0, HW_BIT) | 0);
+                    if (k.paged) e(tb(TBNZ, T0, HW_BIT) | 2 << 5);
+                    e(tb(TBZ, T0, k.paged ? PAGED_BIT : HW_BIT));
                     const u32 h = here() - 1;
                     if (c.f && !(c.a & 2)) widen(c.f - 1, c.f - 1, true);
                     mov32(T0, c.c), mov32(T1, word(c.c)), b_stub(BL, stubs.rare);
                     if (c.f) narrow(c.f - 1, c.f - 1);
                     const u32 g = here();
                     e(B_), patch(g, rare_back[c.c]), patch(h, here());
+                    gqr_again();
                     if (!(c.a & 2) && c.v != V0) e(vmov(V0, c.v));
                     b_stub(BL, c.a & 2 ? stubs.psq_l[c.a & 1] : stubs.psq_st[c.a & 1]);
                     if (c.a & 2) e(vmov(c.v, V0));
@@ -502,6 +603,7 @@ struct Tr {
         enum : u8 { NONE, SIGNED, UNSIGNED, FLOAT } kind = NONE;
         u32 a = 0, b = 0;  // host registers; b as a constant with imm
         bool imm = false, sgl = false;  // sgl: of floats
+        u8 eq = 0;         // "equal" is "less or equal" (1) or "greater or equal" (2) from now on: what a cror after it is for
     } lazy[8];
     u32 pc = 0;
     bool fp_seen = false;  // MSR_FP was looked at already
@@ -522,9 +624,9 @@ struct Tr {
         compare(l);
         const bool u = l.kind == Lazy::UNSIGNED;
         if (l.kind == Lazy::FLOAT) {
-            e(movz(T0, 1)), e(movz(T1, 2)), e(csel(T0, T1, T0, EQ)), e(movz(T1, 4)), e(csel(T0, T1, T0, GT)), e(movz(T1, 8)), e(csel(T0, T1, T0, MI));
+            e(movz(T0, 1)), e(movz(T1, 2)), e(csel(T0, T1, T0, EQ)), e(movz(T1, 4 | (l.eq & 2))), e(csel(T0, T1, T0, GT)), e(movz(T1, 8 | (l.eq & 1) << 1)), e(csel(T0, T1, T0, MI));
         } else {
-            e(movz(T0, 2)), e(movz(T1, 4)), e(csel(T0, T1, T0, u ? HI : GT)), e(movz(T1, 8)), e(csel(T0, T1, T0, u ? LO : LT));
+            e(movz(T0, 2)), e(movz(T1, 4 | (l.eq & 2))), e(csel(T0, T1, T0, u ? HI : GT)), e(movz(T1, 8 | (l.eq & 1) << 1)), e(csel(T0, T1, T0, u ? LO : LT));
             e(ls(true, 2, T1, CTX, OFF(so))), e(dp(ORR, T0, T0, T1));
         }
         e(ls(false, 0, T0, CTX, OFF(cr) + f));
@@ -551,6 +653,7 @@ struct Tr {
         if (h != t) writes(h, true);
         return h;
     }
+    bool used_by_lazy(u32 h) const { for (const Lazy &l : lazy) if (l.kind == Lazy::FLOAT && (l.a == h || l.b == h)) return true; return false; }
     void set_lazy(u32 f, Lazy l) {
         // temporaries don't live long enough: such a comparison is written at once
         lazy[f] = l;
@@ -563,6 +666,7 @@ struct Tr {
     // the host condition for a CR bit being 1 (after compare()), or ~0
     static u32 cond_of(const Lazy &l, u32 bit) {
         static const u8 s[3] = {LT, GT, EQ}, u[3] = {LO, HI, EQ}, f[4] = {MI, GT, EQ, VS};
+        if (bit == 2 && l.eq) return l.kind == Lazy::SIGNED ? (l.eq == 1 ? LE : GE) : l.eq == 1 ? LS : l.kind == Lazy::FLOAT ? GE : HS;  // (of floats, neither with what isn't a number)
         if (l.kind == Lazy::FLOAT) return f[bit];
         return bit == 3 ? ~0u : l.kind == Lazy::SIGNED ? s[bit] : u[bit];
     }
@@ -605,6 +709,7 @@ struct Tr {
             auto r = [&](u32 g) { if (!(wrote >> g & 1)) read |= 1u << g; };
             switch (i.op()) {
                 case 32: case 34: case 40: case 42: if (i.a()) r(i.a()); wrote |= 1u << i.d(); break;
+                case 33: case 35: case 41: case 43: r(i.a()), wrote |= 1u << i.a() | 1u << i.d(); break;
                 case 10: case 11: r(i.a()); break;
                 case 14: case 15: if (i.a()) r(i.a()); wrote |= 1u << i.d(); break;
                 case 24: case 28: r(i.d()), wrote |= 1u << i.a(); break;
@@ -642,6 +747,7 @@ struct Tr {
                     if (i.a()) r(i.a());
                     w(i.d());
                     break;
+                case 33: case 35: case 41: case 43: if (i.a() == 1) return false; r(i.a()), w(i.a()), w(i.d()); break;
                 case 10: case 11: r(i.a()); break;
                 case 14: case 15: if (i.a()) r(i.a()); w(i.d()); break;
                 case 21: case 24: case 28: r(i.d()), w(i.a()); break;
@@ -714,7 +820,7 @@ struct Tr {
                 if (fifo_more()) fifo_open();
                 return fifo_put(kind, h);
             }
-            if (HARDWARE && (u32)x.off >> HW_BIT & 1) return to_cold(B_, load ? C_READ : C_WRITE, kind, n, h);
+            if (HARDWARE && ((u32)x.off >> HW_BIT & 1 || (k.paged && ((u32)x.off & PHYS) >= PAGED))) return to_cold(B_, load ? C_READ : C_WRITE, kind, n, h);
             mov32(T0, x.off & PHYS);
             return e(ls_idx(load, kind, h, MEM, T0));
         }
@@ -722,7 +828,7 @@ struct Tr {
             const u32 a = rd(x.a, T0), b = rd(x.b, T2);
             e(dp(ADD, T0, a, b));
             if (k.faults) return may_fault(ls_idx(load, kind, h, MEM, T0), load ? C_READ : C_WRITE, kind, n, h);
-            to_cold(tb(TBNZ, T0, HW_BIT), load ? C_READ : C_WRITE, kind, n, h);
+            away(T0, load ? C_READ : C_WRITE, kind, n, h);
             e(logic_imm(AND, T0, T0, PHYS));
             return e(ls_idx(load, kind, h, MEM, T0));
         }
@@ -736,8 +842,7 @@ struct Tr {
         if (k.faults && !x.off && bases[0].g != x.a && bases[1].g != x.a) return reach(ls_idx(load, kind, h, MEM, rd(x.a, T0)));
         const u32 slot = base_of(x.a);
         if (!safe && !k.faults) {
-            const u32 a = rd(x.a, T0);
-            to_cold(tb(TBNZ, a, HW_BIT), load ? C_READ : C_WRITE, kind, n, h);
+            away(rd(x.a, T0), load ? C_READ : C_WRITE, kind, n, h);
         }
         if (ls_off_ok(kind, x.off)) return reach(ls(load, kind, h, slot, x.off));
         const u32 m = x.off < 0 ? -x.off : x.off;  // (16 bits)
@@ -769,6 +874,7 @@ struct Tr {
             if (stores(op) && ((i.w ^ now.w) & 0x1FFFFF) == 0) return true;
             if (is_branch(i) || effects(i).kind != PLAIN || op == 46 || op == 47 || (op >= 56 && op <= 61 && op != 59) || (op == 4 && (i.x() & 31) - 6 < 2)) return false;
             if (op == 4 || op == 59 || op == 63) continue;
+            if (op == 31 && i.x() == 467 && (i.a() | i.b() << 5) == SPR_DMAL) return false;  // (the DMA's: it uses x14 and x15)
             const bool store = (op >= 36 && op <= 39) || op == 44 || op == 45 || op >= 48;
             if ((!store && i.d() == now.a()) || (i.a() == now.a() && ((op >= 20 && op < 32) || (op >= 32 && op & 1)))) return false;
         }
@@ -800,6 +906,23 @@ struct Tr {
     void load_fp(u32 f, Ea x, bool dbl, bool upd);
     void store_fp(u32 f, Ea x, u32 how, bool upd);
     void quantized(u32 f, Ea x, u32 gq, bool one, bool load, bool upd);
+    u32 gqr_is[8] = {};  // what each one was last given, going up, if that was a constant; if not, Code::usual
+    static constexpr u32 NOT_SEEN = ~0u;
+    u32 constant_in(u32 g, u32 p) const {  // what a register is given just before p
+        u32 on = 0, plus = 0;
+        for (u32 k_ = 0; k_ < 12 && p > lo; k_++) {
+            const I i{word(p -= 4)};
+            const u32 op = i.op();
+            if ((op == 24 || op == 25) && i.a() == g && i.d() == g && !plus) on |= op == 25 ? i.uimm() << 16 : i.uimm();
+            else if (op == 14 && i.a() == g && i.d() == g && !on) plus += i.simm();
+            else if ((op == 14 || op == 15) && i.d() == g && !i.a()) return ((op == 15 ? i.uimm() << 16 : (u32)i.simm()) + plus) | on;
+            else if (is_branch(i) || (i.a() == g && ((op >= 20 && op < 30) || op == 31))) return NOT_SEEN;
+            else if (i.d() == g && op != 10 && op != 11 && !(op >= 36 && op < 40) && op != 44 && !(op == 31 && i.x() == 467)) return NOT_SEEN;
+        }
+        return NOT_SEEN;
+    }
+    static u32 gqr_written(I i) { const u32 n = i.a() | i.b() << 5; return i.op() == 31 && i.x() == 467 && n > SPR_GQR0 && n < SPR_GQR0 + 8 ? n - SPR_GQR0 : 0; }
+    void usual_gqrs() { for (u32 j = 0; j < 8; j++) gqr_is[j] = k.usual[j].is; }
     void update(const Ea &x) {
         const u32 d = out(x.a, T0);
         if (x.idx) { const u32 a = rd(x.a, T0), b = rd(x.b, T2); e(dp(ADD, d, a, b)); }
@@ -828,14 +951,14 @@ struct Tr {
     void ca_to_flags() { e(ls(true, 2, T2, CTX, OFF(ca))), e(add_imm(SUBS, ZR, T2, 1)); }
     void branch(u32 w, u32 block);
     bool goes_on(u32 to) const { return inside(to) && flags[idx(to)] & CONT; }  // the state here is the next block's
-    void edge(u32 w, u32 to, u32 raise_) {  // a branch to a block of this range, the registers made doubles only on that way
-        if (!raise_) return fixes.push_back({here(), to}), e(w);
-        u32 one = 0;
-        for (u32 f = 0; f < 32; f++) if (raise_ >> f & 1 && form[f] == S1) one |= 1u << f;
-        to_cold(w, C_EDGE, to, one, raise_ & ~one);
-        cold.back().v = loaded & in_moved[idx(to)];
+    void edge(u32 w, u32 to, const Change &c) {  // a branch to a block of this range, the registers made what it wants only on that way
+        if (!c) return fixes.push_back({here(), to}), e(w);
+        to_cold(w, C_EDGE, to), cold.back().change = c;
     }
     void analyse(const std::vector<u32> &entries);
+    enum : u8 { NOTHING, FLOATS, BRANCH, STOP, MSR };  // what the floating point analysis needs of each instruction (STOP: what follows isn't reached from it)
+    std::vector<u8> what;
+    void first_states(const std::vector<u32> &unknown);
     void block(u32 from, u32 to);
     bool run(const std::vector<u32> &entries);
 };
@@ -901,15 +1024,39 @@ void Tr::quantized(u32 f, Ea x, u32 gq, bool one, bool load, bool upd) {
     if (upd && host_gpr(x.a) >= 0) writes(host_gpr(x.a));  // (now: hardware's path does it all at once, and comes back after)
     const u32 h = load ? fout(f, V2) : fpair(f, V0, true);
     if (x.a != ~0u && !x.idx && !(known >> x.a & 1)) base_of(x.a);  // (before the paths part: both must have it)
-    e(::a64::ls(true, 2, T1, CTX, OFF(gqr) + 4 * gq));
-    eas.push_back(x);
     const size_t c0 = cold.size();
-    to_cold(tb(TBNZ, T1, load ? 18 : 2), C_PSQ, one | load << 1, (u32)eas.size() - 1, pc);
-    cold.back().v = h, cold.back().f = host_fpr(f) >= 0 && (load || form[f]) ? host_fpr(f) + 1 : 0;
-    if (!load) e(rr(REV32_8B, V0, h));
-    access(load, F | (one ? 2 : 3), V0, x);
-    if (load && !one) for (size_t k_ = c0; k_ < cold.size(); k_++) if (cold[k_].kind == C_READ) cold[k_].a |= SWAP;
-    if (load) e(rr(REV32_8B, h, V0));
+    const u32 kind = load ? gqr_is[gq] >> 16 : gqr_is[gq] & 0xFFFF, scale = kind >> 8;
+    const bool in_place = (gq || !k.floats0) && kind & 4 && !(kind & 0xE0F8), big = kind & 1, sign = kind & 2;
+    const auto apart = [&](Cold &c, u32 more) {
+        c.kind = C_PSQ, c.a = one | load << 1 | more, c.c = pc, c.v = h, c.f = host_fpr(f) >= 0 && (load || form[f]) ? host_fpr(f) + 1 : 0;
+    };
+    if (gq || !k.floats0) {
+        eas.push_back(x);
+        e(::a64::ls(true, in_place ? 1 : 2, T1, CTX, OFF(gqr) + 4 * gq + (in_place && load ? 2 : 0)));
+        if (in_place && kind >> 12) e(add_imm(SUB, T1, T1, kind & 0xF000));
+        if (in_place) e(add_imm(SUB, T1, T1, kind & 0xFFF));
+        to_cold(in_place ? CBNZ | T1 : tb(TBNZ, T1, load ? 18 : 2), C_PSQ, 0, (u32)eas.size() - 1);
+        apart(cold.back(), in_place ? AGAIN | gq << 4 : 0);
+    }
+    if (in_place) {  // (as the stubs do; the point's place goes with the instruction that makes a float of a number, or a number of a float)
+        const auto at = [&](u32 with, u32 without, u32 d, u32 s) { e(scale ? with | (64 - scale) << 16 | s << 5 | d : rr(without, d, s)); };
+        const size_t c1 = cold.size();
+        if (!load) {
+            at(0x0F00FC00, FCVTZS_2S, V1, h), e(rr(big && !sign ? SQXTUN_4H : SQXTN_4H, V1, V1));
+            e(rr(big ? REV16_8B : sign ? SQXTN_8B : SQXTUN_8B, V1, V1));
+        }
+        access_code(load, F | (big + !one), load ? V0 : V1, x);
+        for (size_t k_ = c1; k_ < cold.size(); k_++) apart(cold[k_], AGAIN | gq << 4);
+        if (load) {
+            e(big ? rr(REV16_8B, V0, V0) : rr(sign ? SSHLL_8H : USHLL_8H, V0, V0)), e(rr(sign ? SSHLL_4S : USHLL_4S, V0, V0));
+            at(sign ? 0x0F00E400 : 0x2F00E400, sign ? SCVTF_2S : UCVTF_2S, h, V0);
+        }
+    } else {
+        if (!load) e(rr(REV32_8B, V0, h));
+        access(load, F | (one ? 2 : 3), V0, x);
+        if (load && !one) for (size_t k_ = c0; k_ < cold.size(); k_++) if (cold[k_].kind == C_READ) cold[k_].a |= SWAP;
+        if (load) e(rr(REV32_8B, h, V0));
+    }
     BACK_HERE(c0);  // (the slow paths leave it in h, too)
     for (size_t k_ = c0; load && k_ < cold.size(); k_++) (cold[k_].kind == C_PSQ ? cold[k_].v : cold[k_].c) = h;
     if (load) {
@@ -990,7 +1137,7 @@ void Tr::inst_fp(I i) {
         case 23: e(rr(FCMPZ | D, 0, a)), e(fcsel(V0, c, b, GE)); break;
         case 24: e(0x1E2E1000 | dd | V1), e(rrr(FDIV | dd, r, V1, b)); break;
         case 25: e(rrr(FMUL | dd, r, a, c)); break;
-        case 26: e(rr(FSQRT | D, V0, b)), e(0x1E6E1000 | V1), e(rrr(FDIV | D, V0, V1, V0)); break;
+        case 26: e(rr(FRSQRTE_D, V0, b)), e(rrr(FMUL | D, V1, V0, V0)), e(rrr(FRSQRTS_D, V1, b, V1)), e(rrr(FMUL | D, V0, V0, V1)); break;
         case 28: e(fmadd(FNMSUB ^ fused, r, a, c, b)); break;
         case 29: e(fmadd(FMADD ^ fused, r, a, c, b)); break;
         case 30: e(fmadd(FNMSUB ^ fused, r, a, c, b)), e(rr(FNEG | dd, r, r)); break;
@@ -1066,7 +1213,7 @@ void Tr::inst_ps(I i) {
     }
     if (x5 == 26) {
         const u32 h = fout(d, V2), b = fdbl2(i.b(), 30);
-        e(rr(VFSQRT, V0, b)), e(VONE | V1), e(rrr(VFDIV, V0, V1, V0)), e(rr(FCVTN, h, V0));
+        e(rr(VFRSQRTE, V0, b)), e(rrr(VFMUL, V1, V0, V0)), e(rrr(VFRSQRTS, V1, b, V1)), e(rrr(VFMUL, V0, V0, V1)), e(rr(FCVTN, h, V0));  // (as step.cpp's)
         return fset(d, h, P2);
     }
     const u32 h = fout(d, V2);
@@ -1074,6 +1221,9 @@ void Tr::inst_ps(I i) {
     const u32 c = x5 == 18 || x5 == 20 || x5 == 21 || x5 == 24 ? 0 : fpair(i.c(), 31, x5 == 10 || x5 == 11);
     const bool as_loaded = (x5 == 10 || x5 == 11) && (!sg(i.c()) || loaded >> i.c() & 1);  // (one half is its)
     auto mla = [&](u32 op, bool neg) {  // a c + b, or - b
+        // (the one added, in a temporary or not needed again: made here, as what's a float is, and not something a caller may have left)
+        if (!neg && (h == a || h == c) && b != h && b != a && b != c && (b >= V0 || (sg(i.b()) && !(live_fp[idx(pc)] >> i.b() & 1) && !used_by_lazy(b))))
+            return e(rrr(op, b, a, c)), e(vmov(h, b));
         const u32 r = h == a || h == c ? V0 : h;
         if (neg) e(rr(SFNEG, r, b));
         else if (r != b) e(vmov(r, b));
@@ -1274,6 +1424,12 @@ void Tr::inst31(I i) {
                 return done(i.d(), d);
             }
             const u32 s = rd(i.d(), T0);
+            if (HARDWARE && n == SPR_DMAL) {
+                e(mov(T1, s)), b_stub(BL, stubs.locked);
+                for (auto &b : bases) b.g = ~0u;
+                return;
+            }
+            if (const u32 q = gqr_written(i)) if (gqr_is[q] = constant_in(i.d(), pc); gqr_is[q] == NOT_SEEN) gqr_is[q] = k.usual[q].is;
             return e(n == SPR_CTR ? mov(CTR, s) : ls(false, 2, s, CTX, off));
         }
         case 598: case 854:  // sync, eieio: other processors look
@@ -1405,7 +1561,11 @@ void Tr::inst(u32 w) {
             }
             const u32 f = i.d() >> 2;
             const Effects x = effects(i);
-            for (u32 k = 0; k < 8; k++) if ((x.cr_read & ~(live_cr[idx(pc)] & 0)) >> k & 1) settle(k);
+            if (Lazy &l = lazy[f]; i.x() == 449 && l.kind != Lazy::NONE && i.a() >> 2 == f && i.b() >> 2 == f && (i.d() & 3) == 2) {
+                const u32 what = 1u << (i.a() & 3) | 1u << (i.b() & 3);  // (less or greater, with equal)
+                if (what == 5 || what == 6) if (const u8 eq = what & 3; !l.eq || l.eq == eq) return void(l.eq = eq);
+            }
+            for (u32 k = 0; k < 8; k++) if (x.cr_read >> k & 1) settle(k);
             if (i.x() == 0) {
                 lazy[f].kind = Lazy::NONE;
                 e(ls(true, 0, T0, CTX, OFF(cr) + (i.a() >> 2)));
@@ -1447,7 +1607,7 @@ void Tr::inst(u32 w) {
             const bool load = i.op() == 46;
             if (load) for (u32 g = i.d(); g < 32; g++) if (host_gpr(g) >= 0) writes(host_gpr(g));
             const u32 b = base_of(dea.a);
-            if (dea.a != 1 && !k.faults) to_cold(tb(TBNZ, rd(dea.a, T0), HW_BIT), C_RARE, pc, w);
+            if (dea.a != 1 && !k.faults) away(rd(dea.a, T0), C_RARE, pc, w);
             const auto reach = [&](u32 g, u32 op) { if (g == i.d() && dea.a != 1 && k.faults) may_fault(op, C_RARE, pc, w); else e(op); };  // (the first)
             for (u32 g = i.d(); g < 32; g++) {
                 const s32 off = dea.off + 4 * (g - i.d());
@@ -1457,7 +1617,7 @@ void Tr::inst(u32 w) {
                     if (host_gpr(g) < 0) e(ls(false, 2, h, CTX, OFF(gpr) + 4 * g));
                 } else e(rr(REV, T1, rd(g, T1))), reach(g, ls(false, 2, T1, b, off));
             }
-            if (dea.a != 1 && !cold.empty() && cold.back().kind == C_RARE) cold.back().back = here();
+            if (dea.a != 1) for (size_t j = cold.size(); j-- && cold[j].kind == C_RARE && cold[j].a == pc;) cold[j].back = here();
             if (load) for (u32 g = i.d(); g < 32; g++) {
                 for (auto &s : bases) if (s.g == g) s.g = ~0u;
                 known &= ~(1u << g);
@@ -1481,11 +1641,12 @@ void Tr::branch(u32 w, u32 from) {
     const bool reg = i.op() == 19, link = links(i), all = always(i);
     const u32 to = reg ? 0 : target_of(i, pc), f = i.a() >> 2;
     const bool use_ctr = !all && !(i.d() & 4) && !(reg && i.x() == 528), use_cr = !all && !(i.d() & 16);
-    if (link || !goes_on(pc + 4)) canon(live_fp[idx(pc)]);  // (what's needed on either way, once)
-    const u32 there = raised(reg || !inside(to) ? live_fp[idx(pc)] : in_fp[idx(to)]);  // made doubles only on the way taken
-    const Lazy keep = lazy[f];
-    settle_all(live_cr[idx(pc)]);
-    if (use_cr) lazy[f] = keep;
+    const bool on = goes_on(pc + 4), here_ = !reg && inside(to);  // (what comes after it has the comparisons as they are)
+    Lazy keep[8];
+    std::copy(std::begin(lazy), std::end(lazy), keep);
+    settle_all(!on ? live_cr[idx(pc)] : here_ ? in_cr[idx(to)] : reg && i.x() == 16 ? 0x1C | back_cr[idx(pc)] : 0xFF);
+    for (u32 k_ = 0; k_ < 8; k_++) if ((use_cr && k_ == f) || (on && in_cr[idx(pc) + 1] >> k_ & 1)) lazy[k_] = keep[k_];
+    if (link) canon(live_fp[idx(pc)]);
     if (reg && i.x() == 16 && link) e(ls(true, 2, T2, CTX, OFF(lr))), e(mov(15, T2));  // (bclrl: the old LR; x15 is free at a block's end)
     u32 back = 0;
     if (link) {
@@ -1494,8 +1655,11 @@ void Tr::branch(u32 w, u32 from) {
     }
     if (use_ctr) e(add_imm(SUB, CTR, CTR, 1));
     const bool idle = !reg && !link && !use_ctr && ((to == from && idle_loop(from, pc)) || (use_cr && busy_wait(to, from, pc)) || still_loop(to, pc));
+    // made what's wanted there only on the way taken
+    const Change there = link ? Change() : here_ && !idle ? change_to(idx(to)) : here_ ? change({}, in_fp[idx(to)], in_moved[idx(to)], 0)
+                              : change({}, live_fp[idx(pc)] & (reg && i.x() == 16 ? 0xFFFFC01E | back_fp[idx(pc)] : ~0u), moved[idx(pc)], 0);
     std::vector<u32> skips;
-    const bool direct = !reg && !link && !idle && inside(to);  // one conditional branch is enough
+    const bool direct = here_ && !link && !idle;  // one conditional branch is enough
     if (use_ctr) {
         const u32 op = i.d() & 2 ? CBZ : CBNZ;  // (taken when)
         if (!use_cr && direct) return edge(op | CTR, to, there);
@@ -1504,7 +1668,7 @@ void Tr::branch(u32 w, u32 from) {
     if (use_cr) {
         u32 c = test_bit(i.a());
         if (!(i.d() & 8)) c ^= 1;
-        if (idle) to_cold(BCOND | c, C_IDLE, to);
+        if (idle) to_cold(BCOND | c, C_IDLE, to), cold.back().change = there;
         else if (direct) edge(BCOND | c, to, there);
         else skips.push_back(here()), e(BCOND | (c ^ 1));
         if (idle || direct) {
@@ -1512,7 +1676,7 @@ void Tr::branch(u32 w, u32 from) {
             return;
         }
     }
-    for (u32 g = 0; g < 32; g++) if (there >> g & 1) raise(host_fpr(g), form[g], kept(g, moved[idx(pc)]));
+    make(there);
     if (idle) e(movn(CYC, 0)), mov32(T0, to), b_stub(B_, stubs.leave);
     else if (!reg) jump(to, link);
     else if (!link && i.x() == 16) {
@@ -1531,13 +1695,19 @@ void Tr::branch(u32 w, u32 from) {
 void Tr::block(u32 from, u32 to) {
     const bool cont = flags[idx(from)] & CONT;
     if (!cont) {
-        known = 0, fp_seen = false;
+        known = 0;
         for (auto &b : bases) b.g = ~0u;
         for (auto &l : lazy) l.kind = Lazy::NONE;
-        for (auto &f : form) f = D2;
+        const State s = entry(idx(from));
+        for (u32 f = 0; f < 32; f++) form[f] = s.one >> f & 1 ? S1 : s.two >> f & 1 ? P2 : D2;
+        fp_seen = s.fp, loaded = (s.one | s.two) & maybe_loaded(idx(from));
+        if (s.fp || s.one | s.two) doors.push_back({idx(from), 0});
     }
     host[idx(from)] = here();
-    if (flags[idx(from)] & CHECK) to_cold(tb(TBNZ, CYC, 31), C_LEAVE, from);
+    if (flags[idx(from)] & CHECK) {
+        to_cold(tb(TBNZ, CYC, 31), C_LEAVE, from);
+        cold.back().change = change({}, in_fp[idx(from)], in_moved[idx(from)], 0);
+    }
     check_and_count((to - from) / 4);
     for (u32 p = from; p < to; p += 4) {
         const Effects x = effects(I{word(p)});
@@ -1556,6 +1726,8 @@ void Tr::block(u32 from, u32 to) {
         if (is_branch(i)) {
             branch(w, from);
             falls = !always(i) || links(i);
+            if (falls && inside(pc + 4) && !goes_on(pc + 4)) arrive(idx(pc + 4));
+            else if (falls && !inside(pc + 4)) canon(live_fp[idx(pc)]);
             break;
         }
         const Effects x = effects(i);
@@ -1571,9 +1743,13 @@ void Tr::block(u32 from, u32 to) {
         }
     }
     if (pc < to) {
-        for (auto &l : lazy) l.kind = Lazy::NONE;  // (settled before the branch)
+        if (!falls || !goes_on(pc + 4)) for (auto &l : lazy) l.kind = Lazy::NONE;  // (settled before the branch)
         pc += 4;
-    } else if (!goes_on(to)) pc = to - 4, settle_all(live_cr[idx(pc)]), canon(live_fp[idx(pc)]), pc = to;
+    } else if (!goes_on(to)) {
+        pc = to - 4, settle_all(live_cr[idx(pc)]);
+        inside(to) ? arrive(idx(to)) : canon(live_fp[idx(pc)]);
+        pc = to;
+    }
     if (falls && !inside(to)) jump(to, false), falls = false;
     const u32 since = here() - last_flush;
     if (falls ? since > 2500 : since > 1200) {
@@ -1627,124 +1803,320 @@ void Tr::analyse(const std::vector<u32> &entries) {
         else flags[k_] |= CONT;
         seen |= fp;
     }
-    // What's needed after each instruction, from the end back until nothing changes. What changes at a loop's start matters to its last branch:
-    // the loop alone is done again, or everything when it's a long one.
-    std::vector<u32> last(n);  // (the furthest branch back to it)
-    for (u32 k_ = 0; k_ < n; k_++) if (const I i{word(lo + 4 * k_)}; !(flags[k_] & SKIP) && is_branch(i) && i.op() != 19 && !links(i))
-        if (const u32 to = target_of(i, lo + 4 * k_); inside(to) && idx(to) <= k_) last[idx(to)] = k_ + 1;
-    constexpr u32 NEAR = 4096;
-    auto changed = [&](u32 &k_, bool &again) { if (last[k_] > k_ + NEAR) again = true; else if (last[k_]) k_ = last[k_]; };
-    in_fp.assign(n + 1, 0), in_fp[n] = ~0u;
-    std::vector<u8> in_cr(n + 1, 0xFF), in_ca(n + 1, 1);
-    std::fill(in_cr.begin(), in_cr.end() - 1, 0), std::fill(in_ca.begin(), in_ca.end() - 1, 0);
-    for (bool again = true; again;) {
+    // What's needed after each instruction, from the end back until nothing changes. It depends on what follows and where it goes: only the pieces of 32
+    // with something after them that changed are gone over again, the near ones at once (a loop's start matters to its last branch).
+    constexpr u32 PIECE = 32, NEAR = 4096 / PIECE, CALLS = 1u << 31;
+    const u32 many = (n + PIECE - 1) / PIECE;
+    what.assign(n, NOTHING);
+    struct Does { u8 cr_read, cr_write, ca_read, ca_write; };
+    std::vector<Does> does(n);
+    std::vector<u32> from_at(n + 2), from;  // (who goes to each, in order; with CALLS, those that come back)
+    std::vector<u8> called(n);
+    for (u32 k_ = 0; k_ < n; k_++) {
+        const u32 p = lo + 4 * k_;
+        const I i{word(p)};
+        const Effects x = effects(i);
+        does[k_] = {x.cr_read, x.cr_write, x.ca_read, x.ca_write};
+        if (flags[k_] & SKIP) what[k_] = STOP;
+        else if (is_branch(i)) {
+            what[k_] = BRANCH;
+            if (const u32 to = target_of(i, p); i.op() != 19 && inside(to)) from_at[idx(to) + 2]++, called[idx(to)] |= i.op() == 18 && links(i);
+        } else if (x.kind == BAD || x.kind == END_RARE) what[k_] = STOP;
+        else if (i.op() == 31 && i.x() == 146) what[k_] = MSR;
+        else if (u32 r, w; fp_effects(i, r, w), r | w) what[k_] = FLOATS;
+    }
+    for (u32 k_ = 2; k_ < n + 2; k_++) from_at[k_] += from_at[k_ - 1];
+    from.resize(from_at[n + 1]);
+    for (u32 k_ = 0; k_ < n; k_++) if (what[k_] == BRANCH) if (const I i{word(lo + 4 * k_)}; i.op() != 19 && inside(target_of(i, lo + 4 * k_)))
+        from[from_at[idx(target_of(i, lo + 4 * k_)) + 1]++] = k_ | (links(i) ? CALLS : 0);
+    enum { SAME, CHANGED, CHANGED_FOR_CALLS };
+    const auto from_the_end = [&](std::vector<u8> &dirty, auto &&look) { for (bool again = true; again;) {
         again = false;
-        for (u32 k_ = n; k_-- > 0;) {
-            const u32 p = lo + 4 * k_;
-            if (flags[k_] & SKIP) { in_cr[k_] = 0xFF, in_ca[k_] = 1, in_fp[k_] = ~0u; continue; }
-            const I i{word(p)};
-            const Effects x = effects(i);
-            u32 cr = in_cr[k_ + 1], ca = in_ca[k_ + 1], fp = in_fp[k_ + 1], fr, fw;
-            fp_effects(i, fr, fw);
-            if (is_branch(i)) {
-                if (always(i) && !links(i)) cr = ca = fp = 0;
-                // A call may use CR1 (a variable argument list's floats) and must keep CR2 to CR4; a return hands back only these.
-                // Nothing passes its caller or callee the other fields or the carry: the consoles' calling convention.
-                // Of the floating point registers f0 is never passed, and only f1 to f4 and those a callee keeps are handed back.
-                // But a compiler that sees both may leave something in any of them that the callee doesn't touch: what's needed after a call is needed.
-                if (links(i)) cr |= 0x1E, fp |= ~1u;
-                else if (i.op() == 19 && i.x() == 16) cr |= 0x1C, fp |= 0xFFFFC01E;
-                else if (i.op() == 19) cr |= 0xFF, ca = 1, fp = ~0u;
-                else if (inside(target_of(i, p))) cr |= in_cr[idx(target_of(i, p))], ca |= in_ca[idx(target_of(i, p))], fp |= in_fp[idx(target_of(i, p))];
-                else cr |= 0xFF, ca = 1, fp = ~0u;
+        for (u32 c = many; c-- > 0;) {
+            if (!std::exchange(dirty[c], 0)) continue;
+            u32 back = c;
+            for (u32 k_ = std::min(n, (c + 1) * PIECE); k_-- > c * PIECE;) {
+                const u32 how = look(k_);
+                if (how == SAME) continue;
+                if (k_ == c * PIECE && c) dirty[c - 1] = 1;
+                for (u32 s = from_at[k_]; s < from_at[k_ + 1]; s++) {
+                    const u32 at = from[s] & ~CALLS, its = at / PIECE;
+                    if ((from[s] & CALLS && how != CHANGED_FOR_CALLS) || (its == c && at < k_)) continue;
+                    dirty[its] = 1;
+                    if (its > c + NEAR) again = true; else back = std::max(back, its);
+                }
             }
-            if (x.kind == BAD || x.kind == END_RARE) fr = ~0u, fw = 0;
-            live_cr[k_] = cr, live_ca[k_] = ca, live_fp[k_] = fp;
-            const u32 nfp = fr | (fp & ~fw);
-            const u8 ncr = x.cr_read | (cr & ~x.cr_write), nca = x.ca_read || (ca && !x.ca_write);
-            if (ncr != in_cr[k_] || nca != in_ca[k_] || nfp != in_fp[k_]) in_cr[k_] = ncr, in_ca[k_] = nca, in_fp[k_] = nfp, changed(k_, again);
+            if (back > c || dirty[c]) c = back + 1;
+        }
+    } };
+    in_cr.assign(n + 1, 0xFF);
+    std::vector<u8> in_ca(n + 1, 1);
+    std::fill(in_cr.begin(), in_cr.end() - 1, 0), std::fill(in_ca.begin(), in_ca.end() - 1, 0);
+    back_cr.assign(n, 0), back_ca.assign(n, 0), back_fp.assign(n, 0);
+    std::vector<u8> dirty_cr(many, 1), dirty_fp(many, 1);
+    const auto needed_cr = [&] { from_the_end(dirty_cr, [&](u32 k_) -> u32 {
+        u32 cr = in_cr[k_ + 1], ca = in_ca[k_ + 1];
+        if (flags[k_] & SKIP) cr = 0xFF, ca = 1;
+        else if (what[k_] == BRANCH) {
+            const u32 p = lo + 4 * k_;
+            const I i{word(p)};
+            if (always(i) && !links(i)) cr = ca = 0;
+            // A call may use CR1 (a variable argument list's floats) and must keep CR2 to CR4; a return hands back only these.
+            // Nothing passes its caller or callee the other fields or the carry: the consoles' calling convention. (But for what `hand_back` finds)
+            if (links(i)) {
+                cr |= 0x1E;
+                if (i.op() == 18 && inside(target_of(i, p))) cr |= in_cr[idx(target_of(i, p))], ca |= in_ca[idx(target_of(i, p))];
+            } else if (i.op() == 19 && i.x() == 16) cr |= 0x1C | back_cr[k_], ca |= back_ca[k_];
+            else if (i.op() == 19) cr |= 0xFF, ca = 1;
+            else if (inside(target_of(i, p))) cr |= in_cr[idx(target_of(i, p))], ca |= in_ca[idx(target_of(i, p))];
+            else cr |= 0xFF, ca = 1;
+        }
+        if (!(flags[k_] & SKIP)) live_cr[k_] = cr, live_ca[k_] = ca;
+        const Does x = flags[k_] & SKIP ? Does{} : does[k_];
+        const u8 ncr = x.cr_read | (cr & ~x.cr_write), nca = x.ca_read || (ca && !x.ca_write);
+        if (ncr == in_cr[k_] && nca == in_ca[k_]) return SAME;
+        const bool for_calls = ncr & ~in_cr[k_] & ~0x1E || nca != in_ca[k_];
+        in_cr[k_] = ncr, in_ca[k_] = nca;
+        return for_calls ? CHANGED_FOR_CALLS : CHANGED;
+    }); };
+    needed_cr();
+    // The same for the floating point registers. f0 is never passed, and only f1 to f4 and those a callee keeps are handed back. A function called by its
+    // address may want any other; one that's here, those it was seen to need, but it's in turn only known when the ones it calls are. What's needed after a
+    // call is needed before it as well: a compiler that sees both may leave something in any register that the callee doesn't touch.
+    in_fp.assign(n + 1, 0), in_fp[n] = ~0u;
+    const auto needed_fp = [&] { from_the_end(dirty_fp, [&](u32 k_) -> u32 {
+        u32 fp = in_fp[k_ + 1], r = 0, w = 0;
+        if (what[k_] == STOP) r = ~0u;
+        else if (what[k_] == FLOATS) fp_effects(I{word(lo + 4 * k_)}, r, w);
+        else if (what[k_] == BRANCH) {
+            const u32 p = lo + 4 * k_;
+            const I i{word(p)};
+            if (always(i) && !links(i)) fp = 0;
+            const u32 to = i.op() == 19 ? ~0u : target_of(i, p);
+            if (i.op() != 19 && inside(to)) fp |= in_fp[idx(to)];
+            else fp |= links(i) ? ~1u : i.op() == 19 && i.x() == 16 ? 0xFFFFC01E | back_fp[k_] : ~0u;
+        }
+        live_fp[k_] = fp, r |= fp & ~w;
+        return std::exchange(in_fp[k_], r) == r ? SAME : CHANGED_FOR_CALLS;
+    }); };
+    needed_fp();
+    // A linker that makes one piece of code of what many functions have alike (the Wii U's do) knows no convention: such a piece may compare something, or
+    // load any register, and return for its caller to look. So where something no function hands back is needed after a call, all the returns the callee
+    // may end at hand it back. (What only goes past the call is among it: it's as true)
+    {
+        struct Wanted { u32 fp = 0; u8 cr = 0, ca = 0; };
+        std::vector<Wanted> wanted(std::count(called.begin(), called.end(), 1));  // (from each function, by all who call it)
+        std::vector<u32> seen_by(n), to_see;
+        u32 looks = 0;
+        for (bool more = true; more;) {
+            more = false;
+            for (u32 k_ = 0, f = 0; k_ < n; k_++) {
+                if (!called[k_]) continue;
+                Wanted &w = wanted[f++];
+                u32 cr = 0, ca = 0, fp = 0;
+                for (u32 s = from_at[k_]; s < from_at[k_ + 1]; s++) {
+                    const u32 at = from[s] & ~CALLS, after = at + 1;
+                    if (!(from[s] & CALLS) || after >= n || flags[after] & SKIP || I{word(lo + 4 * at)}.op() != 18) continue;
+                    cr |= in_cr[after] & 0xE3, ca |= in_ca[after], fp |= in_fp[after] & 0x3FE1;
+                }
+                if (!((cr & ~w.cr) | (ca & ~w.ca) | (fp & ~w.fp))) continue;
+                w.cr |= cr, w.ca |= ca, w.fp |= fp, looks++, to_see.assign(1, k_);
+                while (!to_see.empty()) {
+                    u32 q = to_see.back();
+                    to_see.pop_back();
+                    for (; q < n && seen_by[q] != looks && what[q] != STOP; q++) {
+                        seen_by[q] = looks;
+                        if (what[q] != BRANCH) continue;
+                        const I x{word(lo + 4 * q)};
+                        if (links(x)) continue;
+                        if (x.op() == 19 && x.x() == 16 && ((w.cr & ~back_cr[q]) | (w.ca & ~back_ca[q]) | (w.fp & ~back_fp[q])))
+                            back_cr[q] |= w.cr, back_ca[q] |= w.ca, back_fp[q] |= w.fp, dirty_cr[q / PIECE] = dirty_fp[q / PIECE] = 1, more = true;
+                        if (x.op() != 19 && inside(target_of(x, lo + 4 * q))) to_see.push_back(idx(target_of(x, lo + 4 * q)));
+                        if (always(x)) break;
+                    }
+                }
+            }
+            if (more) needed_cr(), needed_fp();
         }
     }
+    std::vector<Does>().swap(does);
     // The same for what's stored or moved as it is. A number too small for a normal float isn't kept for a function called or returned to,
     // but in the registers a callee keeps.
     constexpr u32 SAVED = 0xFFFFC000, OVER = HARDWARE ? SAVED : ~0u;  // (OVER: past a call. The Wii U's compilers do that, the others haven't been seen to)
     in_moved.assign(n + 1, 0), in_moved[n] = ~0u, moved.assign(n, 0);
     auto there = [&](const std::vector<u32> &v, u32 to) { return inside(to) ? v[idx(to)] : ~0u; };
-    for (bool again = true; again;) {
-        again = false;
-        for (u32 k_ = n; k_-- > 0;) {
-            const u32 p = lo + 4 * k_;
-            const I i{word(p)};
-            const u8 kind = effects(i).kind;
-            u32 out = in_moved[k_ + 1], in;
-            if (flags[k_] & SKIP || (!is_branch(i) && (kind == BAD || kind == END_RARE))) out = in = ~0u;
-            else if (is_branch(i)) {
-                if (links(i)) out &= OVER;
-                else {
-                    if (always(i)) out = 0;
-                    out |= i.op() != 19 ? there(in_moved, target_of(i, p)) : i.x() == 16 ? SAVED : ~0u;
-                }
-                in = out;
-            } else {
-                const Moves m = moves(i, out);
-                in = m.from | (out & ~(m.makes == Moves::MADE || m.makes == Moves::LOADED || (m.makes == Moves::MOVED && i.op() == 4) ? 1u << i.d() : 0));
+    std::vector<u8> dirty(many, 1);
+    from_the_end(dirty, [&](u32 k_) -> u32 {
+        const u32 p = lo + 4 * k_;
+        const I i{word(p)};
+        u32 out = in_moved[k_ + 1], in;
+        if (what[k_] == STOP) out = in = ~0u;
+        else if (what[k_] == BRANCH) {
+            if (links(i)) out &= OVER;
+            else {
+                if (always(i)) out = 0;
+                out |= i.op() != 19 ? there(in_moved, target_of(i, p)) : i.x() == 16 ? SAVED | back_fp[k_] : ~0u;
             }
-            moved[k_] = out;
-            if (in != in_moved[k_]) in_moved[k_] = in, changed(k_, again);
+            in = out;
+        } else {
+            const Moves m = moves(i, out);
+            in = m.from | (out & ~(m.makes == Moves::MADE || m.makes == Moves::LOADED || (m.makes == Moves::MOVED && i.op() == 4) ? 1u << i.d() : 0));
         }
-    }
+        moved[k_] = out;
+        return std::exchange(in_moved[k_], in) == in ? SAME : CHANGED;
+    });
     // and from the start on, which may hold such a number
     constexpr u64 ONE = 1, BOTH = ONE << 32 | 1;
     may.assign(n + 1, 0);
-    std::vector<u8> called(n);
-    for (u32 k_ = 0; k_ < n; k_++) if (const I i{word(lo + 4 * k_)}; !(flags[k_] & SKIP) && i.op() == 18 && links(i) && inside(target_of(i, lo + 4 * k_)))
-        called[idx(target_of(i, lo + 4 * k_))] = 1;
     for (u32 k_ = 0; k_ < n; k_++) if (called[k_]) may[k_] = (u64)~0u << 32 | SAVED;
     if (pieces) for (u32 k_ = 0; k_ < n; k_++) if (flags[k_] & HARD) unknown.push_back(lo + 4 * k_);  // (another piece may come in anywhere)
     for (u32 p : unknown) if (inside(p)) may[idx(p)] = called[idx(p)] ? may[idx(p)] : ~0ull;
+    dirty.assign(many, 1);
     for (bool again = true; again;) {
         again = false;
+        for (u32 c = 0; c < many; c++) {
+            if (!std::exchange(dirty[c], 0)) continue;
+            u32 back = c;
+            for (u32 k_ = c * PIECE; k_ < std::min(n, (c + 1) * PIECE); k_++) {
+                const u32 p = lo + 4 * k_;
+                const I i{word(p)};
+                u64 out = may[k_];
+                auto to = [&](u32 where, u64 v) {
+                    if (!inside(where) || (may[idx(where)] | v) == may[idx(where)]) return;
+                    may[idx(where)] |= v;
+                    const u32 its = idx(where) / PIECE;
+                    if (its == c && where > p) return;
+                    dirty[its] = 1;
+                    if (its + NEAR < c) again = true; else back = std::min(back, its);
+                };
+                if (what[k_] == STOP) { to(p + 4, ~0ull); continue; }
+                if (what[k_] == BRANCH) {
+                    if (links(i)) out = (out & (OVER * BOTH));
+                    else if (i.op() != 19) to(target_of(i, p), out);
+                    if (always(i) && !links(i)) continue;
+                } else {
+                    const Moves m = moves(i, ~0u);
+                    const u64 d = BOTH << i.d();
+                    u64 from_ = 0;
+                    for (u32 f = m.from; f; f &= f - 1) from_ |= out >> __builtin_ctz(f) & BOTH;
+                    if (m.makes == Moves::MADE) out &= ~d;
+                    else if (m.makes == Moves::LOADED || m.makes == Moves::HALF_LOADED) out |= d;
+                    else if (m.makes == Moves::MOVED) out = (i.op() == 4 ? out & ~d : out) | from_ << i.d();
+                }
+                to(p + 4, out);
+            }
+            if (back < c || dirty[c]) c = back - 1;  // (its next is `back`)
+        }
+    }
+    first_states(unknown);
+}
+
+// What each block jumped to can count on (State): the least that all the ways to it have, worked out going round until nothing changes. An
+// instruction changes a register's form here as making its code does; where they'd ever differ a way is only longer, as each makes what's wanted.
+void Tr::first_states(const std::vector<u32> &unknown) {
+    constexpr u32 HOSTED = 0xFFF03FFF;  // (registers with a host's one)
+    first.assign(1, {}), first_of.assign(n + 1, 0);
+    for (u32 k_ = 0; k_ < n; k_++) if (flags[k_] & HARD && !(flags[k_] & SKIP)) first_of[k_] = (u32)first.size(), first.push_back({});
+    if (pieces) return;  // (another piece may come in anywhere)
+    const auto any = [&](u32 p) { if (inside(p)) first[first_of[idx(p)]].how = State::ANY; };
+    for (u32 p : unknown) any(p);
+    for (u32 k_ = 0; k_ < n; k_++) {
+        const u32 p = lo + 4 * k_;
+        if (what[k_] == STOP || what[k_] == MSR) any(p + 4);
+        else if (const I i{word(p)}; what[k_] == BRANCH && links(i)) { any(p + 4); if (i.op() != 19) any(target_of(i, p)); }
+    }
+    constexpr u32 NEAR = 4096;
+    for (bool again = true; again;) {
+        again = false;
+        State s;
+        bool on = false;
         for (u32 k_ = 0; k_ < n; k_++) {
+            const auto to = [&](State &b) {  // whether it's less than it was
+                if (b.how == State::ANY) return false;
+                if (b.how == State::NOT_YET) return b = s, b.how = State::SEEN, true;
+                const State was = b;
+                b.two = (b.one | b.two) & (s.one | s.two), b.one &= s.one, b.two &= ~b.one, b.fp = b.fp && s.fp;
+                return b.one != was.one || b.two != was.two || b.fp != was.fp;
+            };
+            if (first_of[k_]) {
+                State &b = first[first_of[k_]];
+                if (on) to(b);
+                on = b.how != State::NOT_YET, s = b.how == State::ANY ? State() : b;
+            }
+            if (!on || !what[k_]) continue;
             const u32 p = lo + 4 * k_;
             const I i{word(p)};
-            const u8 kind = effects(i).kind;
-            u64 out = may[k_];
-            u32 next = k_;
-            auto to = [&](u32 where, u64 v) {
-                if (!inside(where) || (may[idx(where)] | v) == may[idx(where)]) return;
-                may[idx(where)] |= v;
-                if (where <= p) idx(where) + NEAR > k_ ? void(next = idx(where) - 1) : void(again = true);
-            };
-            if (flags[k_] & SKIP || (!is_branch(i) && (kind == BAD || kind == END_RARE))) { to(p + 4, ~0ull); continue; }
-            if (is_branch(i)) {
-                if (links(i)) out = (out & (OVER * BOTH));
-                else if (i.op() != 19) to(target_of(i, p), out);
-                if (always(i) && !links(i)) { k_ = next; continue; }
-            } else {
-                const Moves m = moves(i, ~0u);
-                const u64 d = BOTH << i.d();
-                u64 from = 0;
-                for (u32 f = 0; f < 32; f++) if (m.from >> f & 1) from |= out >> f & BOTH;
-                if (m.makes == Moves::MADE) out &= ~d;
-                else if (m.makes == Moves::LOADED || m.makes == Moves::HALF_LOADED) out |= d;
-                else if (m.makes == Moves::MOVED) out = (i.op() == 4 ? out & ~d : out) | from << i.d();
+            if (what[k_] == STOP || what[k_] == MSR) { on = false; continue; }
+            if (what[k_] == BRANCH) {
+                on = !always(i) && !links(i);
+                if (const u32 t = links(i) || i.op() == 19 ? ~0u : target_of(i, p); t != ~0u && inside(t) && to(first[first_of[idx(t)]]) && t <= p) {
+                    if (idx(t) + NEAR > k_) k_ = idx(t) - 1, on = false;
+                    else again = true;
+                }
+                continue;
             }
-            to(p + 4, out);
-            k_ = next;
+            s.fp = true;
+            const u32 op = i.op(), x = i.x(), x5 = x & 31, d = 1u << i.d(), a = 1u << i.a(), b = 1u << i.b(), c = 1u << i.c();
+            const auto doubles = [&](u32 m) { s.one &= ~m, s.two &= ~m; };
+            const auto pairs = [&](u32 m) { s.two |= s.one & m, s.one &= ~m; };  // (one float written twice)
+            const auto one = [&] { s.two &= ~d, s.one |= d & HOSTED; };
+            const auto two = [&] { s.one &= ~d, s.two |= d & HOSTED; };
+            const auto floats = [&](u32 m) { return !(m & ~(s.one | s.two)); };
+            if (effects(i).kind == RARE) {
+                u32 r, w;
+                fp_effects(i, r, w), doubles(r | w);
+            } else if (op == 48 || op == 49 || op == 59 || (op == 31 && (x == 535 || x == 567)) || (op == 63 && x == 12)) one();
+            else if (op == 50 || op == 51 || (op == 31 && (x == 599 || x == 631))) doubles(d);
+            else if (op == 56 || op == 57) two();
+            else if (op == 60 || op == 61) pairs(d);
+            else if ((op == 63 && (x == 0 || x == 32)) || (op == 4 && !x5 && !(x & 64))) { if (!floats(a | b)) doubles(a | b); }
+            else if (op == 63) {
+                if ((x == 72 || x == 40 || x == 264 || x == 136) && floats(b | d)) x == 72 && b == d ? void() : pairs(d);
+                else if (!(x == 72 && b == d)) doubles(d);
+            } else if (op == 4 && x != 1014 && x5) {
+                if (x5 == 6) two();
+                else if (x5 == 7) pairs(d);
+                else if (x5 == 8 || x5 == 16 || x5 == 23) {
+                    const u32 from = b | (x5 == 8 ? 0 : a) | (x5 == 23 ? c : 0);
+                    if (floats(from)) pairs(from), two();
+                    else doubles(d);
+                } else {
+                    if (x5 != 26) pairs((x5 == 24 ? 0 : a) | (x5 == 12 || x5 == 13 || x5 == 25 ? 0 : b) | (x5 == 18 || x5 == 20 || x5 == 21 || x5 == 24 ? 0 : c));
+                    two();
+                }
+            }
         }
     }
 }
 
 bool Tr::run(const std::vector<u32> &entries) {
     analyse(entries);
+    std::map<std::pair<u32, u32>, u32> given;
+    for (u32 p = lo; p < hi; p += 4) if (const I i{word(p)}; gqr_written(i) && !(flags[idx(p)] & SKIP)) if (const u32 v = constant_in(i.d(), p); v != NOT_SEEN)
+        if (const u32 q = gqr_written(i), times = ++given[{q, v}]; times > k.usual[q].times) k.usual[q] = {v, times};
+    usual_gqrs();
     for (u32 p = lo; p < hi && !full;) {
         if (flags[idx(p)] & SKIP) { p += 4; continue; }
         u32 q = p + 4;
         while (q < hi && !(flags[idx(q)] & (LEAD | SKIP))) q += 4;
         block(p, q);
+        if (const I i{word(q - 4)}; i.op() == 19 && i.x() == 16 && always(i) && !links(i)) usual_gqrs();  // (another function)
         p = q;
     }
     flush_cold(false);
+    for (Door &d : doors) {
+        const u32 p = lo + 4 * d.block;
+        d.at = here();
+        if (HARDWARE) {
+            e(ls(true, 2, T0, CTX, OFF(msr)));
+            const u32 is_on = here();
+            e(tb(TBNZ, T0, 13)), e(movz(T1, 1)), e(ls(false, 2, T1, CTX, OFF(trap))), mov32(T0, p), b_stub(B_, stubs.leave);
+            patch(is_on, here());
+        }
+        const State s = entry(d.block);
+        make({0, 0, 0, s.one | s.two, maybe_loaded(d.block)});
+        fixes.push_back({here(), p}), e(B_);
+    }
     for (const Fix &f : fixes) patch(f.at, host[idx(f.to)]);
     return !full;
 }
@@ -1779,6 +2151,7 @@ void call(Tr &t, u32 field) { t.e(ldrx(T1, CTX, field)), t.e(BLR | T1 << 5); }
 void *(*g_code_direct)(u32 w, bool &floats);
 void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     k.rw = rw, k.rx = rx, k.cap = cap, k.size = 0;
+    for (auto &u : k.usual) u = {};
     if (k.pages) for (u32 p = 0; p < 1u << 18; p++) if (k.pages[p] != k.none) free(k.pages[p]);
     if (!k.pages) {
         k.none = (u32 *)calloc(1024, 4);
@@ -1827,6 +2200,26 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     call(t, OFF(rare));
     state(t, true, true);
     t.e(pop2(T2, 14)), t.e(pop2(14, 15)), t.e(RET);
+    // The locked cache's DMA, DMAL's new value in w17: programs that work on it a few hundred bytes at a time do this as often. DMAU has the memory's
+    // address and the length, in lines (none is 128), DMAL the cache's, the length's last two bits, the way (16: to the cache) and whether it's to start (2)
+    stubs.locked = place();
+    if (HARDWARE) {
+        t.e(logic_imm(AND, T0, T1, ~2u)), t.e(ls(false, 2, T0, CTX, OFF(spr) + 4 * SPR_DMAL));
+        const u32 go = t.here();
+        t.e(tb(TBNZ, T1, 1)), t.e(RET), t.patch(go, t.here());
+        t.e(ls(true, 2, T0, CTX, OFF(spr) + 4 * SPR_DMAU));
+        t.e(ubfx(14, T1, 2, 2)), t.e(bfi(14, T0, 2, 5)), t.e(add_imm(SUB, 14, 14, 1)), t.e(logic_imm(AND, 14, 14, 127));
+        t.e(logic_imm(AND, T0, T0, PHYS & ~31u)), t.e(X | dp(ADD, T0, MEM, T0));
+        t.e(logic_imm(AND, 15, T1, PHYS & ~31u)), t.e(X | dp(ADD, 15, MEM, 15));
+        const u32 way = t.here();
+        t.e(tb(TBNZ, T1, 4));
+        for (const bool load : {false, true}) {
+            if (load) t.patch(way, t.here());
+            const u32 again = t.here(), from = load ? T0 : 15, to = load ? 15 : T0;
+            t.e(0xACC10000 | V1 << 10 | from << 5 | V0), t.e(0xAC810000 | V1 << 10 | to << 5 | V0);  // ldp, stp q26, q27, [], #32
+            t.e(add_imm(SUBS, 14, 14, 1)), t.e(BCOND | PL), t.patch(t.here() - 1, again), t.e(RET);
+        }
+    }
     // a function of the host's, in x17: the program's registers that are in those it may change go through Cpu, and of the floating point ones that a function
     // may change (f0 to f13) nothing's kept, unless it has to do with them
     for (u32 f = 0; f < 2 && !HARDWARE; f++) {
@@ -1889,7 +2282,15 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         auto skip = [&](u32 op) { t.e(op); return t.here() - 1; };
         // (straight between the memory and v26: 1, 2 or 4 bytes)
         const auto direct = [&](bool load, u32 lg) { t.e((lg == 2 ? 0xBD000000 : lg ? 0x7D000000 : 0x3D000000) | load << 22 | T0 << 5 | V0); };
+        const auto floats = [&](bool load) {  // (they're looked for before coming; but for who thought them numbers)
+            const u32 not_so = skip(tb(TBNZ, T1, load ? 18 : 2)), way = 0xBD000000 | !one << 30 | load << 22 | T0 << 5 | V0;
+            if (HARDWARE) t.e(logic_imm(AND, T0, T0, PHYS));
+            t.e(X | dp(ADD, T0, MEM, T0));
+            if (load) t.e(way), t.e(rr(REV32_8B, V0, V0)); else t.e(rr(REV32_8B, V0, V0)), t.e(way);
+            t.e(RET), t.patch(not_so, t.here());
+        };
         stubs.psq_l[one] = place();
+        floats(true);
         t.e(push2(14, 15));
         if (HARDWARE) t.e(logic_imm(AND, T0, T0, PHYS));
         t.e(X | dp(ADD, T0, MEM, T0));
@@ -1914,6 +2315,7 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
 
         // Bytes without a sign or a scale, as what decodes pictures writes them, go apart. (The kind's two bits are put beside the scale, to look at once)
         stubs.psq_st[one] = place();
+        floats(false);
         if (HARDWARE) t.e(logic_imm(AND, T0, T0, PHYS));
         t.e(X | dp(ADD, T0, MEM, T0));
         t.e(rr(FMOV_SW, V1, T1)), t.e(0x331A0400 | T1 << 5 | T1), t.e(0x53063400 | T1 << 5 | T1);  // bfi w17, w17, 6, 2; ubfx w17, w17, 6, 8
@@ -1964,6 +2366,7 @@ static bool finish(Code &k, Tr &t) {
         if (page == k.none) __atomic_store_n(&page, (u32 *)calloc(1024, 4), __ATOMIC_RELEASE);
         page[p >> 2 & 1023] = at0 + 4 * t.host[n];
     }
+    for (const Tr::Door &d : t.doors) k.pages[page_of(t.lo + 4 * d.block)][(t.lo >> 2) + d.block & 1023] = at0 + 4 * d.at;
     k.size = (u32)((u8 *)t.at - k.rw);
     for (u32 p = (t.lo & PHYS) >> 12; p <= ((t.hi - 1) & PHYS) >> 12; p++) k.in_page[p].push_back(k.units.size());
     k.units.push_back({t.lo, t.hi, at0, k.size - at0, {}});

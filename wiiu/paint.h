@@ -47,6 +47,11 @@ struct Painter {
     virtual void copy(const Drawing::To &from, const Drawing::To &to, u32 from_w, u32 from_h, u32 to_w, u32 to_h) = 0;
     virtual void scan(u32 which, const Drawing::To &from, u32 w, u32 h, bool light) = 0;  // 0: the television's picture, 1: the GamePad's; light: it's kept as sRGB
     virtual void swap() = 0;                             // everything of one picture has been said
+    // For who chooses what isn't drawn (gpu.cpp): which screens somebody sees, 1 the television's and 2 the GamePad's, and 4 when that one's the bigger; and the ms
+    // that whole pictures have taken lately, and those without a screen's
+    virtual u32 seen() { return 3; }
+    float took[2]{};
+    u32 less = 0;                                        // 1: the picture being told is one of these
 };
 extern FILE *g_tell;                                     // each drawing's told there (the PC's tests)
 struct Drawn { u32 host, image, width, height, depth, format; bool z; };

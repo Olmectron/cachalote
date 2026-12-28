@@ -21,6 +21,7 @@
 #include "../../src/icon/seen.h"
 #include "../../src/input/link.h"
 #include "../../src/version.h"
+#include "../../switch/heap.h"
 #include "../../switch/memory.h"
 #include "../../switch/pads.h"
 #include "../about.h"
@@ -70,12 +71,17 @@ void log_line(const char *f, ...) {
     { std::unique_lock l(scribe::mutex); scribe::lines += t; }
     if (!scribe::on) scribe::write();
 }
+void log_now() { scribe::fault(); }  // (nothing's written after what's coming)
 
 // ---- time, and the memory for code
 static u64 g_since, g_rate;  // of the system's counter; its time base's ticks for each of those, by 2^32
 static std::atomic<u64> g_stopped;  // since when the game's stopped: no time goes by for it
 u64 plat_ticks() { const u64 at = g_stopped; return (u64)((unsigned __int128)((at ? at : armGetSystemTick()) - g_since) * g_rate >> 32) + TICKS; }
+#ifdef __SWITCH2__
+void code_flush(Code &k, u32 from, u32 size) { memory::publish(from, size); }  // (new code alone, never some that's running: nothing faults there)
+#else
 void code_flush(Code &k, u32 from, u32 size) { armDCacheFlush(k.rw + from, size), armICacheInvalidate(k.rx + from, size); }
+#endif
 static constexpr u32 k_code = 128 << 20;
 
 extern "C" {
@@ -105,6 +111,7 @@ void __libnx_exception_handler(ThreadExceptionDump *x) {
 static std::unique_ptr<Link> g_link;  // Toronja Link. It's changed with the system's lock taken, and so is it sent what's heard
 
 // ---- the painter, on a thread of its own: told by a ring what the chip has to do, in order
+extern u32 g_draws_late;  // (gpu.cpp)
 namespace chip {
 struct Say { u32 what, a, b; };  // 0 a list, 1 memory that changed, 2 look at `wanted`
 constexpr u32 SAYS = 1 << 15;
@@ -157,7 +164,7 @@ void work(void *) {
 bool start() {
     ueventCreate(&more, true), ueventCreate(&done, true);
     if (!(painter = new_dk_painter(nwindowGetDefault(), k_ours))) return false;
-    g_painter = painter, g_gpu_elsewhere = say, g_gpu_time = plat_ticks, painter->sheet = g_said.count("sheet"), painter->laps = g_said.count("laps") ? atoi(g_said["laps"].c_str()) : 0;
+    g_painter = painter, painter->rests = &resting, g_gpu_elsewhere = say, g_gpu_time = plat_ticks, painter->sheet = g_said.count("sheet"), painter->tell = g_said.count("tell"), painter->laps = g_said.count("laps") ? atoi(g_said["laps"].c_str()) : 0;
     // (before the program's own thread: who has a lock the painter waits for gets the painter's priority, and on the program's core, with the same as the
     // program, it would never have its turn)
     if (R_FAILED(threadCreate(&thread, work, nullptr, nullptr, 0x100000, g_threads == 3 ? 0x2D : 0x2B, 1))) return false;
@@ -256,6 +263,8 @@ void sound_out(u32 device, const s16 *stereo, u32 frames) {
 }
 
 // ---- the players (../players.h), the game's settings, and Toronja Link
+void films_over();
+void plat_film_starts() { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 7), svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2E); }  // (after all the program has to do, wherever there's room)
 void plat_link_starts(bool ears) { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1), svcSetThreadPriority(CUR_THREAD_HANDLE, ears ? 0x2B : 0x2D); }  // (with the painter, as in switch/main.cpp)
 static Players g_players;
 static Options g_options;
@@ -275,6 +284,13 @@ static void read_presses(const char *list) {
     char name[8];
     for (int n = 0; sscanf(list, "%u-%u:%7[a-z]%n", &from, &to, name, &n) == 3; list += n + (list[n] == ',')) for (const auto &k : k_names) if (!strcmp(name, k.name)) { Press p = k.p; p.from = from, p.to = to, g_presses.push_back(p); }
 }
+// (tests: touch=FROM-TO:X,Y-X,Y;... by fields: a finger that goes from one place of the GamePad's screen to another, in hundredths of it)
+struct Finger { u32 from, to, x, y, x1, y1; };
+static std::vector<Finger> g_touches;
+static void read_touches(const char *list) {
+    Finger t;
+    for (int n = 0; sscanf(list, "%u-%u:%u,%u-%u,%u%n", &t.from, &t.to, &t.x, &t.y, &t.x1, &t.y1, &n) == 6; list += n + (list[n] == ';')) g_touches.push_back(t);
+}
 static u32 g_note_left;
 static void note(u32 k, const std::string &text) {
     std::unique_lock l(chip::mutex);
@@ -293,7 +309,11 @@ static void starting_picture(const std::string &path) {
 }
 static Options::Screens &here() { return g_with ? g_options.cafe_with : g_options.cafe; }
 static void show_layout() {
+#ifdef __SWITCH2__
+    constexpr bool docked = true;  // (its own screen has as many lines)
+#else
     const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
+#endif
     const float *const finger = g_players.pointing ? g_players.finger : nullptr;
     const ScreenLayout l = screens::place(here(), docked ? 1920 : 1280, docked ? 1080 : 720, finger);
     ScreenLayout o = screens::place(g_options.cafe_there, 1280, 720, finger);
@@ -393,6 +413,10 @@ static bool read_pads() {  // once a field, with the system's lock. False: the p
     }
     const u32 field = (u32)g_cafe.fields;
     for (const Press &p : g_presses) if (field >= p.from && field < p.to) g_players.hand[0].buttons |= p.buttons, g_players.hand[0].stick[0][0] += p.x, g_players.hand[0].stick[0][1] += p.y;
+    for (const Finger &t : g_touches) if (field >= t.from && field < t.to) {
+        const float at = (float)(field - t.from) / (t.to - t.from);
+        g_players.touched = true, g_players.touch[0] = (t.x + ((float)t.x1 - t.x) * at) / 100, g_players.touch[1] = (t.y + ((float)t.y1 - t.y) * at) / 100;
+    }
     static bool pointed;
     const auto asked = g_players.next(s);
     if (with != g_with) g_with = with, show_layout();
@@ -490,9 +514,9 @@ static void tell_speed() {
     const PaintTimes n = chip::painter->times;  // (a number may be a moment newer than another)
     const double s = (double)took / armGetSystemTickFreq(), ms = 1000. / armGetSystemTickFreq(), p = std::max(1u, n.pictures - was.pictures);
     const auto busy = [&](u32 k) { return g_idle[k] ? 100 - (g_idle[k] - idle[k]) * 100. / took : 0.; };
-    LOG("[speed] field %llu: %.1f fields and %.1f pictures a second; the program busy %.0f, %.0f and %.0f%%, the painter %.0f%%; for each picture %.0f drawings, %.1f ms waiting, the chip %.1f ms; %u programs made (%.0f ms); pictures %u MB, vertices %u MB; code %u MB; sound: %u gaps, %u lost\n",
+    LOG("[speed] field %llu: %.1f fields and %.1f pictures a second; the program busy %.0f, %.0f and %.0f%%, the painter %.0f%%; for each picture %.0f drawings, %.1f ms waiting, the chip %.1f ms; %u programs made (%.0f ms), %u drawings not waiting for theirs; pictures %u MB, vertices %u MB; code %u MB; sound: %u gaps, %u lost\n",
         (unsigned long long)g_cafe.fields, (g_cafe.fields - fields) / s, (n.pictures - was.pictures) / s, busy(1), busy(0), busy(2), 100 - (chip::resting - resting + n.waited - was.waited) * 100. / took,
-        (n.drawings - was.drawings) / p, (n.waited - was.waited) * ms / p, (n.chip - was.chip) / 1e6 / p, n.compiled - was.compiled, (n.compiling - was.compiling) * ms, n.images_mb, n.vertices_mb, g_cafe.code.size >> 20, sound::dry.exchange(0), sound::full.exchange(0));
+        (n.drawings - was.drawings) / p, (n.waited - was.waited) * ms / p, (n.chip - was.chip) / 1e6 / p, n.compiled - was.compiled, (n.compiling - was.compiling) * ms, std::exchange(g_draws_late, 0), n.images_mb, n.vertices_mb, g_cafe.code.size >> 20, sound::dry.exchange(0), sound::full.exchange(0));
     tell_time();
     if (g_count_calls) tell_calls(p);
     last = t, fields = g_cafe.fields, resting = chip::resting, was = n;
@@ -582,9 +606,11 @@ static std::string play(const std::string &path) {
     if (g_said.count("layout")) g_options.cafe = {atoi(g_said["layout"].c_str()) % Options::CAFE_LAYOUTS, 0};
     if (g_said.count("link")) g_options.link = atoi(g_said["link"].c_str()) % 3;
     if (g_said.count("keys")) read_presses(g_said["keys"].c_str());
+    if (g_said.count("touch")) read_touches(g_said["touch"].c_str());
     const u64 most = g_said.count("fields") ? strtoull(g_said["fields"].c_str(), nullptr, 10) : ~0ull;
     g_reader = std::make_unique<amiibo::Reader>(new_console_reader()), g_amiibos = g_reader.get();
-    use_link(), show_layout(), sound::start(), scribe::watch = watch, scribe::start();
+    use_link(), show_layout(), sound::start(), scribe::watch = watch;
+    scribe::start();
     AppletOperationMode mode = appletGetOperationMode();
     constexpr double FIELD = TICKS / 59.94;
     const u32 main_one = others::start(g_threads);
@@ -605,7 +631,7 @@ static std::string play(const std::string &path) {
             if (g_cafe.fields == from) prof::start(); else if (g_cafe.fields == from + 1500) prof::stop(g_cafe.code);
         }
     }
-    others::stop(), prof::stop(g_cafe.code), rumble(0);
+    others::stop(), prof::stop(g_cafe.code), rumble(0), films_over();
     g_amiibos = nullptr, g_reader.reset();
     if (g_linked) chip::say(5, 0, 0);
     if (g_changed) g_options.save(settings_file(front_host(), path));
@@ -625,6 +651,8 @@ int main(int argc, char **argv) {
     scribe::file = fopen((k_ours + "/log.txt").c_str(), "w");
     std::set_terminate([] { scribe::fault(), LOG("[end] the library gave up: no memory left?\n"), abort(); });
     LOG("Cachalote %s, for the Wii U\n", VERSION);
+    if (const heap::Seen &h = heap::seen; h.waited || h.holes) LOG("[heap] waited %u ms for it; %llu KB left out, at first %u places, one at %llx of %llx: kind %x, attributes %x, access %x\n", h.waited,
+        (unsigned long long)h.lost >> 10, h.holes, (unsigned long long)h.at, (unsigned long long)h.size, h.type, h.attr, h.perm);
     std::vector<std::string> args(argv + std::min(argc, 1), argv + argc);
     if (FILE *f = args.empty() ? fopen((k_ours + "/test.txt").c_str(), "r") : nullptr) {  // (tests: its lines are the arguments)
         for (static char line[16384]; fgets(line, sizeof line, f);) if (line[strcspn(line, "\r\n")] = 0, *line) args.push_back(line);
@@ -632,6 +660,7 @@ int main(int argc, char **argv) {
     }
     std::string path, why;
     for (const std::string &a : args) { const size_t e = a.find('='); if (e != a.npos && e < 8 && a[0] != '/') g_said[a.substr(0, e)] = a.substr(e + 1); else path = a; }
+    for (const auto &[name, value] : g_said) if (isupper((u8)name[0])) setenv(name.c_str(), value.c_str(), 1);  // (what the tests on a PC ask for by their environment)
     if (const auto f = g_said.find("cores"); f != g_said.end()) g_threads = std::clamp(atoi(f->second.c_str()), 1, 3);
     g_count_calls = g_said.count("calls"), g_days = atoi(g_said["days"].c_str());
     nvInitialize(), pads::start(), pads::sensors(true);
@@ -644,6 +673,8 @@ int main(int argc, char **argv) {
     if (const std::string back = g_said["back"]; !back.empty() && appletMainLoop() && envHasNextLoad()) envSetNextLoad(back.c_str(), ("\"" + back + "\"").c_str());
     else if (from_icon()) __nx_applet_exit_mode = 1;
     pads::stop(), nvExit();
+    if (const u64 lost = heap::look()) LOG("[heap] %llu KB still lent at the end, one at %llx of %llx: kind %x, attributes %x, access %x\n", (unsigned long long)lost >> 10, (unsigned long long)heap::seen.at,
+        (unsigned long long)heap::seen.size, heap::seen.type, heap::seen.attr, heap::seen.perm);
     if (scribe::file) fclose(scribe::file);
     return 0;
 }

@@ -94,7 +94,7 @@ static void make_messages(std::map<std::string, Ipc::Node> &nodes) {
 // zeros, and its bytes. (Names: their length in 2 bytes first.) Before 0.1.1 it was all written each time: "TGWNAND1" and for each the name's length,
 // kind, rights, group, owner, size, the name and the data; what changed goes after that too.
 bool Ipc::read_nand(const std::string &path, std::map<std::string, Node> &to, u64 &good) {
-    FILE *f = fopen(path.c_str(), "rb");
+    FILE *f = open_file(path.c_str(), "rb");
     if (!f) return false;
     std::vector<u8> d;
     u8 h[20];

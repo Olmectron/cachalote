@@ -14,3 +14,4 @@ __pycache__/
 *.bmp
 *.gx
 !switch/icon.jpg
+!third_party/uam2rt/uam2rt.o

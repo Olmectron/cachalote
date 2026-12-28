@@ -89,7 +89,7 @@ u32 ErrEulaIsDecideSelectLeftButtonError() { return e.there && e.count == 2 && !
 u32 ErrEulaIsDecideSelectRightButtonError() { return e.there && e.count == 2 && e.which; }
 u32 ErrEulaGetSelectButtonNumError() { return e.there ? e.which : ~0u; }
 const Export k_erreula[] = {
-    NAMED("ErrEulaCreate__3RplFPUcQ3_2nn7erreula10RegionTypeQ3_2nn7erreula8LangTypeP8FSClient", zero), NAMED("ErrEulaDestroy__3RplFv", zero),
+    NAMED("ErrEulaSetVersion__3RplFi", zero), NAMED("ErrEulaCreate__3RplFPUcQ3_2nn7erreula10RegionTypeQ3_2nn7erreula8LangTypeP8FSClient", zero), NAMED("ErrEulaDestroy__3RplFv", zero),
     NAMED("ErrEulaAppearError__3RplFRCQ3_2nn7erreula9AppearArg", ErrEulaAppearError), NAMED("ErrEulaDisappearError__3RplFv", ErrEulaDisappearError),
     NAMED("ErrEulaGetStateErrorViewer__3RplFv", ErrEulaGetStateErrorViewer), NAMED("ErrEulaIsDecideSelectButtonError__3RplFv", ErrEulaIsDecideSelectButtonError),
     NAMED("ErrEulaIsDecideSelectLeftButtonError__3RplFv", ErrEulaIsDecideSelectLeftButtonError), NAMED("ErrEulaIsDecideSelectRightButtonError__3RplFv", ErrEulaIsDecideSelectRightButtonError),

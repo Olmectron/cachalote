@@ -95,9 +95,9 @@ struct Unpacker {
                 phase = last ? TAIL : BLOCK;
             } else {
                 for (; left && to < end; left--) give(before[(made - back) & 0x7FFF]);
-                if (left || to == end) return;
+                if (left) return;
                 const u32 s = symbol(codes[0]);
-                if (dry || phase == BAD) { bit = was; return; }
+                if (dry || phase == BAD || (to == end && s != 256)) { bit = was; return; }  // (with no room it may be over yet)
                 if (s < 256) { give(s); continue; }
                 if (s == 256) { phase = last ? TAIL : BLOCK; continue; }
                 if (s > 285) { phase = BAD; return; }

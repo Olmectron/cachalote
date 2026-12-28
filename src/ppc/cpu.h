@@ -56,10 +56,11 @@ constexpr u32 PAGED = 0x20004000;  // where the physical addresses end that have
 inline bool is_memory(u32 p) { return p < 0x02000000 || (p >= 0x10000000 && p < 0x14000000) || (p >= 0x20000000 && p < 0x20004000); }
 #endif
 constexpr u32 HW_BIT = 27;            // set in a physical address that is hardware (0x0C, 0x0D) or the frame buffer (0x08), never in memory
+constexpr u32 PAGED_BIT = 29;         // set in those a program may map by pages of its own, and in the locked cache's
 
 enum : u32 { MSR_EE = 0x8000, MSR_PR = 0x4000, MSR_FP = 0x2000, MSR_IP = 0x40, MSR_IR = 0x20, MSR_DR = 0x10, MSR_RI = 2 };
 enum : u32 {
-    SPR_XER = 1, SPR_LR = 8, SPR_CTR = 9, SPR_DSISR = 18, SPR_DAR = 19, SPR_DEC = 22, SPR_SRR0 = 26, SPR_SRR1 = 27, SPR_TBL = 268, SPR_TBU = 269,
+    SPR_XER = 1, SPR_LR = 8, SPR_CTR = 9, SPR_DSISR = 18, SPR_DAR = 19, SPR_DEC = 22, SPR_SDR1 = 25, SPR_SRR0 = 26, SPR_SRR1 = 27, SPR_TBL = 268, SPR_TBU = 269,
     SPR_SPRG0 = 272, SPR_TBL_W = 284, SPR_TBU_W = 285, SPR_PVR = 287, SPR_GQR0 = HARDWARE ? 912 : 896,  // (a user's own names for them)
     SPR_HID2 = 920, SPR_WPAR = 921, SPR_DMAU = 922,
     SPR_DMAL = 923, SPR_HID0 = 1008, SPR_HID1 = 1009, SPR_HID4 = 1011, SPR_L2CR = 1017,
@@ -104,6 +105,8 @@ void sys_code_forgotten(Cpu &c);  // all of it: HID0's ICFI
 double sys_shape(Cpu &c, u32 addr);       // System::widen_program's instruction: how much wider than what it reads there
 void sys_check_interrupts(Cpu &c);        // after MSR changed: the slice ends now if one is waiting
 void sys_locked_dma(Cpu &c);
+void sys_page_tables(Cpu &c);   // the program says where its own are
+void sys_quantized0(Cpu &c);    // GQR0 written (Code::floats0)
 void sys_gather_reset(Cpu &c);             // WPAR written: what was gathered and isn't a whole burst is gone
 void sys_illegal(Cpu &c, u32 inst);
 void sys_hle(Cpu &c, u32 which);          // the Wii U: one of its system's functions, which are ours. Its instruction isn't a processor's: 1 in the highest six bits

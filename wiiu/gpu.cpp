@@ -8,10 +8,11 @@
 
 #include "flat.h"
 #include "paint.h"
+#include "stream.h"
 
 Painter *g_painter;
 FILE *g_tell;
-u32 g_draws, g_programs_made;
+u32 g_draws, g_draws_left, g_draws_late, g_programs_made;
 void (*g_gpu_elsewhere)(u32, u32, u32);
 u64 (*g_gpu_time)() = now;
 std::atomic<u32> g_chip_done;
@@ -49,6 +50,7 @@ struct Pic {
     u32 change = 0, used = 0;
     u64 hash = 0;
     std::map<ViewKind, u32> views;
+    u32 wrote = 0, since = 0, feeds[2]{};      // when it was last drawn on, since when it's been in each picture, and when each screen last had something of it
 };
 std::vector<std::unique_ptr<Pic>> g_pics;
 u32 g_moved = 1;  // changes when a picture comes or goes, or when what one has is no longer what it had been: what was found before is looked for again
@@ -87,7 +89,53 @@ Pic *new_picture(const Surf &s, bool target, bool depth) {
     g_pic_at.emplace(s.image, p.get()), g_moved++;
     return g_pics.emplace_back(std::move(p)).get();
 }
+// ---- what isn't drawn
+// The program draws two screens and the time for both may not be there, or nobody sees one. What ends in one alone is found by who's read by whom, down to the
+// picture each screen gets, and then a picture may go without it: always, if it isn't seen, and else as often as the time asks for. Only what's been drawn in
+// every picture for a while: what's drawn once, for later, is always drawn
+struct Read { Pic *from, *to; };
+std::vector<Read> g_reads;            // of this picture
+Pic *g_shown[2]{}, *g_seen_pic = nullptr, *g_on_pic = nullptr;
+u32 g_without = 0, g_each = 1;  // the screen that this picture goes without, from 1; and one of how many is whole
+void reads(Pic *from, Pic *to) {
+    static struct { Pic *from, *to; u32 frame; } said[1024];
+    if (!from || !from->drawn || from == to) return;
+    auto &s = said[mixed((u64)from * 31 + (u64)to) >> 54];
+    if (s.from == from && s.to == to && s.frame == g_frame) return;
+    s = {from, to, g_frame}, g_reads.push_back({from, to});
+}
+void wrote(Pic *p) {
+    if (p->wrote == g_frame) return;
+    if (p->wrote + 3 < g_frame) p->since = g_frame;
+    p->wrote = g_frame;
+}
+bool only_there(const Pic *p) {  // it's the screen's that isn't drawn now and nobody else's
+    const u32 there = g_without - 1;
+    return p->since + 10 <= g_frame && p->feeds[there] > p->since && (!p->feeds[!there] || p->feeds[!there] + 120 < g_frame);
+}
+void choose_screens() {  // when a picture's done: which had what, and what the next goes without
+    for (u32 s = 0; s < 2; s++) if (g_shown[s]) {
+        g_shown[s]->feeds[s] = g_frame;
+        for (bool more = true; more;) {
+            more = false;
+            for (size_t k = g_reads.size(); k--;) if (const Read &x = g_reads[k]; x.to->feeds[s] == g_frame && x.from->feeds[s] != g_frame) x.from->feeds[s] = g_frame, more = true;
+        }
+    }
+    g_reads.clear(), g_shown[0] = g_shown[1] = nullptr;
+    static const int asked = getenv("WITHOUT") ? atoi(getenv("WITHOUT")) : -1, every = getenv("WHOLE") ? atoi(getenv("WHOLE")) : 0;  // (tests: a screen, always; or one of so many)
+    const u32 seen = g_painter->seen(), lesser = seen & 4 ? 1 : 2;
+    const float whole = g_painter->took[0], less = g_painter->took[1] ? g_painter->took[1] : whole * .6f, time = 16.683f * std::max(1u, fields_a_picture());
+    u32 each = 1;
+    if (whole > time * (g_each > 1 ? .85f : .96f) && whole - less > whole * .1f) for (each = 2; each < 4 && (whole + (each - 1) * less) / each > time * .96f;) each++;
+    if (g_each != each && std::exchange(g_each, each) == 1) LOG("[pictures] both screens take %.1f ms and one %.1f: one of %u is whole\n", whole, less, each);
+    static u32 turn = 0;
+    const u32 n = every ? every : g_each;
+    g_without = asked >= 0 ? asked : !(seen & 2) ? 2 : !(seen & 1) ? 1 : ++turn % n ? lesser : 0;
+}
+
 void drop_picture(Pic *p) {
+    std::erase_if(g_reads, [&](const Read &x) { return x.from == p || x.to == p; });
+    for (Pic *&x : g_shown) if (x == p) x = nullptr;
     g_moved++;
     g_painter->let_go_picture(p->host);
     for (auto [a, b] = g_pic_at.equal_range(p->s.image); a != b; ++a) if (a->second == p) { g_pic_at.erase(a); break; }
@@ -174,9 +222,9 @@ u32 seen_by(const u32 *r) {
     u64 h = (r[0] | (u64)r[1] << 32) * 0x9E3779B97F4A7C15 ^ (r[2] | (u64)r[4] << 32);
     h = (h ^ h >> 32 ^ r[5]) * 0xD6E8FEB86659FD93;
     Found &f = found[h >> 54];
-    if (f.moved == g_moved && !memcmp(f.r, r, sizeof f.r) && (f.looked == g_change || changed_in(f.p->s.image, f.p->bytes) <= f.p->change)) return f.looked = g_change, f.p->used = g_frame, f.view;
+    if (f.moved == g_moved && !memcmp(f.r, r, sizeof f.r) && (f.looked == g_change || changed_in(f.p->s.image, f.p->bytes) <= f.p->change)) return f.looked = g_change, g_seen_pic = f.p, f.p->used = g_frame, f.view;
     ViewKind v;
-    Pic *const p = texture_of(r, v);
+    Pic *const p = g_seen_pic = texture_of(r, v);
     if (!p) return 0;
     memcpy(f.r, r, sizeof f.r), f.view = view_of(*p, v), f.p = p, f.moved = g_moved, f.looked = g_change;
     return f.view;
@@ -300,6 +348,9 @@ Program *program_of(u32 stage, u32 mode = 4) {
             snprintf(name, sizeof name, "%s/%016llx.bin", keep, (unsigned long long)h);
             if (FILE *x = fopen(name, "wb")) fwrite(g_mem + k.code, 1, k.size, x), fclose(x);
         }
+        static const char *const instead = getenv("PAINT");  // (a test, HASH:EXPRESSION: that one paints what it has worked out by its end instead of its colour)
+        if (const char *what = instead ? strchr(instead, ':') : nullptr; what && stage == STAGE_PS && h == strtoull(instead, nullptr, 16))
+            if (const size_t end = p.s.glsl.rfind('}'); end != std::string::npos) p.s.glsl.insert(end, "\to0 = " + std::string(what + 1) + ";\n");
         p.host = g_painter->program(p.s), p.s.glsl = {};
     }
     if (!family.last) family.units = 0;
@@ -351,8 +402,17 @@ void draw(u32 mode, u32 count, u32 indices, u32 kind, u32 first, u32 instances) 
         if (g_tell) fprintf(g_tell, "%u: left out, %s: mode %x count %u, ps %08x (%u) vs %08x (%u) es %08x gs %08x, on %08x %ux%u, depth %08x\n", g_draws, why, mode, count, r[R_PGM_PS] << 8, r[R_PGM_SIZE_PS],
                             r[R_PGM_VS] << 8, r[R_PGM_SIZE_VS], r[R_PGM_ES] << 8, r[R_PGM_GS] << 8, g->color[0].on ? g->color[0].s.image : 0, g->color[0].s.width, g->color[0].s.height, g->depth.s.image);
     };
+    if (r[R_STREAMS] & 1) {
+        std::vector<u32> which(indices ? count : 0);
+        for (u32 k = 0; k < which.size(); k++) which[k] = first + (kind == 9 ? (u32)*at<b32>(indices + 4 * k) : kind == 1 ? *at<u32>(indices + 4 * k) : kind == 4 ? (u32)*at<b16>(indices + 2 * k) : *at<u16>(indices + 2 * k));
+        if (!indices && first) { which.resize(count); for (u32 k = 0; k < count; k++) which[k] = first + k; }
+        std::vector<std::pair<u32, u32>> wrote;
+        const char *const why = stream_out(*g, code_hash(r[R_PGM_VS] << 8, r[R_PGM_SIZE_VS] << 3), fetch_of(r[R_PGM_FS] << 8).reads, mode, count, instances, which.empty() ? nullptr : which.data(), changed_in, wrote);
+        if (why) left_out(why);
+        for (const auto &[at0, size] : wrote) gpu_here(1, at0, size);
+    }
     if (mode & 0x80) return say_once("a tessellated drawing");
-    if (r[R_CLIP] >> 22 & 1) return left_out("nothing goes to the pixels");
+    if (r[R_CLIP] >> 22 & 1) return r[R_STREAMS] & 1 ? void() : left_out("nothing goes to the pixels");
     // Corners given in pixels go through a viewport all the same, one of 8192 by 8192 that the program's end knows of
     struct View {
         u32 *const r, kept[7]; const bool is;
@@ -373,12 +433,16 @@ void draw(u32 mode, u32 count, u32 indices, u32 kind, u32 first, u32 instances) 
     d.programs[0] = points->host, d.programs[1] = pixels->host;
     if (between) d.programs[2] = between->host;
     const u32 control = r[R_COLOR_CONTROL], mask = (control >> 4 & 7) == 1 ? 0 : r[R_TARGET_MASK] & r[R_SHADER_MASK];
-    u32 width = 1 << 14, height = 1 << 14;
+    u32 width = 1 << 14, height = 1 << 14, ons = 0;
+    Pic *its[9];  // what's drawn on, for who's read by whom
+    bool needed = !g_without;
     const auto to = [&](Drawing::To &t, const Chip::Target &c, bool depth) {
         t = {};
         if (!c.on) return;
         Pic *p = target_of(c.s, depth);
         if (!p) return;
+        if (!depth || r[R_DEPTH_CONTROL] & 5) wrote(p), needed = needed || !only_there(p);
+        its[ons++] = p;
         t = {p->host, c.mip, c.slice, c.s.format};
         width = std::min(width, std::max(1u, c.s.width >> c.mip)), height = std::min(height, std::max(1u, c.s.height >> c.mip));
     };
@@ -395,6 +459,16 @@ void draw(u32 mode, u32 count, u32 indices, u32 kind, u32 first, u32 instances) 
     const u32 z = r[R_DEPTH_CONTROL];
     if (z & 3) to(d.depth, g->depth, true); else d.depth = {};
     if (width == 1 << 14) return left_out("no target");
+    if (!needed) return g_draws_left++, void();
+    // One of its programs may still be being made, for a second in the worst. Things that are seen through, over what's drawn again in every picture, appear when
+    // it's done; for the others the picture waits
+    if (control >> 8 & 1 && (z & 6) != 6) {  // (mixed with what's there, and no depth of its own)
+        bool again = true, made = true;
+        for (u32 k = 0; k < ons; k++) again = again && its[k]->since + 10 <= g_frame;
+        for (u32 k = 0; k < 3; k++) if (d.programs[k]) made = made && g_painter->ready(d.programs[k]);
+        if (again && !made) return g_draws_late++, void();
+    }
+    if (z & 3 && d.depth.picture) for (u32 k = 0; k + 1 < ons; k++) reads(its[ons - 1], its[k]);
     d.width = width, d.height = height;
     // which vertices
     d.mode = mode, d.count = count, d.first = first, d.instances = std::max(1u, instances);
@@ -473,7 +547,9 @@ void draw(u32 mode, u32 count, u32 indices, u32 kind, u32 first, u32 instances) 
             if (d.texture_count[n] == 16) break;
             const u32 *reg = g->resource + (RES_BASE[stage] + t.unit) * 7;
             const u32 sampler = stage * 18 + std::min(17u, (u32)t.sampler);
+            g_seen_pic = nullptr;
             d.textures[n][d.texture_count[n]++] = {seen_by(reg), g->sampler + 3 * sampler, g->border[stage][std::min(17u, (u32)t.sampler)], t.shadow};
+            for (u32 j = 0; j < ons; j++) reads(g_seen_pic, its[j]);
         }
     }
     d.alpha = std::bit_cast<float>(r[R_ALPHA_REF]);
@@ -519,7 +595,8 @@ Chip::Target target(const b32 *p) {
     return t;
 }
 Drawing::To to_draw_on(const Chip::Target &t, bool depth) {
-    Pic *p = target_of(t.s, depth);
+    Pic *p = g_on_pic = target_of(t.s, depth);
+    if (p) wrote(p);
     return p ? Drawing::To{p->host, t.mip, t.slice, t.s.format} : Drawing::To{};
 }
 void clear(const b32 *p) {
@@ -527,8 +604,10 @@ void clear(const b32 *p) {
     float c[4];
     for (u32 k = 0; k < 4; k++) c[k] = std::bit_cast<float>((u32)p[1 + k]);
     Drawing::To color{}, depth{};
-    if (what & 4) color = to_draw_on(target(p + 7), false);
-    if (what & 3) depth = to_draw_on(target(p + 22), true);
+    bool needed = !g_without;
+    if (what & 4) color = to_draw_on(target(p + 7), false), needed = needed || (g_on_pic && !only_there(g_on_pic));
+    if (what & 3) depth = to_draw_on(target(p + 22), true), needed = needed || (g_on_pic && !only_there(g_on_pic));
+    if (!needed) return;
     g_painter->clear(color, depth, (color.picture ? 4 : 0) | (depth.picture ? what & 3 : 0), c, std::bit_cast<float>((u32)p[5]), p[6]);
 }
 std::pair<u32, u32> copy_in_memory(const Chip::Target &a, const Chip::Target &b) {  // where to, and how much
@@ -557,7 +636,8 @@ void copy(const b32 *p) {
     }
     if (!g_painter) return;
     const Drawing::To x{from->host, a.mip, a.slice, a.s.format}, y = to_draw_on(b, p[1]);
-    if (y.picture) g_painter->copy(x, y, std::max(1u, a.s.width >> a.mip), std::max(1u, a.s.height >> a.mip), std::max(1u, b.s.width >> b.mip), std::max(1u, b.s.height >> b.mip));
+    if (y.picture) reads(from, g_on_pic);
+    if (y.picture && (!g_without || !only_there(g_on_pic))) g_painter->copy(x, y, std::max(1u, a.s.width >> a.mip), std::max(1u, a.s.height >> a.mip), std::max(1u, b.s.width >> b.mip), std::max(1u, b.s.height >> b.mip));
 }
 void run(u32 list, u32 words, u32 deep) {
     const b32 *p = at<b32>(list), *const end = p + words;
@@ -592,9 +672,19 @@ void run(u32 list, u32 words, u32 deep) {
                 if (g_painter) clear(p);
                 break;
             case PK_COPY: if (g_tell) fprintf(g_tell, "copy %08x/%u/%u to %08x/%u/%u\n", (u32)p[12], (u32)p[14], (u32)p[15], (u32)p[27], (u32)p[29], (u32)p[30]); copy(p); break;
-            case PK_SCAN: if (g_painter) { const Chip::Target t = target(p + 1); if (const Drawing::To f = to_draw_on(t, false); f.picture) g_painter->scan(p[0] == 4 ? 1 : 0, f, t.s.width, t.s.height, p[16]); } break;
-            case PK_SWAP: if (g_tell) fprintf(g_tell, "---- a picture's done\n"); if (g_painter) g_painter->swap(), g_frame++, tidy(), tidy_kept(); break;
+            case PK_SCAN: if (g_painter) {
+                const Chip::Target t = target(p + 1);
+                const u32 which = p[0] == 4;
+                g_on_pic = target_of(t.s, false);
+                if (g_on_pic && !(g_without == which + 1 && only_there(g_on_pic))) g_shown[which] = g_on_pic, g_painter->scan(which, {g_on_pic->host, t.mip, t.slice, t.s.format}, t.s.width, t.s.height, p[16]);
+                break;
+            }
+            break;
+            case PK_SWAP: if (g_tell) fprintf(g_tell, "---- a picture's done\n"); if (g_painter) g_painter->less = g_without != 0, g_painter->swap(), choose_screens(), g_frame++, tidy(), tidy_kept(); break;
             case PK_DRAW: draw(p[0], p[1], p[2], p[3], p[4], p[5]); break;
+            case PK_STREAM: if (p[0] < 4) g_streams[p[0]] = {p[2], p[1], p[3], g_streams[p[0]].filled}; break;
+            case PK_STREAM_AT: if (p[0] < 4) g_streams[p[0]].filled = p[2] || !p[1] ? 0 : (u32)*at<b32>(p[1]); break;
+            case PK_STREAM_KEEP: if (p[0] < 4 && p[1]) *at<b32>(p[1]) = g_streams[p[0]].filled; break;
             case PK_TIME: *at<b64>(p[0]) = g_gpu_time(); break;
             default: LOG("[chip] a packet of the kind %02x\n", op);
         }

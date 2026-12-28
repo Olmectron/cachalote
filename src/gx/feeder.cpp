@@ -69,8 +69,8 @@ void Feeder::foresee(u32 from, u32 size) {
 // its mouth, is a program preparing something: it may make six in a row in the same memory, waiting for nobody, for the chip would read those eyes before
 // the next ones are written. So must the reader.
 void Feeder::copied(u32 to) {
-    Place *p = &places[0];
-    for (Place &q : places) {
+    Place(&set)[4] = places[(to & 0xFFFFFF) * 0x9E3779B1u >> 25], *p = &set[0];
+    for (Place &q : set) {
         if (q.to == to) { p = &q; break; }
         if (q.last < p->last) p = &q;
     }
@@ -85,7 +85,7 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
         mask = r == 0xFE ? be32(h + 1) & 0xFFFFFF : 0xFFFFFF, cost += 6;
         if (r == 0x45 && v & 2) sys.pe_later(true, 0, cost), cost = 0, tellings++;
         else if (r == 0x4B) copy_to = v;
-        else if (r == 0x52 && !(v >> 14 & 1)) copied(copy_to);
+        else if (r == 0x52 && !(over = v >> 14 & 1)) copied(copy_to);
         else if (r == 0x47 || r == 0x48) sys.pe_later(false, (v & 0xFFFF) | (r == 0x48) << 16, cost), cost = 0, tellings++;
     };
     while (p < end) {
@@ -108,6 +108,7 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
         }
         if (c >= 0x80) {
             const u32 f = c & 7, count = be16(h + 1);
+            over = false;
             w.formats |= 1u << f, w.skip = (u64)count * (sizes[f] ? sizes[f] : vertex_size(f)), cost += 24 * count + 24;
             continue;
         }
@@ -123,7 +124,7 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
             case 2: w.skip = 4 * (be16(h + 1) + 1), cost += w.skip; break;
             case 8: {
                 const u32 from = sys.bus(be32(h + 1)), size = be32(h + 5);
-                w.more = true;
+                w.more = true, over = false;
                 if (depth >= 2 || !sys.is_ram(from, size)) break;
                 foresee(from, size);
                 const u8 *l = sys.ram(from);

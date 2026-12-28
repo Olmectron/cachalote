@@ -9,13 +9,17 @@ GameCube, Wii and Wii U games on the Switch, from your own discs' files.
 |---|---|
 | [Get started](Get-started.md) | The first game, the list and its buttons, the menu in a game |
 | [Files and folders](Files-and-folders.md) | What files it opens, files of more than 4 GB, games of several discs, where the saves are |
+| [Saves](Saves.md) | Where they are, how to keep them safe, how to take them to another console |
 | [Keys](Keys.md) | Which games need a key, and how to get it from your own console |
 | [Controls](Controls.md) | Which controller to choose for a game, every button, Joy-Cons, motion, pointing, a mouse |
+| [The Wii Remote](Wii-Remote.md) | Setting it up for each game: pointing, swinging, held sideways, with a Nunchuk, and what to do when something isn't right |
+| [The controllers in your hands](Controllers.md) | What a Joy-Con, a Pro Controller, a GameCube's or a mouse can do; four players; changing buttons |
 | [Multiplayer](Multiplayer.md) | Several players on one console, one game on several, and a game's own LAN mode |
 | [Game Boy Advances on the screen](GBA-on-the-screen.md) | A GameCube game with up to four of them beside it, on one console |
 | [Game Boy Advances on other consoles](GBA-with-Toronja-Loader.md) | The same, with one in each player's hands |
 | [Toronja Link](Toronja-Link.md) | The game's screen and controls on another console |
 | [Settings](Settings.md) | Every option: what it does, and what it costs |
+| [Speed, and how soon a button is seen](Speed-and-response.md) | When a game is slow, which resolution to choose, what makes it answer sooner |
 | [Wii U games](Wii-U.md) | The two screens, who has which controller, amiibo, another console as the GamePad |
 | [An icon in the HOME menu](HOME-menu-icon.md) | Switch only: starting a game without the Homebrew menu |
 | [What works](What-works.md) | What has been tried, how fast it goes, what isn't there |

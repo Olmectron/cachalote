@@ -104,6 +104,7 @@ struct Thread {
     u32 word = 0;         // for whoever woke it to say something
     bool on = false;      // its code is running this moment on one of the host's threads, whatever its state is by now
     bool again = false, moved = false;  // its call is made again when it's woken; or it said itself where to go on
+    u32 gave_way = 0, gives_at = 0;  // how many times in a row it has let the others go first at that place with next to nothing done
     u32 told = 0, rounds = 0;  // the queue it last sent to; its own messages it has received one after another
 };
 struct Core { Thread *now = nullptr; bool quiet = false; u64 cycles = 0; };  // quiet: its interrupts are off: the thread stays
@@ -142,6 +143,7 @@ struct Cafe {
     std::string shared_folder;   // what the games keep together
     std::string console_folder;  // what its owner has brought from their Wii U's memory (storage_mlc01), as it was there
     u32 entry = 0, sda = 0, sda2 = 0, stack = 0x10000, data_end = 0, argv = 0;
+    u32 before = 0;               // its own function that shares the memory out before it begins, if it has one
     bool exited = false;
     std::string why;              // it can't go on
     bool seen = false;            // the program turned the television on: what it draws is seen from there on
@@ -162,6 +164,7 @@ extern bool g_quick;                                              // the time is
 u32 heap_alloc(u32 size, s32 align);   // of the default heap
 void heap_free(u32 at);
 void heaps_start(u32 from, u32 to);
+u32 heaps_shown(), heaps_shared();           // where the program is given the three there are, for it to change; and a function that takes what it left there
 u32 system_alloc(u32 size, u32 align = 32);  // for ours, never freed
 // what each part does at every field (59.94 a second), and when the program starts
 void gx2_field();

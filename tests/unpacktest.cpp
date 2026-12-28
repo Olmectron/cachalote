@@ -42,7 +42,9 @@ int main() {
         size_t at0 = 0; int e = 0;
         const size_t most = t % 3 == 0 ? 5 : t % 3 == 1 ? 3000 : 1 << 20;
         for (int k = 0; k < 3000000 && e >= 0 && e != 1; k++) {
-            const size_t in = std::min<size_t>(p.size() - at0, 1 + r() % most), out = 1 + r() % most;
+            const size_t in = std::min<size_t>(p.size() - at0, 1 + r() % most);
+            size_t out = 1 + r() % most;
+            if (t % 2) out = std::min(out, size - got.size());  // (as much room as it needs, and no more: it must see that it's over)
             memcpy(g_mem + (2 << 20), &p[at0], in);
             o.in = 2 << 20, o.in_left = in, o.out = 32 << 20, o.out_left = out;
             e = our_inflate(&o, 0);

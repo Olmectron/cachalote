@@ -53,6 +53,7 @@ void plat_rest(u32 who, u64 ticks) {
 void code_flush(Code &k, u32 from, u32 size) { __builtin___clear_cache((char *)k.rx + from, (char *)k.rx + from + size); }
 
 void plat_link_starts(bool) {}
+void plat_film_starts() {}
 
 // The players: the first has the GamePad, and the others come when they're told of
 static Players g_players;
@@ -111,6 +112,7 @@ static void memory(const char *file = nullptr) {
         signal(SIGSEGV, SIG_DFL);
     };
     sigaction(SIGSEGV, &act, nullptr);
+    signal(SIGUSR1, [](int) { tell_threads(); });  // where they are, in one that never ends a field
 }
 
 // The chip in another program, for the ARM64 build, which has no OpenGL: it has the same memory, and is told by a socket
@@ -194,6 +196,7 @@ template <class F> static void asked(const std::string &folder, F field) {
     }
 }
 
+extern u32 g_draws, g_draws_left;
 int main(int n, char **v) {
 #ifndef NO_GL
     if (n > 3 && !strcmp(v[1], "--chip")) {  // --chip MEMORY SOCKET [shots=folder] [every=N]
@@ -215,6 +218,7 @@ int main(int n, char **v) {
             if (x.what == 6) { if (FILE *f = fopen((std::string(v[3]) + ".state").c_str(), "wb")) gpu_state(f, true), fclose(f); return 0; }
             if (x.what == 4) { static Painter *const p = g_painter; g_painter = x.a ? p : nullptr; }
         }
+        LOG("%u drawings, %u of them left out\n", g_draws, g_draws_left);
         return 0;
     }
 #endif

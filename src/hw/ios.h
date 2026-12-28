@@ -18,7 +18,7 @@ struct System::Ipc {
     void write(System &s, u32 r, u32 v);
     void event(System &s);
     void request(System &s, u32 addr);
-    void answer(System &s, u32 addr, s32 result);
+    void answer(System &s, u32 addr, s32 result, u32 us = 50);  // (so long after)
     void restart(System &s, u32 version);
     static std::vector<u8> about(System &s, u64 from);  // what a partition of the disc says of itself (its TMD); from 0: the game's
     u32 starting = 0;         // the version of the system that's starting instead of the one there was

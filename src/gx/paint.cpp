@@ -326,6 +326,11 @@ struct GlPainter final : Painter {
         else LOG(" %u,%u %ux%u to %08x %ux%u mode %x, cleared %d%s\n", c->x, c->y, c->w, c->h, c->to, c->cols, c->rows, c->mode, c->clear, c->shown ? ", shown" : "");
     }
     void draw(const Packet &p, const Draw &d) {
+        const auto state = [&] {
+            for (u32 k = 0; k < 2; k++) if (d.key[k] >= 0) program[k] = program_for(p.keys[d.key[k]]);
+            if (d.uniforms >= 0) glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo.id, ubo.put(&p.uniforms[d.uniforms], sizeof(Uniforms), ubo_align), sizeof(Uniforms));
+        };
+        if (!d.ib_count) return state();
         if (!drawing) drawing = true, glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo), glViewport(0, 0, drawn_at().at(EFB_W), drawn_at().at(EFB_H)), glEnable(GL_SCISSOR_TEST);
         scissor(d.scissor[0], d.scissor[1], d.scissor[2]);
         const u32 z = d.z, blend = d.blend, cull = d.gen >> 14 & 3;
@@ -371,8 +376,7 @@ struct GlPainter final : Painter {
                 }
             }
         });
-        for (u32 k = 0; k < 2; k++) if (d.key[k] >= 0) program[k] = program_for(p.keys[d.key[k]]);
-        if (d.uniforms >= 0) glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo.id, ubo.put(&p.uniforms[d.uniforms], sizeof(Uniforms), ubo_align), sizeof(Uniforms));
+        state();
         const u32 base = vbo.put(p.vb.data() + d.vb, d.vb_size, d.size) / d.size;
         tell_once(S_VAO, d.mask, [&] { bind_layout(layout_of(d.mask)); });
         const void *indexes = (const void *)(size_t)ibo.put(p.ib.data() + d.ib, 2 * d.ib_count, 2);
@@ -393,6 +397,10 @@ struct GlPainter final : Painter {
     // ---- the frame buffer's copies
     void copy(const Copied &c) {
         forget();
+        if (!c.kept) copy_out(c);
+        if (c.clear) clear(c);
+    }
+    void copy_out(const Copied &c) {
         Target &t = copies[c.to];
         const u32 tw = std::max(1u, drawn_at().at(c.wide)), th = std::max(1u, drawn_at().at(c.tall));
         if (t.w != tw || t.h != th) { if (t.tex) drop(t); t = new_target(tw, th); }
@@ -401,7 +409,8 @@ struct GlPainter final : Painter {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, c.half && !c.depth ? GL_LINEAR : GL_NEAREST), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         const float px = size.now / 4.0f / efb.w, py = size.now / 4.0f / efb.h;
         copy_part(t, std::max(1u, drawn_at().at(c.cols)), std::max(1u, drawn_at().at(c.rows)), {c.x * px, c.y * py, c.w * px, c.h * py}, c.mode);
-        if (!c.clear) return;
+    }
+    void clear(const Copied &c) {
         if (const u32 s = size.top / 4; all_clear(c) && s * EFB_W > efb.w) hold(s);
         glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo);
         glEnable(GL_SCISSOR_TEST);

@@ -7,6 +7,8 @@ that are given out. No code of a GameCube, Wii or Wii U emulator is in it.
 |---|---|---|---|
 | [deko3d](https://github.com/devkitPro/deko3d) 0.5.0, with changes (`third_party/deko3d/PATCHES.md`, `README-toronja.md`) | fincs | Zlib | Repository; the Switch's program |
 | [uam](https://github.com/devkitPro/uam) `5a5afc2`, with changes (`third_party/uam/README-toronja.md`) | fincs; built on Mesa | Zlib for uam's files, Mesa's (mostly MIT) for Mesa's | Repository; the Switch's program |
+| [drako3d](https://github.com/ouncebrew/drako3d) 0.5.1, with changes (`third_party/drako3d/PATCHES.md`, `README-toronja.md`) | fincs, PalindromicBreadLoaf | Zlib | Repository; the Switch 2's program |
+| [uam2](https://github.com/ouncebrew/uam2)'s runtime library `57adc81`, with changes, made (`third_party/uam2rt/README-toronja.md`), with Mesa 26.3.0 and Rust's standard library | fincs, PalindromicBreadLoaf; Mesa's contributors; the Rust Project's contributors | Zlib; mostly MIT; MIT or Apache-2.0 | Repository; the Switch 2's program |
 | [stb_image](https://github.com/nothings/stb) 2.19 | Sean Barrett and contributors | MIT, or public domain | Repository; both programs |
 | [nx-hbloader](https://github.com/switchbrew/nx-hbloader), with changes (`src/icon/main.nso`) | nx-hbloader Authors | ISC | Repository; the Switch's program, for the icon in the HOME menu |
 | [Toronja Loader](https://github.com/Olmectron/toronja-loader)'s Game Boy Advance and local wireless | Olmectron | EUPL-1.2 | The programs given out (`GBA=folder`, in the README) |
@@ -20,9 +22,10 @@ that are given out. No code of a GameCube, Wii or Wii U emulator is in it.
 
 ## Their texts
 
-### deko3d, uam
+### deko3d, uam, drako3d, uam2
 
 Copyright (C) 2018-2020 fincs
+Copyright (C) 2026 PalindromicBreadLoaf (drako3d, uam2)
 
 This software is provided 'as-is', without any express or implied
 warranty.  In no event will the authors be held liable for any
@@ -41,7 +44,7 @@ redistribute it freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source
    distribution.
 
-### Mesa (in uam, switch-mesa and OunceVK), libdrm_nouveau
+### Mesa (in uam, uam2, switch-mesa and OunceVK), libdrm_nouveau
 
 Copyright (C) 1999-2007  Brian Paul   All Rights Reserved.
 

@@ -87,6 +87,7 @@ void System::run_until(u64 t) {
                 switch (e) {
                     case E_VIDEO: video_event(); break;
                     case E_BEAM: beam_event(false); break;
+                    case E_SHOW: show(); break;
                     case E_DEC: dec_pending = true, update_interrupts(); break;
                     case E_AUDIO: audio_event(); break;
                     case E_ARAM: dsp_control = (dsp_control & ~0x200) | 0x20, dsp_interrupts(); break;
@@ -117,7 +118,7 @@ void System::run_until(u64 t) {
             next = std::min(next, at[e]);
         }
         cpu.slice = cpu.cycles = (s32)std::max<s64>(1, (s64)(next - now));
-        if (!cpu.irq && still.waits(*this)) cpu.cycles = -1;
+        if (!cpu.irq && (still.waits(*this) || gives_way())) cpu.cycles = -1;
         while (cpu.cycles >= 0 && !quit) {
             if (cpu.irq & cpu.msr) {
                 if (pi_cause & pi_mask & 0x7FFF) exception(0x500);
@@ -141,7 +142,8 @@ void System::run_until(u64 t) {
             if (t0 && !is_ram(cpu.pc, 4)) { if (++nowhere > 100) lost = quit = true; exception(0x400); continue; }  // (there's no memory there)
             if (t0 && still.comes_back(*this)) { cpu.cycles = -1; break; }
             if (t0 && (cpu.pc & 0x1FFFFFFF) < 0x100) { LOG("[lost]\n"), tell_state(), lost = quit = true; break; }  // (no code is ever there: a console would stop for good)
-            if (t0 && text_gone && another_program()) text_gone = false, still.let_go(code), still = Still(), translate_all();
+            if (t0 && text_gone && another_program()) text_gone = new_tables = code.paged = false, still.let_go(code), still = Still(), translate_all();
+            if (new_tables) new_tables = false, translate_all();
             if (!code_at(code, cpu.pc) && !translate_from(code, mem, cpu.pc)) {
                 LOG("[code] its memory is full: the program is translated again\n");
                 translate_all();
@@ -152,13 +154,39 @@ void System::run_until(u64 t) {
             if (cpu.trap) cpu.trap = 0, exception(0x800);
         }
         idle = cpu.cycles == -1 && !cut, cut = false;
+        if (behind_since) behind += ticks_now() - behind_since, behind_since = 0;
         flush_pipe();
     }
 }
 
+// A program loads what's next while it shows a menu, or as one walks: a thread behind the one that draws, with all the time that one leaves. In the console
+// that's what the processor has over. Here it's work, up to all a console can do in a field, and the picture is late for something that isn't in any hurry. So
+// once a picture is made and there's little left of the field's time, such threads wait for the next field, as if they had been slower: time goes on without
+// them. Each field they have a tenth of it at least. The threads are as the maker's library keeps them: the one that runs at 800000E4, and in each its
+// state and its priority, the lowest number the first
+static constexpr u32 THREAD = 0x2E0, STATE = 0x2C8, PRIORITY = 0x2D0, WAITING = 4;
+void System::look_for_drawer() {  // (at a slice's end, in which it was drawing: it's the one that's there most of the times)
+    const u32 t = be32(ram(0xE4));
+    if (!t) return;
+    if (t == drawer) drawer_seen = std::min(drawer_seen + 1, 1000u);
+    else if (drawer_seen) drawer_seen--;
+    else drawer = t;
+}
+bool System::gives_way() {
+    if (!host.late || same || !feeder->over || !(cpu.msr & MSR_EE) || drawer_seen < 100) return false;
+    const u32 t = be32(ram(0xE4));
+    if (!t || t == drawer || !is_ram(bus(t), THREAD) || !is_ram(bus(drawer), THREAD)) return false;
+    const u8 *const now = ram(bus(t)), *const first = ram(bus(drawer));
+    if (be16(first + STATE) != WAITING || be32(now + PRIORITY) > 31 || be32(now + PRIORITY) <= be32(first + PRIORITY)) return false;
+    if (behind > (u64)(ticks_second() * field_seconds() / 10) && host.late()) return gave_way++, true;
+    behind_since = ticks_now();
+    return false;
+}
+
 void System::run_frame() {
     const u32 f = frames;
-    while (frames == f && !quit) run_until(time() + vi_line_time());
+    behind = 0;
+    while ((frames == f || !shown) && !quit) run_until(time() + vi_line_time());
     for (u32 n = 0; n < 2; n++) if (card_not_written[n].exchange(false)) cards[n].dirty = true;
     for (u32 n = 0; n < 2; n++) if (cards[n].dirty && ++cards[n].quiet > 60) card_save(n), cards[n].quiet = 0;  // (a second after its last write)
     if (ipc && ipc->not_written.exchange(false)) ipc->dirty = true;
@@ -208,6 +236,19 @@ void sys_illegal(Cpu &c, u32 inst) {
 }
 // (a program that makes a list of its own fills up the burst before it with zeros, points the pipe elsewhere, and does this: those left over aren't the list's)
 void sys_gather_reset(Cpu &c) { System &s = system_of(c); s.flush_pipe(), c.wgp -= (c.wgp - s.pipe.data()) & 31; }
+// (called from the code itself: it goes on until it jumps by an address, and finds nothing there)
+void sys_page_tables(Cpu &c) {
+    System &s = system_of(c);
+    if (s.reference || s.code.faults || s.code.paged) return;
+    LOG("[code] page tables of its own, told at %08x\n", c.pc);
+    s.code.paged = s.new_tables = true;
+    for (Code::Unit &u : s.code.units) if (!u.words.empty()) code_forget(s.code, u.lo, u.hi);
+}
+constexpr u32 QUANTIZED = 0x00040004;  // (a GQR's two kinds: from this on they aren't floats)
+void sys_quantized0(Cpu &c) {
+    System &s = system_of(c);
+    if (s.code.floats0 && c.gqr[0] & QUANTIZED) s.new_tables = true;
+}
 void sys_locked_dma(Cpu &c) {
     const u32 u = c.spr[SPR_DMAU], l = c.spr[SPR_DMAL];
     u32 n = (u & 31) << 2 | (l >> 2 & 3);
@@ -449,6 +490,8 @@ void System::write(u32 a, u64 v64, u32 n) {
                 return irq(INT_VI, any);
             }
             vi[k] = v;
+            // (the new picture's address: it's to be seen when the rest of it is there, some instructions later)
+            if (k >= 0xE && k < 0x14 && !shown) schedule(E_SHOW, hz() / 500000);
             return;
         }
         case 0x30:
@@ -569,6 +612,7 @@ void System::flush_pipe() {
     u32 n = (u32)(cpu.wgp - from) & ~31u;
     const u32 rest = (u32)(cpu.wgp - from) & 31;
     if (!n) return;
+    if (host.late) look_for_drawer();
     cpu.wgp = pipe.data();  // (what runs below may look)
     const u32 size = fifo_end + 32 > fifo_base ? fifo_end - fifo_base + 32 : 0;
     const bool linked = cp[1] & 16;
@@ -679,22 +723,39 @@ void System::video_event() {
     const u32 lines = vi_lines();
     if (++vi_line > lines) vi_line = 1;
     schedule(E_VIDEO, vi_line_time());
-    if (vi_line % 8 == 0) serial_poll();
     beam_event(true);
     for (u32 j = 0x18; j < 0x20; j += 2) if (vi[j] >> 12 & 1 && (vi[j] & 0x3FF) == vi_line) schedule(E_BEAM, vi_line_time() / 2);
     const bool interlaced = !(vi[1] & 4) && !(vi[0x36] & 1);
     if (joy && vi_line % 32 == 0) joy->run(joy_time(time()));
-    if (vi_line != 1 && !(interlaced && vi_line == lines / 2 + 1)) return;
-    frames++;
+    const u32 into = interlaced && vi_line > lines / 2 ? vi_line - lines / 2 : vi_line;  // (lines of this field)
+    if (into > 8 && vi_line % 128 == 8) serial_poll();  // (the one at a field's beginning is `show`'s)
+    if (into != 1) return;
+    if (!shown) show();
+    frames++, shown = false;
     if (joy) joy->field(joy_time(time()));
-    if (same) same->field(*this);
-    if (host.pad) for (int k = 0; k < 4; k++) host.pad(k, pads[k]);
+    schedule(E_SHOW, 3 * vi_line_time());
+}
+// A field's picture is given when the program has said which it is: it keeps the address of one that's finished until the interrupt at a field's
+// beginning, and writes it then, before the beam gets to where the picture is. Taken any sooner, the one of before would be seen for a field more.
+// And that's when the controllers are read: right after it the program goes on, and what it reads first is them. So they're polled at once, and the
+// remotes send what they'd have sent some milliseconds later
+void System::show() {
+    shown = true, at[E_SHOW] = NEVER;
+    const bool interlaced = !(vi[1] & 4) && !(vi[0x36] & 1);
     Picture p;
     auto address = [&](u32 r) { const u32 v = vi[r / 2] << 16 | vi[r / 2 + 1]; return (v & 0xFFFFFF) << (vi[0xE] >> 12 & 1 ? 5 : 0); };  // (the top one's bit is for both)
     const u32 top = address(0x1C), bottom = address(0x24), std = (vi[0x24] & 255) * 32, wide = (vi[0x24] >> 8 & 127) * 16, high = vi[0] >> 4 & 0x3FF;
     p.on = vi[1] & 1 && top, p.addr = top, p.width = wide, p.stride = std, p.height = high;
     if (interlaced && std >= 2 * 2 * wide) p.addr = bottom ? std::min(top, bottom) : top, p.stride = std / 2, p.height = 2 * high;
     if (host.present) host.present(p);
+    // (after the picture: that may wait for the screen, and what's pressed is seen the sooner the later it's read)
+    if (same) same->field(*this);
+    if (host.pad) for (int k = 0; k < 4; k++) host.pad(k, pads[k]);
+    serial_poll();
+    if (ipc && at[E_REMOTE] - time() <= hz() / 200) {
+        const u64 next = at[E_REMOTE], each = hz() / 200;
+        ipc->bt_tick(*this), schedule(E_REMOTE, next + each - time());  // (as many a second as ever)
+    }
 }
 
 // ---- the serial interface: controllers
@@ -703,7 +764,6 @@ void System::si_interrupts() {
     irq(INT_SI, (si[13] >> 31 && si[13] >> 30 & 1) || (si[13] >> 28 & 1 && si[13] >> 27 & 1));
 }
 void System::serial_poll() {
-    if (vi_line % 128 != 8) return;
     for (u32 ch = 0; ch < 4; ch++) {
         if (!(si[12] >> (7 - ch) & 1) || joy_port == (int)ch) continue;  // (a question on its way has the cable)
         const Pad &p = pads[ch];
@@ -1125,6 +1185,7 @@ void System::translate_all() {
     if (code.pages) still.let_go(code);
     plat_code_memory(code);
     cpu.pages = code.pages, cpu.code = code.rx, cpu.ring = cpu.ring_at = code.ring;
+    code.floats0 = !(cpu.gqr[0] & QUANTIZED);
     for (const Range &r : text) {
         std::vector<u32> entries;
         if (entry >= r.lo && entry < r.hi) entries.push_back(entry);

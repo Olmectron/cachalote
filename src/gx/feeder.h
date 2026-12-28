@@ -16,7 +16,9 @@ struct Feeder {
     u64 last() const { return reader.count() + (filled != 0); }  // and of the last there's something in
     bool read(u64 job) { if (!reader.background) return true; if (reader.count() < job) hand_over(); return reader.ended(job); }  // is it?
     void finish(u64 job) { if (!reader.background) return; if (reader.count() < job) hand_over(); reader.wait(job); }  // until that much of it is
+    u64 after(std::function<void()> f) { return hand_over(), reader.post(std::move(f)); }  // done when all that was sent is read; its number
     u32 tellings = 0;                    // so far: Gx must count the same
+    bool over = false;                   // the last picture was given to the screen, and nothing has been drawn for the next
 
 private:
     u8 *block = nullptr;  // being filled; the reader keeps it as it is
@@ -32,7 +34,8 @@ private:
     struct Call { u32 from, size; } calls[4096]{};
     u32 called = 4096, same = 0, lost = 0;  // how many; which one of before is the next; how many weren't it
     void foresee(u32 from, u32 size);
-    struct Place { u32 to = ~0u, since = 0, last = 0; } places[64];  // where the frame buffer was copied to: since which field, one after another
+    struct Place { u32 to = ~0u, since = 0, last = 0; } places[128][4];  // where the frame buffer was copied to: since which field, one after another (a fight
+                                                                         // with a ring of people round it makes 75 copies a picture)
     u32 copy_to = 0;
     bool new_picture = false;            // one was copied to where there was none
     void copied(u32 to);

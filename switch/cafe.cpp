@@ -7,9 +7,6 @@
 
 #include "../src/common.h"
 
-#ifdef __SWITCH2__
-std::string cafe_next(const std::string &, const std::string &, const std::string &) { return "Wii U games run on the Switch 1 for now."; }
-#else
 static std::string words(const char *path) {
     char t[64] = "";
     if (FILE *f = fopen(path, "r")) t[fread(t, 1, 63, f)] = 0, fclose(f);
@@ -37,4 +34,3 @@ std::string cafe_next(const std::string &home, const std::string &game, const st
     if (why.empty()) envSetNextLoad(program.c_str(), ("\"" + program + "\" \"" + game + "\"" + (back.empty() ? "" : " \"back=" + back + "\"")).c_str());
     return why;
 }
-#endif

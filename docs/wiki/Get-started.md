@@ -16,7 +16,7 @@ Copy them to **`/cachalote/games/`**, or to folders inside it. What to have, if 
 | GameCube | `.rvz` | `.iso`, `.gcm`, `.ciso` |
 | Wii | `.rvz` | `.wbfs`, `.iso`, `.ciso`: with a [key](Keys.md), if they're encrypted |
 | The Wii's shop | `.wad` | It nearly always needs the Wii's key |
-| Wii U (Switch only) | `.wua`, or the game's folder | `.wux`, `.wud`: with their [keys](Keys.md) |
+| Wii U | `.wua`, or the game's folder | `.wux`, `.wud`: with their [keys](Keys.md) |
 
 An `.rvz` is made from the others by Dolphin (*Convert file*, with Zstandard as it comes). Larger than 4 GB on a FAT32 card: [in parts](Files-and-folders.md#files-of-more-than-4-gb).
 
@@ -46,7 +46,7 @@ The first time a game shows something, its effect is made, a moment later than i
 **The controller.** A GameCube game has a GameCube controller. A Wii game doesn't say which way it wants its remote, so it begins with a Wii Remote and a Nunchuk. If it asks for
 something else, change it in *Controls*, once: it's kept for that game. [Which one, and all the buttons](Controls.md).
 
-**Saves** are the game's own, made in its menus: there's a memory card and a Wii's storage for each game, in `/cachalote/saves`. There are no saved states.
+**Saves** are the game's own, made in its menus: there's a memory card and a Wii's storage for each game, in `/cachalote/saves`. There are no saved states. [How to keep them safe](Saves.md).
 
 ## Next
 

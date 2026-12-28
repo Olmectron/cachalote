@@ -87,13 +87,20 @@ static_assert(offsetof(Thread, cpu) == 0);
 void go_to(Cpu &c, u32 pc) { c.pc = pc, ((Thread &)c).moved = true; }
 bool putting_off(const Cpu &c) { return ((const Thread &)c).again; }
 u32 g_last_call;
+static std::string callers(const Cpu &c) {  // who called who did, by the stack
+    std::string s;
+    char a[16];
+    u32 p = c.gpr[1];
+    for (u32 k = 0; k < 6 && p > 0x10000000 && !(p & 3); k++) if (p = *at<b32>(p); p > 0x10000000 && !(p & 3)) snprintf(a, sizeof a, " %x", (u32)*at<b32>(p + 4)), s += a;
+    return s;
+}
 void sys_hle(Cpu &c, u32 which) {
     Thread &t = (Thread &)c;
     if (g_count_calls) stubs[which].times.fetch_add(1, std::memory_order_relaxed);
     static const std::pair<u32, u32> asked = [] { u32 a = 0, b = 0; if (const char *v = getenv("CALLED_FROM")) sscanf(v, "%x-%x", &a, &b); return std::pair{a, b}; }();
     static const u32 when = getenv("CALLED_AT") ? atoi(getenv("CALLED_AT")) : 0;  // (a field, or always)
     static const char *const named = getenv("CALLED");  // (or by a piece of their names)
-    if (named ? strstr(stubs[which].name.c_str(), named) != nullptr : c.lr - asked.first < asked.second - asked.first && (!when || g_cafe.fields == when)) LOG("[call] %s(%x, %x, %x, %x, %x, %x, %x) from %08x, field %llu\n", stubs[which].name.c_str(), c.gpr[3], c.gpr[4], c.gpr[5], c.gpr[6], c.gpr[7], c.gpr[8], c.gpr[9], c.lr, (unsigned long long)g_cafe.fields);
+    if (named ? strstr(stubs[which].name.c_str(), named) != nullptr : c.lr - asked.first < asked.second - asked.first && (!when || g_cafe.fields == when)) LOG("[call] %s(%x, %x, %x, %x, %x, %x, %x) from %08x%s, field %llu\n", stubs[which].name.c_str(), c.gpr[3], c.gpr[4], c.gpr[5], c.gpr[6], c.gpr[7], c.gpr[8], c.gpr[9], c.lr, callers(c).c_str(), (unsigned long long)g_cafe.fields);
     if (stubs[which].alone) return stubs[which].fn(c), c.pc = c.lr, void();
     plat_lock();
     g_now = &t, g_called = which, g_last_call = which;
@@ -181,13 +188,21 @@ bool load_program(const std::vector<u8> &f, std::string &why) {
         g_cafe.sda = be32(&x.bytes[0x24]), g_cafe.sda2 = be32(&x.bytes[0x28]), g_cafe.stack = std::max<u32>(be32(&x.bytes[0x2C]), 0x10000);
     }
     g_cafe.entry = be32(&f[24]);
+    // (what it gives to others: only the system asks, for one name)
+    g_cafe.before = 0;
+    for (const Section &x : s) if (x.type == 0x80000001 && x.size >= 8) for (u32 k = 0, n = std::min(be32(&x.bytes[0]), (x.size - 8) / 8); k < n; k++) {
+        const u32 to = be32(&x.bytes[8 + 8 * k]), called = be32(&x.bytes[12 + 8 * k]) & 0x7FFFFFFF;
+        const std::string is = called < x.size ? std::string((const char *)&x.bytes[called], strnlen((const char *)&x.bytes[called], x.size - called)) : "";
+        LOG("[program] gives %s at %08x\n", is.c_str(), to);
+        if (is == "__preinit_user" && to >= CODE_BASE && to < code_end) g_cafe.before = to;
+    }
     // our own memory comes after its data
     extern void system_memory(u32 from, u32 size);
     system_memory(SHARED_BASE + 0x800000, 0x800000);  // (not of the program's: it counts on having it all)
 
     u32 imports = 0, done = 0;
     for (const Section &x : s) {
-        if (x.type != 4 || x.link >= count || x.info >= count || !(s[x.info].flags & 2)) continue;
+        if (x.type != 4 || x.link >= count || x.info >= count || !(s[x.info].flags & 2) || s[x.info].type == 0x80000001) continue;
         const Section &symbols = s[x.link], &strings = s[symbols.link], &to = s[x.info];
         std::vector<u32> value(symbols.size / 16, 0);
         std::vector<bool> known(value.size());

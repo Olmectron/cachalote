@@ -77,8 +77,20 @@ u8 *plat_memory() {
 #ifdef __aarch64__
     if (!getenv("NOFAULTS")) if (u8 *m = memory_everywhere()) return m;
 #endif
-    void *m = mmap(nullptr, 0x40000000 + (2 << 20), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (m == MAP_FAILED) perror("memory"), exit(1);
+    void *m = mmap(nullptr, 0x40000000 + (2 << 20), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED || mprotect(m, 0x20004000 + (2 << 20), PROT_READ | PROT_WRITE)) perror("memory"), exit(1);  // (what nothing answers is seen)
+#ifdef __aarch64__
+    static u64 from;
+    from = (u64)m + (1 << 20);
+    struct sigaction act {};
+    act.sa_flags = SA_SIGINFO, act.sa_sigaction = [](int, siginfo_t *i, void *c) {
+        const auto &u = ((ucontext_t *)c)->uc_mcontext;
+        LOG("[fault] at %llx of its memory, by code at %llx: %08x\n", (unsigned long long)((u64)i->si_addr - from), (unsigned long long)(u.pc - (g_code ? (u64)g_code->rx : 0)), *(u32 *)u.pc);
+        for (u32 k = 0; k < 31; k++) LOG("x%-2u %016llx%s", k, (unsigned long long)u.regs[k], k % 4 == 3 ? "\n" : "  ");
+        LOG("\n"), _exit(1);
+    };
+    sigaction(SIGSEGV, &act, nullptr);
+#endif
     return (u8 *)m + (1 << 20);
 }
 void code_flush(Code &k, u32 from, u32 size) { __builtin___clear_cache((char *)k.rx + from, (char *)k.rx + from + size); }

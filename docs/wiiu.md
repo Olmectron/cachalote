@@ -22,8 +22,9 @@ this: but then it isn't told to come back, and when the game ends so does everyt
 
 ## What's read
 
-- `.wua`: an archive of decrypted titles, in blocks of 64 KB packed with zstd. The first one that isn't an update is used; updates in it aren't, yet
-- a folder with `code`, `content` and `meta` in it
+- `.wua`: an archive of decrypted titles, in blocks of 64 KB packed with zstd. The first one that isn't an update is used, with each file its update has in place of its own. `tools/wua.py` makes
+  one from folders, on a PC
+- a folder with `code`, `content` and `meta` in it, and another in `update` if there's one
 - `.wux` and `.wud`, a disc's image, are encrypted. The disc's key and the console's common one are looked for beside it, as wudump leaves them, and in a text
   with any number of them (`wiki/Keys.md`): which is which is known by what each opens, by its first 16 bytes. No key comes with this, and it can't get any. Tried with images made
   up here (`tests/wiiudisc.py`) and with two real ones
@@ -51,6 +52,8 @@ freely, and all that's the system's has one lock, taken by its functions and by 
 - These programs' compiler sees a function and whoever calls it at once, and leaves values in registers that a callee may change by the convention, when it knows
   that this one doesn't. The translator took such a register for forgotten at every call, and left it in the form it had: in a game where things are put with the
   finger, they went to the left edge. Now what's needed after a call is kept (a number too small for a float to be normal, too). `tests/difftest.cpp` has calls since
+- Their linker, besides, makes one piece of what the ends of many functions have alike, and calls it. Such a piece knows no convention: it may compare something and return for its caller to look,
+  or load any register. What's needed after a call that no function would hand back is asked of all the returns the callee may end at (`hand_back`). A game's texts said "(null)" without it
 - The translator is the Wii's, with what this one has more: the second half of the quantization registers, loads and stores of 64 bits
   reserved, the time base in a register, its own number. Its memory is one block with each part where programs see it, so an access is one instruction
 - The program, some 2.3 million instructions, is made whole before it starts, with its calls of the system's; the few places that only a pointer
@@ -58,6 +61,8 @@ freely, and all that's the system's has one lock, taken by its functions and by 
 - Programs fill a processor's idle time with waiting that never waits: a thread that sends itself a message and reads it, for ever, to see whether
   the network answers. There are no idle processors here. A thread that reads its own messages one after another rests a millisecond each time. That one
   took 18 of the 20.7 million instructions a field of its processor
+- Others let the rest go first again and again (`OSYieldThread`) until the chip is done with something. When one does it from the same place 32 times in a row with next to
+  nothing in between, its processor rests, a thirtieth of a millisecond at most each time: a game's main processor went from 99% busy to 51%.
 
 ## Its system
 
@@ -66,6 +71,12 @@ and answers 0. `os.cpp` has threads, their waiting, and time; `heaps.cpp` memory
 which says there's none; `files.cpp` the game's folders and its saves, by a thread of its own as programs expect; `pads.cpp` the GamePad, `padscore.cpp` the other four controllers
 and `nfp.cpp` amiibos, all three below; `ax.cpp` the sound;
 `dialogs.cpp` the keyboard and the errors' window, which are the host's.
+
+A program may give the system one function, `__preinit_user`, which goes before anything else of its own: it's shown where the three heaps are, makes its own and leaves those
+there. One takes all of the memory so and never had another heap: what this system needs for itself (locks, a console's object) comes from memory apart (`system_alloc`).
+
+`tasks.cpp` has the queues of tasks (`MP...`): three processors come to one at once and share out what's in it, thousands of times a second in a game that moves cloth and wool so.
+They wait for each other at a `Rendezvous`, which is sixteen bytes: with twenty here, each wrote over the next one's, and all three waited for ever.
 
 The user's Mii is one made up here (`mii.cpp`), and the pieces faces are drawn with are files of the console's own system, which don't come with this: without them a Mii isn't
 seen, and the games tried go on. Who has them, from a console of theirs, may put them in `cachalote/wiiu/mlc01` with the console's own folders
@@ -85,7 +96,7 @@ seen, and the games tried go on. Who has them, from a console of theirs, may put
   mode for it, and the compiler now can be asked for it (`third_party/uam`, `MulZeroWins`): 6 s
 - the pictures that are shown have a format of their own, which the program gives with the memory for them. When it's an sRGB one, a program that draws in light
   leaves it to the copying to turn it; without that everything is dark and its colours too strong
-- `paint.h` is what a painter is told, and there are two: OpenGL's on a PC (`paint_gl.cpp`) and deko3d's on the Switch 1 (`switch/paint_dk.cpp`)
+- `paint.h` is what a painter is told, and there are two: OpenGL's on a PC (`paint_gl.cpp`) and deko3d's on the consoles (`switch/paint_dk.cpp`)
 - parts of shaders are made by two threads, as soon as they're met, and kept on the card. The compiler's locks were empty before: several
   threads wrote over each other's types, and one part in some hundreds came out wrong. With them real, a race detector sees nothing in 330 parts by three
   threads (69 without)
@@ -93,11 +104,23 @@ seen, and the games tried go on. Who has them, from a console of theirs, may put
 - a program between the vertices and the pixels, the chip's geometry one, is made a geometry shader. The console has three programs for it: the vertices' gives to a ring
   in memory, this one reads there and gives to another, and at each corner a third one gives the pixels what that has. The first ring is what goes from one stage to
   the next here, and the third is written out at each corner within the second. A game makes its level's ground and blocks with it, each from one point
+- what a program of the vertices **writes to memory** (stream out) is done by the processor (`stream.cpp`): a game has its characters' shapes mixed there, some thousand points a
+  picture, and draws them after. The program is turned once into steps, with what never changes worked out before, and goes through thirty two points at a time (`alu.h` has what's
+  common with `shader.cpp`). deko3d doesn't offer the chip's own way
 - a copy to a picture kept in plain rows is done at once and not by the chip's list: a program that asks for one reads it right after. A game measures its scene's light so
 - a program can say that its corners come in the picture's pixels, with no viewport (`GX2SetSpecialState`, and lists of its own that do the same): they go
   through one of 8192 by 8192 that the end of their program takes off
 - a picture of three dimensions is drawn slice by slice (a game's table of colors for its last touch): the console's library didn't let a slice be chosen
   (`third_party/deko3d/PATCHES.md`, 4), all went on the first one, and everything came out violet with a black sky
+- **what isn't drawn.** A program draws two screens, and often each from the beginning. Which picture is read to make which is followed (`gpu.cpp`, `choose_screens`), so it's known what ends in one
+  screen alone. Of a screen nobody has in front, nothing is drawn: that's every layout with one of them. When both are seen and the chip's time doesn't reach, what ends in the smaller one alone is
+  drawn in one picture of two, up to four, and what's on it stays meanwhile. The painter says what a picture takes with it and without (`took`), and the log how it was settled. A picture that's
+  begun to be drawn a moment ago, or that the other screen read in the last two seconds, is never left out. In a level of a game drawn by hand, from 43 to 48 pictures a second to 59 or 60. The
+  television's come out the same to the last point (`WITHOUT=2` and `WHOLE=3`, on a PC)
+- a program may use all of the chip's sixteen places for blocks of numbers, and ours need two: the registers, and what an alpha test compares with. They go wherever that program leaves room
+  (`Places`), not always in the same ones: a thing with both came out black on the console
+- a part that's still being compiled holds the picture, for a second in the worst. Not so for what's seen through, over pictures drawn again each time: smoke, sparks, a flash. It's missing until it's
+  ready. The first blow in a game stopped it for seven seconds; now it hardly goes below its speed
 - places are worked out as `precise` in the vertices' programs. Programs draw a thing twice with two shaders and count on the same depth to the last bit, and the
   compiler joined products and sums in one and not in the other: black patches where they fought
 
@@ -106,6 +129,32 @@ seen, and the games tried go on. Who has them, from a console of theirs, may put
 The program's main processor on the first, the painter on the second, its two others, the sound and the log on the third; the parts' makers on the first and the third, behind them.
 On this system a thread never runs while a more important one wants its core. So the painter is above the program: who holds a lock that the painter waits
 for gets the painter's importance, and with the program's own it would never have its turn on the program's core. The game stopped there, for ever.
+
+## The Switch 2
+
+The same program, made for it (`TARGET=switch2`, `build/wiiu2`). What's not the same:
+
+- **the chip**: drako3d has deko3d's calls for it (`third_party/drako3d`), so the painter is one. The command lists have memory of their own that the chip keeps no copy of.
+  Its compiler is another, uam2 (`third_party/uam2rt`), with the rule that zero times anything is zero put in it here. That one makes a part at a time and needs 8 MB of
+  stack: one maker, on a core of its own if the system gives a fourth, and nobody makes a part in his own thread. What it makes is kept apart (`shaders2.bin`):
+  a card may be in one console today and in the other tomorrow. `tests/programs.py` gives it games' parts on a PC
+- **the memory**: a program is given some 9 GB, so the Wii U's 4 GB of addresses are one block, and no access can fault
+- **the made code** is written in a copy that kaiHEN puts where it runs, each time some is made. It's only added to, never changed where it runs, so three processors may be in it
+- its own screen has 1080 lines, and in its player's hands all of them are drawn
+- whoever's next runs in the same process, and takes for zeros the memory its library is given: at the end it's wiped (`switch/leave.cpp`, in the main program too)
+
+## Films
+
+A program gives the library `h264` one picture's bytes after another, and memory for what comes out, in `film.cpp`. The decoder is one of our own (`h264.h`): the profiles the console's has, one
+frame a picture and no fields; its loops for each kind of point are in `h264_neon.h`. The Switch has a decoder, but homebrew can't count on it with either console's libraries, and these films are small.
+
+- the pictures are decoded by a thread at the side while the program's waits, as it would for the console's. The lines' edges are smoothed by a second one, some rows behind the first: the rows that the
+  next ones are made from are kept as they were (`over`)
+- that chip writes past the caches and so do we, so a program says nothing of it: the painter is told of each picture's memory (`gpu_changed`), as for what the disc writes. Without it the first
+  pictures were shown over and over, those of each place for the first time
+- what all of a film may have takes over a megabyte (`Decoder`): never in a thread's stack, which is smaller than that. Both builds warn of whatever takes more than 64 KB of it
+- which way each bit goes is found without a jump (`Arithmetic`): nobody can foresee those, and they were a third of the time
+- `tests/h264test.cpp` writes a film's pictures, and `tests/h264test.py` compares them with those of a decoder that's on the PC. 900 of one film are the same but for the rounding of its colors
 
 ## Two screens
 
@@ -147,13 +196,14 @@ from Toronja Link's for what it gives; none writes to them, so that has been tri
 On a PC, with WSL: `wiiu/build.sh x86` and `a64`, and `wiiu/pc.cpp` says how it's told what to press and to keep pictures. In its environment, `LACKS=1` tells the system's functions
 a program wants and aren't written, `CALLED=piece-of-a-name` or `CALLED_FROM=hex-hex` (with `NO_DIRECT=1`) each call of some of them, `WATCH=hex,hex` each time the program goes through
 those places of its own, with a function's arguments and their text, and `FILES=1` the files it looks for. The console's program takes `game [name=value ...]`,
-or, where nothing gives a program its arguments, the lines of `cachalote/wiiu/test.txt`: `keys=FROM-TO:a,...` by fields, `layout=N`, `fields=N`,
+or, where nothing gives a program its arguments, the lines of `cachalote/wiiu/test.txt`: `keys=FROM-TO:a,...` by fields, `layout=N`, `fields=N`, names in capitals as those
+a PC reads from its environment (`FRESH=1`: as if no part had ever been compiled; `PAINT=HASH:EXPRESSION`: that part paints what it has worked out),
 `link=1` for Toronja Link, `reader=FROM-TO` to look for an amiibo in those fields and write to it, `days=N` for a calendar that many ahead, `cores=1` to 3, `sheet=1` for all that's drawn on to be seen in rows, `prof=FIELD` for twenty five seconds of where the time goes, `calls=1` for the system's functions
-most called, `laps=1` for the chip's time by picture drawn on, and `laps=2` by drawing too, with the costliest programs' texts. Its log is
+most called, `laps=1` for the chip's time by picture drawn on, and `laps=2` by drawing too, with the costliest programs' texts, `tell=1` for the last things the painter was told to be written if the chip stops. Its log is
 `cachalote/wiiu/log.txt`, with what each ten seconds were like. `tests/wiiudisc.py` tries the discs' reader with images made up, keys included. On a PC `amiibo=FILE` puts a
 figure of 540 or 664 bytes that `tests/amiibo.py` makes, `link=1` waits for Toronja Link, and `who`, `kind`, `leaves`, `point` and `down` are the players' (`pc.cpp`).
 
 ## What isn't there
 
-The Switch 2; updates and more content of a game; the microphone and the camera; the network; what a remote's own speaker plays; the sound's echoes and other
-effects; what a program between gives to several slices at once; cube pictures are written but not tried.
+More content of a game (what's bought apart); the microphone and the camera; the network; what a remote's own speaker plays; the sound's echoes and other
+effects; what a program between gives to several slices at once, or writes to memory; cube pictures are written but not tried.
