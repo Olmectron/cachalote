@@ -1,0 +1,49 @@
+name: A game or the program goes wrong
+description: It closes, it's slow, something isn't seen or heard as it should
+body:
+  - type: markdown
+    attributes:
+      value: |
+        First, a look at [Problems](https://github.com/Olmectron/cachalote/blob/main/docs/wiki/Problems.md) and [Questions](https://github.com/Olmectron/cachalote/blob/main/docs/wiki/Questions.md) may save you from writing.
+        **Don't attach games, keys or saves, nor ask where to get them.** The log has no keys in it.
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options: [Switch, Switch 2]
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes:
+      label: Version of Cachalote
+      description: It's at the top of any of its menus
+    validations: {required: true}
+  - type: input
+    id: game
+    attributes:
+      label: The game, its region, and the kind of file
+      placeholder: "Its name, Europe, .rvz"
+    validations: {required: true}
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and where
+      description: What you were doing, what you saw, what you expected. If it's slow, what *Show FPS* and *Show clocks and load* say there
+    validations: {required: true}
+  - type: dropdown
+    id: again
+    attributes:
+      label: Does it happen again?
+      options: [Always, Now and then, It was once]
+    validations: {required: true}
+  - type: textarea
+    id: changed
+    attributes:
+      label: Options you have changed
+      description: Resolution, filter, controllers... Does it happen with all of them as they come (*Restore default options*)?
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: Drop here `/cachalote/log.txt` (a Wii U game's is `/cachalote/wiiu/log.txt`), copied before opening another game
+    validations: {required: true}

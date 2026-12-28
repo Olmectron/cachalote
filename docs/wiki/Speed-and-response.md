@@ -50,13 +50,13 @@ No option of the picture helps, for the picture isn't what's late.
 
 ## How soon a button is seen
 
-From when you press until you see it there's what the **game** takes, which is as on the console it was made for, and what **we** take to bring it to the screen. Since 0.1.2 that second part is as short as it can be: each picture begins as late as possible,
+From when you press until you see it there's what the **game** takes, which is as on the console it was made for, and what **we** take to bring it to the screen. That second part is as short as it can be: each picture begins as late as possible,
 with the controller read at that moment, so none waits in a row for its turn. It does it by itself, there's nothing to turn on.
 
-| | Before | Since 0.1.2 |
-|---|---|---|
-| A fight of four, in the hands | 92 thousandths of a second | 12 |
-| A fight of two | 91 | 21 |
+| Our part, on a Switch in the hands | |
+|---|---|
+| A fight of four | 12 thousandths of a second |
+| A fight of two | 21 |
 
 What's in your hands:
 

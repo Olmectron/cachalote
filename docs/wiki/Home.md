@@ -8,6 +8,8 @@ GameCube, Wii and Wii U games on the Switch, from your own discs' files.
 | Page | What it answers |
 |---|---|
 | [Get started](Get-started.md) | The first game, the list and its buttons, the menu in a game |
+| [Questions](Questions.md) | The ones asked first, each in two lines |
+| [The list of games](The-list.md) | Its views, more folders, themes, your own colours, Miis |
 | [Files and folders](Files-and-folders.md) | What files it opens, files of more than 4 GB, games of several discs, where the saves are |
 | [Saves](Saves.md) | Where they are, how to keep them safe, how to take them to another console |
 | [Keys](Keys.md) | Which games need a key, and how to get it from your own console |
@@ -19,8 +21,10 @@ GameCube, Wii and Wii U games on the Switch, from your own discs' files.
 | [Game Boy Advances on other consoles](GBA-with-Toronja-Loader.md) | The same, with one in each player's hands |
 | [Toronja Link](Toronja-Link.md) | The game's screen and controls on another console |
 | [Settings](Settings.md) | Every option: what it does, and what it costs |
+| [The picture](Picture.md) | How large it's drawn, 16:9, the filters one by one, a picture of yours around the game |
 | [Speed, and how soon a button is seen](Speed-and-response.md) | When a game is slow, which resolution to choose, what makes it answer sooner |
 | [Wii U games](Wii-U.md) | The two screens, who has which controller, amiibo, another console as the GamePad |
+| [On a Switch 2](Switch-2.md) | What it needs, and what's different there |
 | [An icon in the HOME menu](HOME-menu-icon.md) | Switch only: starting a game without the Homebrew menu |
 | [What works](What-works.md) | What has been tried, how fast it goes, what isn't there |
 | [Problems](Problems.md) | What each message means, and what to look at |
@@ -32,3 +36,5 @@ How it's made: [`docs/design.md`](../design.md), and [`docs/wiiu.md`](../wiiu.md
 1. Copy `cachalote.nro` to `/switch/cachalote/` on the card.
 2. Copy your games to `/cachalote/games/`. An `.rvz` made with Dolphin is the best for GameCube and Wii: it's the smallest, and needs no key.
 3. Open the Homebrew menu **with full memory** (hold R while opening a game, not from the album), start Cachalote, choose a game.
+
+On a Switch 2, which needs kaiHEN: [what's different](Switch-2.md).

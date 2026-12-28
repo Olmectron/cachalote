@@ -32,7 +32,7 @@ In a game, **+ and − together** open its settings; held for a second and a hal
 
 What has been tried, how fast it goes and what isn't there: **[What works](docs/wiki/What-works.md)**. It is young: most games have been played for minutes, none to its end.
 
-| | Switch | Switch 2 (kaiHEN) |
+| | Switch (Atmosphère) | Switch 2 (kaiHEN) |
 |---|---|---|
 | GameCube, Wii | Yes | Yes, much less tried |
 | Wii U | Yes, in the making | Yes, in the making, much less tried |
@@ -43,16 +43,18 @@ What has been tried, how fast it goes and what isn't there: **[What works](docs/
 
 | Page | |
 |---|---|
-| [Get started](docs/wiki/Get-started.md) | The first game, the list, the menu in a game |
+| [Get started](docs/wiki/Get-started.md) · [Questions](docs/wiki/Questions.md) | The first game, the list, the menu in a game; what's asked first |
+| [The list of games](docs/wiki/The-list.md) | Views, more folders, themes and your own colours |
 | [Files and folders](docs/wiki/Files-and-folders.md) · [Saves](docs/wiki/Saves.md) · [Keys](docs/wiki/Keys.md) | What files it opens, large ones on a FAT32 card, where all goes; keeping your saves; the few games that need a key |
 | [Controls](docs/wiki/Controls.md) | Which controller each game wants, and every button |
 | [The Wii Remote](docs/wiki/Wii-Remote.md) · [The controllers in your hands](docs/wiki/Controllers.md) | Motion, pointing, held sideways, setups that work well; what each controller can do, four players |
 | [Multiplayer](docs/wiki/Multiplayer.md) | Several players on one console, or on several |
 | [Game Boy Advances on the screen](docs/wiki/GBA-on-the-screen.md) · [on other consoles](docs/wiki/GBA-with-Toronja-Loader.md) | For the GameCube games that use them |
 | [Toronja Link](docs/wiki/Toronja-Link.md) | The game on another console's screen |
-| [Settings](docs/wiki/Settings.md) · [Speed](docs/wiki/Speed-and-response.md) | Each option, and what it costs; when a game is slow, and how soon a button is seen |
+| [Settings](docs/wiki/Settings.md) · [The picture](docs/wiki/Picture.md) | Each option, and what it costs; sizes, 16:9, the filters one by one |
+| [Speed](docs/wiki/Speed-and-response.md) | When a game is slow, and how soon a button is seen |
 | [Wii U games](docs/wiki/Wii-U.md) | Two screens, players, amiibo |
-| [An icon in the HOME menu](docs/wiki/HOME-menu-icon.md) | Switch only |
+| [On a Switch 2](docs/wiki/Switch-2.md) · [An icon in the HOME menu](docs/wiki/HOME-menu-icon.md) | What it needs, and what's different there; the icon, on a Switch only |
 | [What works](docs/wiki/What-works.md) · [Problems](docs/wiki/Problems.md) | Speeds, what's missing, what each message means |
 
 ## Building

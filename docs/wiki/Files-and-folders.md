@@ -41,7 +41,7 @@ in its own menu, and goes from one to another.
 
 ## Where the games are looked for
 
-In `/cachalote/games` and the folders inside it, and in those you add: **−** in the list goes through the card's folders. They're kept in `/cachalote/folders.txt`.
+In `/cachalote/games` and the folders right inside it, and in those you add: **−** in the list goes through the card's folders, and [**X** adds one](The-list.md#more-folders). They're kept in `/cachalote/folders.txt`.
 
 ## What's in `/cachalote`
 
@@ -62,5 +62,3 @@ In `/cachalote/games` and the folders inside it, and in those you add: **−** i
 | `log.txt`, `log-1.txt`, `log-2.txt` | What happened the last three times: the game's file, its speed, where a fault was. There are no keys in them |
 
 To update the program, replace `cachalote.nro`: nothing else changes.
-
-The folder was `toronja-gcwii` before the program had its name. What's there is brought over at the start, and nothing is written over.

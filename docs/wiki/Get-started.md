@@ -5,7 +5,7 @@
 
 ## 1. The program
 
-Copy `cachalote.nro` to `/switch/cachalote/` on the card. There's one file for the Switch and another for the Switch 2, which needs **kaiHEN**.
+Copy `cachalote.nro` to `/switch/cachalote/` on the card. There's one file for the Switch, which needs **Atmosphère**, and another for the Switch 2, which needs [**kaiHEN**](Switch-2.md).
 
 ## 2. Your games
 
@@ -51,5 +51,6 @@ something else, change it in *Controls*, once: it's kept for that game. [Which o
 ## Next
 
 - [Controls](Controls.md), and [several players](Multiplayer.md)
-- [Settings](Settings.md): a sharper picture, 16:9, filters
-- [Problems](Problems.md): what each message means
+- [The picture](Picture.md): sharper, 16:9, filters; and [every other option](Settings.md)
+- [The list](The-list.md): its views, its colours, more folders
+- [Questions](Questions.md), and [Problems](Problems.md): what each message means

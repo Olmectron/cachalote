@@ -3,7 +3,7 @@
 Each game has its own. **X** in the list, **Y** in the game's window, or **+ and − together** while it plays: all of it can be changed there and seen at once, but for what says otherwise. Under
 the options is what the chosen one does; the right stick moves that text when it's long.
 
-They're kept in `/cachalote/settings`, a file for each game.
+They're kept in `/cachalote/settings`, a file for each game. A Wii U game has fewer: its *Screens* and *Controls* are [its own](Wii-U.md), and it has no *Graphics* nor *Advanced options*.
 
 ## General
 
@@ -12,16 +12,18 @@ They're kept in `/cachalote/settings`, a file for each game.
 | Show FPS | How many pictures a second. Many games draw 30 and that's all of them; if the game itself goes slower than it should, its speed is beside |
 | Show resolution, Show clocks and load | Under it: the size it's drawn at, and how busy the processor, the graphics chip and the memory are |
 | Icon in the HOME menu | [Switch only](HOME-menu-icon.md) |
-| Use these for every game | This game's options are those of every game that has none of its own |
+| Use these for every game | This game's options are those of every game that has none of its own. Wii U games have theirs apart |
 | Restore default options | As it was. Saves aren't touched |
 
 ## Graphics
+
+What each one does, seen from nearer: [The picture](Picture.md).
 
 | | | What it costs the graphics chip |
 |---|---|---|
 | **Resolution (handheld)**, **(docked)** | 1x to 4x of the console's 640x480, one for each. *Auto* is 1x in the hands and 2x in the dock | The most of all. On a Switch: 1x or 2x in the hands, 2x or 3x in the dock |
 | **Dynamic resolution** | When the chip can't keep up, scenes are drawn smaller, down to 75% or 50%, and the game keeps its speed | Nothing |
-| **Picture filter** | A television's tube, scanlines, a portable's screen, a sharper picture... [below](#filters) | From half a millisecond to 12, of the 16.7 there are |
+| **Picture filter** | A television's tube, scanlines, a portable's screen, a sharper picture... [All of them](Picture.md#filters) | From half a millisecond to 12, of the 16.7 there are |
 | **Frames in between** | For games that draw 30: another one is made between each two. Smoother, seen a little later, and some made ones have glitches | As much as the game's own |
 | **Anisotropic filter** | Floors and roads stay sharp further away | 1 ms |
 
@@ -56,13 +58,8 @@ To play with others in one game: [**X, Together**](Multiplayer.md#one-game-on-se
 
 ## Filters
 
-Twelve come with the program: smooth edges, CRT television, scanlines, portable's LCD, dot matrix, in the sun, in the shade, old TV cable, glow, painting, toy bricks, sharper.
-
-On a Switch, for a whole screen: 7 to 9 ms the glow and in the sun, 4 to 5 the smooth edges, the old cable, the sharper one and the tube, and less the others. The menu warns about those that
-take long, and in a game it says how much the chosen one takes. **If a game slows down, the first thing to look at is its filter.**
-
-More can be put in `/cachalote/filters` (`.glsl`); Toronja Loader's folder is looked in too.
+Twelve come with the program, and more can be added: [each one, and what it takes](Picture.md#filters). **If a game slows down, the first thing to look at is its filter.**
 
 ## The program's own
 
-**Y** in the list: the view, looking for games again, other folders, **Make or change Miis** (the Switch's own editor: the Wii's games find them), nine themes, and your own colours.
+**Y** in the list: the view, looking for games again, other folders, **Make or change Miis**, nine themes, and your own colours. [The list, and how it looks](The-list.md).

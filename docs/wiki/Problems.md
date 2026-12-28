@@ -38,5 +38,5 @@ not the graphics chip, none of those helps: *Leave pictures out when late* does 
 
 ## Telling of a problem
 
-With the game's region, what you were doing, whether it happens again, and `/cachalote/log.txt` (a Wii U game's is `/cachalote/wiiu/log.txt`), copied **before** opening another game (`log-1.txt` and
-`log-2.txt` are the two times before). There are no keys in it. Don't send the game.
+In [the project's *Issues*](https://github.com/Olmectron/cachalote/issues), one for each problem: the game and its region, what you were doing, whether it happens again, and `/cachalote/log.txt` (a Wii U game's is `/cachalote/wiiu/log.txt`), copied **before** opening another game (`log-1.txt` and
+`log-2.txt` are the two times before). There are no keys in it, but there are the names of your files. Don't send the game.
