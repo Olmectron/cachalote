@@ -29,7 +29,7 @@ static bool g_sees;
 
 void start() {
     padConfigureInput(4, HidNpadStyleSet_NpadStandard | HidNpadStyleTag_NpadGc);
-    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);  // (a single Joy-Con: its stick is turned by the system, and SL and SR are at its top)
+    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);  // (a single Joy-Con: how the console's own screen shows it. Its stick and buttons are never turned by it: `of` does)
     for (u32 k = 0; k < 4; k++) padInitializeWithMask(&g_pads[k], BITL(HidNpadIdType_No1 + k));
     padInitializeWithMask(&g_pads[OWN], BITL(HidNpadIdType_Handheld));
     hidInitializeTouchScreen(), hidInitializeMouse();
@@ -127,8 +127,8 @@ static Hand of(u32 k, bool upright, bool left_remote = false, bool mouse = false
     if (k != OWN && !(style & (HidNpadStyleTag_NpadFullKey | HidNpadStyleTag_NpadJoyDual)) && style & (HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight)) {
         const bool left = style & HidNpadStyleTag_NpadJoyLeft;
         upright |= m != nullptr;
-        const float x = h.stick[!left][0], y = h.stick[!left][1];  // (as it's seen sideways)
-        h.stick[0][0] = upright ? left ? y : -y : x, h.stick[0][1] = upright ? left ? -x : x : y, h.stick[1][0] = h.stick[1][1] = 0;
+        const float x = h.stick[!left][0], y = h.stick[!left][1];  // (as it's seen upright, whatever the hold type)
+        h.stick[0][0] = upright ? x : left ? -y : y, h.stick[0][1] = upright ? y : left ? x : -x, h.stick[1][0] = h.stick[1][1] = 0;
         h.single = !upright, h.points = upright, h.motion = felt((left ? g_left : g_right)[k]);
         if (upright) h.buttons = left ? as(k_left_up, b) : as(k_right_up, b);
         else h.buttons = left ? as(k_left, b) : as(k_right, b), turned(h.motion, left);

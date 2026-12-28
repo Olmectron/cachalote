@@ -46,3 +46,6 @@ Every change to upstream files is marked `SwitchWakerHD patch N`.
 4. **Drawing on a slice of a 3D image** (Cachalote's; `source/dk_image.*`, `source/maxwell/gpu_3d_base.cpp`): a view of a 3D image given as
    a color target takes `layerOffset`, the slice, told to the chip as the target's first layer. Upstream refuses it, and always draws on the first one:
    a game's table of colors, made slice by slice, had its last slice in the first and nothing in the others.
+
+5. **Room for all that's written** (Cachalote's; `source/maxwell/gpu_3d_vbo.cpp`, `dkCmdBufBindVtxBuffers`): each vertex buffer writes six words
+   where five were asked for. With sixteen at once, sixteen went past the end of what was asked: over what comes next, if it was the end of the memory for orders.
