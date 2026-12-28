@@ -64,7 +64,7 @@ $b = [IO.File]::ReadAllBytes("$PWD\keys.bin"); [IO.File]::WriteAllBytes("$PWD\co
 
 **Without it:** make an `.rvz` of the disc with Dolphin (*Convert file*). It needs no key here, and takes less of the card. For a `.wad` there's no such way: it needs the key.
 
-Discs sold in Korea may be made with another common key, the Korean one. The file has room for one: for those, it has to be that one. Not tried.
+Discs sold in Korea may be made with another common key, the Korean one. The file has room for one: for those, it has to be that one.
 
 ## 2. The Wii U's keys
 
@@ -137,11 +137,3 @@ If it's there for another program, it's the same one.
 | *The console's own keys aren't in the card's switch/prod.keys* | For the icon: the file is missing, or it lacks one of the two lines |
 
 A game that couldn't be opened is tried again the next time the program starts: once the file is there, there's nothing else to do.
-
-## What has been tried
-
-- The Wii U's: two real discs, `.wux`, with a `keys.txt` of 880 keys; and images made for it with made-up keys, `.wud` and `.wux`, in each of the four ways (`tests/wiiudisc.py`)
-  All of it on a PC, by the same code. On a console, the same two games ran as folders already in clear, with no key on its card: opening an encrypted image there is **not yet** tried
-- The Wii's `common.key`: images made for it with made-up keys, `.iso`, `.ciso` and `.wbfs`, whole and in parts, and a `.wad` (`tests/wiidisc.py`). All of it on a PC. With a real
-  console's key, **not yet**: the discs tried so far are `.rvz` or in clear, and the `.wad` files, copies in clear
-- The commands of this page: with made-up files

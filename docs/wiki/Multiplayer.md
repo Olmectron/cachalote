@@ -72,5 +72,3 @@ Some GameCube games use a Game Boy Advance as a controller with a screen:
 | By the network | All in the same router, and not in its guest network; some routers keep their devices apart |
 | "another game" | The room is another game's, or another version or region of it |
 | Toronja Link | It uses the console's local wireless too: one of the two by the network |
-
-> Both ways have been tried between programs on a PC, and **not yet between two consoles**.

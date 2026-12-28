@@ -26,7 +26,7 @@ GameCube, Wii and Wii U games on the Switch, from your own discs' files.
 | [Wii U games](Wii-U.md) | The two screens, who has which controller, amiibo, another console as the GamePad |
 | [On a Switch 2](Switch-2.md) | What it needs, and what's different there |
 | [An icon in the HOME menu](HOME-menu-icon.md) | Switch only: starting a game without the Homebrew menu |
-| [What works](What-works.md) | What has been tried, how fast it goes, what isn't there |
+| [What works](What-works.md) | What it plays, how fast it goes, what isn't there |
 | [Problems](Problems.md) | What each message means, and what to look at |
 
 How it's made: [`docs/design.md`](../design.md), and [`docs/wiiu.md`](../wiiu.md) for the Wii U.

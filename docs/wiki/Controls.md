@@ -80,5 +80,3 @@ them: [The Wii Remote](Wii-Remote.md#swinging-and-turning).
 | **Sound of the Wii Remotes** | What their speakers play is heard with the game |
 
 A player here is the same number as on the console, so four players need four controllers connected, or some of them on another console.
-
-> What has been tried with real hands and what hasn't: [What works](What-works.md#not-tried-yet).

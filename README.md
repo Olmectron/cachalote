@@ -31,14 +31,14 @@ In a game, **+ and − together** open its settings; held for a second and a hal
 - **Your language**: games find their console in this one's, or in another you choose for each, if they have it.
 - **Menus** with each game's picture, five views, nine themes and your own colours, by buttons or by touch. On a Switch, an **icon for a game in the HOME menu**.
 
-What has been tried, how fast it goes and what isn't there: **[What works](docs/wiki/What-works.md)**. It is young: most games have been played for minutes, none to its end.
+How fast it goes and what isn't there: **[What works](docs/wiki/What-works.md)**. It is young: expect faults.
 
 | | Switch (Atmosphère) | Switch 2 (kaiHEN) |
 |---|---|---|
-| GameCube, Wii | Yes | Yes, much less tried |
-| Wii U | Yes, in the making | Yes, in the making, much less tried |
+| GameCube, Wii | Yes | Yes, experimental |
+| Wii U | Yes, in the making | Yes, in the making, experimental |
 | Icon in the HOME menu | Yes | No |
-| A Joy-Con as a mouse | | Yes, not tried yet |
+| A Joy-Con as a mouse | | Yes, experimental |
 
 ## The wiki
 

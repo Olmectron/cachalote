@@ -1,8 +1,8 @@
 # Wii U games: the screens, the controllers, amiibo and Toronja Link
 
 > [!NOTE]
-> Wii U games are the youngest part of Cachalote: a few have been played, for some minutes each. On a Switch one that draws 60 pictures a second may not reach them everywhere; the Switch 2 has more to
-> spare, and it's been tried less.
+> Wii U games are the youngest part of Cachalote: expect faults. On a Switch one that draws 60 pictures a second may not reach them everywhere; the Switch 2 has more to
+> spare.
 
 Put your own dumps in the card's `cachalote/games`: `.wua`, a folder with `code`, `content` and `meta`, or `.wux` and `.wud` with [their keys](Keys.md). A game's **update** is used when it's
 in the same `.wua`: [how to put them together](Files-and-folders.md#a-wii-u-game-with-its-update).

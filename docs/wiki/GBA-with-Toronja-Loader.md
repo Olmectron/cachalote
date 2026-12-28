@@ -8,7 +8,7 @@ The GameCube's game on one console, on the television, and a Game Boy Advance in
 To have them all on one screen, with no other console: [on the screen](GBA-on-the-screen.md).
 
 > [!NOTE]
-> It needs a Toronja Loader that plays Game Boy Advance games. Its releases up to 0.3.1 don't: it comes with the next one.
+> It needs [Toronja Loader](https://github.com/Olmectron/toronja-loader/releases) 0.4.5 or later, which is among its pre-releases.
 
 ## What you need
 
@@ -26,7 +26,7 @@ To have them all on one screen, with no other console: [on the screen](GBA-on-th
 
 **2. In Toronja Loader**, on each of the other consoles:
 
-- **With no cartridge**, which is what most games want: in the list, **Y** Settings, *Games list*, **Wait for the link cable**
+- **With no cartridge**, which is what most games want: in the list, **ZR** until **Game Boy**, and the first one, **Game Boy Advance with no cartridge**
 - **With an Advance's game** that is linked to the GameCube's: start it, and choose its link option, as with the real cable
 
 **3. In the GameCube's game**, go where it asks for the Advance. It sends its program, which begins on the other console's screen, and that console's buttons play it.
@@ -57,5 +57,3 @@ Some players can have theirs built in and others on another console, at the same
 | The way | The same in both, local wireless or network |
 | The port | In Cachalote, *Controls*: that player has to be **Game Boy Advance, another console** |
 | The game | It has to be asking for one: many only look for it at one moment |
-
-> Tried by the network between a Switch and Toronja Loader on a PC, a quarter of an hour. **Not yet** between two consoles, by local wireless, nor with a game that wants a cartridge.

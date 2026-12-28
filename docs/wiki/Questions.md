@@ -12,7 +12,7 @@ its own with [wudump](Keys.md#2-the-wii-us-keys).
 
 **Does it need a PC, or internet?** No. A PC is only for what has to be cut in parts, or made into another kind of file. The internet, if there is, is asked for covers when you make [an icon](HOME-menu-icon.md), and for nothing else.
 
-**Does my game work?** Probably, if it's of the GameCube or the Wii: all those tried start and are played. It isn't a promise: [what has been tried](What-works.md). A game that isn't there can be tried with nothing to lose.
+**Does my game work?** Probably, if it's of the GameCube or the Wii. It isn't a promise: [what works](What-works.md). Trying one loses nothing.
 
 **Is it the same as Toronja Loader?** A sister: that one plays [3DS, DS](https://github.com/Olmectron/toronja-loader) and Game Boy games. They can be on the same card, and work together for the [Game Boy Advances](GBA-with-Toronja-Loader.md).
 

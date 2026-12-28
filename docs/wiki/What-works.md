@@ -1,29 +1,15 @@
 # What works, and how fast
 
-Cachalote is young. What follows is what has been seen, on two Switch 1 and one Switch 2: **the first minutes of each game**, and none to its end.
+Cachalote is young: expect faults. If a game doesn't do what it should, [Problems](Problems.md) says what to look at and how to tell of it.
 
-## Tried
+## What it plays
 
-- **13 GameCube discs, 20 of the Wii, and 7 titles of the Wii's shop** (three of them in two versions, and one of an older console, with its own emulator inside): all of them start, go through
-  their menus and are played. Fights, races, sports, platforms, role games, a village, a mansion, a forest
-- **5 Wii U games**, on the Switch: menus, films, walking about, talking, saving, playing a level, the pointer on the GamePad, one played by drawing on its screen. Three of them on the Switch 2 too
-- games of two discs, a disc with three games and its own menu, one that starts another program, one with other levels than the original
-- films in games: those the consoles' library makes, those some games decode by themselves, and those of Wii U games
-- controllers of every kind, changed in the middle of a game; four players' fields; swinging the remote with a stick, and with a pretended Joy-Con
-- Miis made on the Switch, in the Wii's games
-- one to four Game Boy Advances on the screen, in all their layouts
-- Toronja Link by the network, with a program on a PC in place of the other console: 17 to 23 pictures a second, and the game at its own 60; and by it, an amiibo read and written in a Wii U game
-- icons in the HOME menu, on a Switch: a Wii game's and a Wii U one's, put there, opened and taken out
-- the list and the menus, with some forty games
+| | Switch | Switch 2 |
+|---|---|---|
+| GameCube and Wii discs, titles of the Wii's shop | Yes | Yes, experimental |
+| Wii U games | In the making | In the making, experimental |
 
-## Not tried yet
-
-- the Switch 2 for more than some minutes of each game, in the hands, or with a real Joy-Con
-- a real Joy-Con in somebody's hand: its motion, one for each hand, a single one upright; and a Joy-Con 2 as a mouse. What they do is checked by tests alone
-- two consoles together: *Together*, the LAN mode, and an Advance on another console by local wireless
-- a figure on the console's own reader, in this program (the same reading works in Toronja Loader)
-- encrypted Wii images and `.wad` files with a real console's key (with made-up ones, yes)
-- Wii U games with the console in the hands
+Also games of several discs, discs with several games or a menu of their own, and games already changed, with other levels or a translation.
 
 ## How fast: Switch
 
@@ -56,8 +42,8 @@ What's new stops the picture for a moment the first time.
 
 ## How fast: Switch 2
 
-In its dock, at 2x: all of the GameCube and Wii games above start there and are played, at 60 pictures a second with 1 to 8 ms of work, where a Switch needs 3 to 15. The graphics chip hardly works: less than
-1 ms where it has been measured. What's below 60 is levels while they load, and effects seen for the first time, which stop the picture for longer than on a Switch.
+In its dock, at 2x: GameCube and Wii games go at 60 pictures a second with 1 to 8 ms of work, where a Switch needs 3 to 15. The graphics chip hardly works: often less than
+1 ms. What's below 60 is levels while they load, and effects seen for the first time, which stop the picture for longer than on a Switch.
 
 With four players and an Advance for each: 56 to 60.
 

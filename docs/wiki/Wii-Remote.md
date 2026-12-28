@@ -125,6 +125,4 @@ When you have it as you like, *General*, **Use these for every game**, makes it 
 | The Joy-Con is a mouse when you don't want it | *A mouse points: off* |
 | Two players move the same one | *Who is which player*, and *The console's own controls*: they may be both player 1 |
 
-How motion has been checked, and with which controllers in real hands: [What works](What-works.md#not-tried-yet).
-
 Every button's list: [Controls](Controls.md#what-each-button-does).
