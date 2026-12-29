@@ -77,7 +77,7 @@ struct FrontRenderer final : Renderer {
         if (c.clear_depth) b.z = true, b.depth = c.z;
         return blank = b, true;
     }
-    struct Copy { u32 width, height, stride, rows; u64 hash; bool shown; u32 used; u32 wide, tall; bool old = false; Even even = {}; };  // what the frame buffer was copied to, by address (rows: of blocks, `stride` bytes each; wide, tall: its texture's size)
+    struct Copy { u32 width, height, stride, rows; u64 hash; bool shown; u32 used; u32 wide, tall; bool old = false; Even even = {}; u32 made = 0; };  // what the frame buffer was copied to, by address (rows: of blocks, `stride` bytes each; wide, tall: its texture's size)
     std::unordered_map<u32, Copy> copies;
     struct Unit { u32 regs[5]; u32 time, copies; bool known; } units[8]{};  // what each texture unit has: the registers it came from, and when
 
@@ -392,7 +392,7 @@ struct FrontRenderer final : Renderer {
         const bool clears = c.clear && cleared(c);
         if (tell() && c.kept) LOG("[gl]     as it was%s\n", clears ? ", but for its clearing" : "");
         if (!c.kept || clears) add(Op::COPY, packet->copies.size()), packet->copies.push_back(c);
-        copies[to] = {cols, rows, stride, lines, sample_hash(g.sys, to, stride, lines), shown, frame, wide, tall, false, even};
+        copies[to] = {cols, rows, stride, lines, sample_hash(g.sys, to, stride, lines), shown, frame, wide, tall, false, even, shown ? ++pictures_made : 0};
         if (g.sys.reads_copies && !shown && !depth) {
             Written &r = written[to];
             const bool again = !r.waits && r.cols == cols && r.rows == rows && r.stride == stride && r.format == format && r.draws == draws_made && r.hash == copies[to].hash;
@@ -461,6 +461,7 @@ struct FrontRenderer final : Renderer {
     void readings(const u8 *rgba, u32 w, u32 h) override { put_note(rgba, w, h, false, 1); }
     void name(const u8 *rgba, u32 w, u32 h) override { put_note(rgba, w, h, false, 2); }
     bool new_one = false;  // there's another picture to be shown
+    u32 pictures_made = 0, picture_seen = 0;  // their number, and that of the last one shown
     u32 with[4]{};  // the picture's place with others beside it, as `placed`
     void beside(const Beside *b, u32 h) override {
         Tiles t{};
@@ -517,7 +518,10 @@ struct FrontRenderer final : Renderer {
             break;
         }
         const bool again = addr == last_shown;
-        drawn += std::exchange(new_one, false);
+        // (counted by which it is: two may be made between two showings, and none between the next two, and still each is seen)
+        if (it != copies.end() && it->second.shown) drawn += std::exchange(picture_seen, it->second.made) != it->second.made;
+        else drawn += !again || new_one;
+        new_one = false;
         last_shown = addr;
         if (it != copies.end() && it->second.shown && !as_is && (it->second.old || (hurry && again))) return send_drawn(*s.gx);  // (the one before stays)
         if (tell()) LOG("[gl] shown: %08x, stride %u, %ux%u, %s\n", addr, stride, width, height, it == copies.end() ? "nobody's" : "a copy");

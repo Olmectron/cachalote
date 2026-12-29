@@ -202,6 +202,20 @@ static bool odd_address(const Cpu &c, u32 w) {
     return hw != (base >> HW_BIT & 1) || hw != (last >> HW_BIT & 1) || (hw && (a == 1 || a == 2 || a == 13));
 }
 
+// A float with its bytes turned round is one too small for a normal one, and it goes to the function that turns them back, and from it: it must come as it is
+static bool passed(u8 *m) {
+    constexpr u32 f[] = {0xC0230000, 0x4800000D, 0xD0230004, 0x44000002,  // lfs f1, 0(r3); bl to the fifth; stfs f1, 4(r3); sc
+                         0xD0230008, 0x80030008, 0x9003000C, 0xC023000C, 0x4E800020};  // stfs f1, 8(r3); lwz r0, 8(r3); stw r0, 12(r3); lfs f1, 12(r3); blr
+    static Cpu c;
+    mem = m;
+    for (u32 j = 0; j < std::size(f); j++) put32(mem + (TEXT & PHYS) + 4 * j, f[j]);
+    put32(mem + 0x100000, 0x3F);
+    if (!translate(k, mem, TEXT, TEXT + sizeof f, {TEXT})) return false;
+    c.gpr[3] = 0x80100000, c.pc = TEXT, c.cycles = 1000, c.mem = mem, c.pages = k.pages, c.code = k.rx, c.ring = c.ring_at = k.ring, c.msr = 0x3000, c.wgp = fifo[1], c.read = hw_read, c.write = hw_write, c.rare = ppc_rare;
+    for (stopped = false; !stopped;) code_run(k, c);
+    return be32(mem + 0x100004) == 0x3F && be32(mem + 0x100008) == 0x3F;
+}
+
 int main(int argc, char **argv) {
     const u32 rounds = argc > 1 ? atoi(argv[1]) : 2000, first = argc > 2 ? atoi(argv[2]) : 1;
     const char *only = argc > 3 ? argv[3] : nullptr;
@@ -250,6 +264,7 @@ int main(int argc, char **argv) {
     std::map<std::string, u32> bad;
     static Cpu init, x, y;
     u32 failures = 0, left_out = 0;
+    if (!k.faults && !passed(mems[1])) printf("a number too small for a float is lost on its way to a function or back\n"), failures++;
     for (u32 r = 0; r < rounds; r++) {
         seed0 = first + r;
         seed = seed0 * 2654435761u | 1;

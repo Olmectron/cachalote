@@ -999,6 +999,7 @@ static std::string play(Chosen &chosen) {
     h.console = [](const char *t, u32 n) { LOG("[program] %.*s", (int)n, t); };
     u64 held = 0, ticks = armGetSystemTick(), busy = 0, worst = 0, since = ticks, late = 0;
     u64 painted = 0, waited = 0, chip = 0, painted_before = 0, waited_before = 0;
+    u32 drawn = 0;  // pictures seen until the last time it was told
     u64 last_wait = 0;  // for the reader, at the field's end
     // What's read and shown after the program has gone on to its next field, when nothing else asks for it now: the reader's a millisecond behind it at the end of
     // a busy one. No more than a field is
@@ -1082,9 +1083,9 @@ static std::string play(Chosen &chosen) {
         if (s.frames % 300 == 0) {  // (what isn't graphics is the program's code; drawing is the part of graphics in OpenGL)
             const Spent &p = g_spent;
             const auto each = [](u64 t) { return armTicksToNs(t) / 300e6; };
-            LOG("[speed] field %u: %.1f a second, %.2f ms of work each (worst %.1f, %llu over 16.6): sending graphics %.2f, waiting for their reader %.2f (%.2f here; %.1f times told late), who took %.2f, of it drawing %.2f, of it textures %.2f (%u KB read); waiting for the painter %.2f, who paints %.2f; the graphics chip %.2f (to the screen, the last one, %.2f); %u vertices; translating %.2f (%u); %u draws, %u copies, %.1f pictures a second, %u reads back; %u programs, %u textures, %u MB of code, %u accesses in it not to memory, done %.0f times; showing at worst %.1f; sound dry %u times, %u dropped, waited for %.2f ms; looking for its waits %.2f (%.1f times, %u instructions, %.1f times known), %.0f%% of its time saved\n",
+            LOG("[speed] field %u: %.1f a second, %.2f ms of work each (worst %.1f, %llu over 16.6): sending graphics %.2f, waiting for their reader %.2f (%.2f here; %.1f times told late), who took %.2f, of it drawing %.2f, of it textures %.2f (%u KB read); waiting for the painter %.2f, who paints %.2f; the graphics chip %.2f (to the screen, the last one, %.2f); %u vertices; translating %.2f (%u); %u draws, %u copies, %.1f pictures a second, %.1f of them seen, %u reads back; %u programs, %u textures, %u MB of code, %u accesses in it not to memory, done %.0f times; showing at worst %.1f; sound dry %u times, %u dropped, waited for %.2f ms; looking for its waits %.2f (%.1f times, %u instructions, %.1f times known), %.0f%% of its time saved\n",
                 s.frames, 300e9 / armTicksToNs(ticks - since), each(busy), armTicksToNs(worst) / 1e6, (unsigned long long)late, each(p.walking), each(p.reader), each(last_wait), p.told_late / 300.0, each(p.graphics), each(p.drawing), each(p.textures), (u32)(p.hashed / 300 >> 10), each(r.waited - waited), each(painting - painted - std::min(painting - painted, g_showing.exchange(0))), (r.chip - chip) / 300e6, r.chip_showing / 1e6, p.vertices / 300, each(p.translating), p.translated,
-                p.draws / 300, p.copies / 300, p.pictures * 1e9 / armTicksToNs(ticks - since), p.peeks / 300, r.programs.load(), r.textures, s.code.size >> 20, s.code.sites_away, p.away / 300.0, armTicksToNs(g_longest.exchange(0)) / 1e6, sound::dry.exchange(0), sound::full.exchange(0), each(p.mixing), each(p.waits), p.tried / 300.0, p.stepped / 300, p.held / 300.0, p.saved / (3.0 * s.hz() / 60));
+                p.draws / 300, p.copies / 300, p.pictures * 1e9 / armTicksToNs(ticks - since), (r.drawn - drawn) * 1e9 / armTicksToNs(ticks - since), p.peeks / 300, r.programs.load(), r.textures, s.code.size >> 20, s.code.sites_away, p.away / 300.0, armTicksToNs(g_longest.exchange(0)) / 1e6, sound::dry.exchange(0), sound::full.exchange(0), each(p.mixing), each(p.waits), p.tried / 300.0, p.stepped / 300, p.held / 300.0, p.saved / (3.0 * s.hz() / 60));
             if (beat::pace) {
                 const Pace::Told t = beat::pace->told();
                 LOG("[pace] from the controllers to the screen: %.1f ms, %.2f pictures before; %u late; begins %.1f ms before (%.1f of guard, %.1f ahead), the screen's each %.3f, at most %.2f off\n", armTicksToNs(t.held) / 1e6, t.before, t.late,
@@ -1100,7 +1101,7 @@ static std::string play(Chosen &chosen) {
             if (others) LOG("[together] %s\n", others->log().c_str());
             if (!p.draws && drew) LOG("[stuck]\n"), s.tell_state();  // (nothing was drawn in five seconds)
             drew = p.draws;
-            last_wait = busy = worst = late = 0, waited = r.waited, painted = painting, chip = r.chip, since = ticks, g_spent = {};
+            last_wait = busy = worst = late = 0, waited = r.waited, painted = painting, chip = r.chip, drawn = r.drawn, since = ticks, g_spent = {};
         }
         before = g_spent;
     };
@@ -1126,10 +1127,16 @@ static std::string play(Chosen &chosen) {
         if (!fifty || now > due + 4 * field) due = now;
         next(p);
         // The picture's gone: the next field begins when it's time, and only then the controllers are read
-        Renderer &r = *s.gx->render;
         now = armGetSystemTick();
         const u64 begins = fifty ? due : beat::pace && !g_early ? beat::pace->next(asked_for + 1, now) : 0;
-        if (begins > now) svcSleepThread(armTicksToNs(begins - now)), ticks += armGetSystemTick() - now;  // (that's no work)
+        if (begins > now) {
+            // (what's left until then is good for code not needed yet: a piece takes a millisecond, two at most)
+            const u64 piece = armGetSystemTickFreq() / 500;
+            for (u64 t = now; t + piece < begins && s.translate_more(); ) t = armGetSystemTick();
+            if (const u64 t = armGetSystemTick(); t < begins) svcSleepThread(armTicksToNs(begins - t));
+            const u64 slept = armGetSystemTick() - now;
+            ticks += slept, s.pace.real += slept;  // (that's no work)
+        }
         due += field;
         began = fifty ? 0 : armGetSystemTick();
         if (g_plan.mask(JoyPlan::HERE)) pads::update(), hand_on(), press_advances(s);

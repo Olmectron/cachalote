@@ -625,7 +625,9 @@ int main(int argc, char **argv) {
         p.point_x = held & 0x4000000 ? -0.5f : held & 0x8000000 ? 0.5f : 0, p.point_y = held & 0x10000000 ? -0.5f : held & 0x20000000 ? 0.5f : 0;
         p.z = held & Pad::Z, p.c = held & Pad::Y;
     };
+    const char *const ahead = getenv("AHEAD");  // (pieces of code translated in each field before they're needed, as a console does with the time it has left)
     host.present = [&](const Picture &p) {
+        for (int n = ahead ? atoi(ahead) : 0; n > 0 && s.translate_more(); n--) ;
         if (spoil && s.frames == spoil) s.mem[0x1000] ^= 1;
         if (together) if (const std::string t = together->said(); !t.empty()) printf("field %u: %s\n", s.frames, t.c_str());
         if (trace_at && s.frames == trace_at) s.reference = true, s.trace = fopen((out + ".calls").c_str(), "w");

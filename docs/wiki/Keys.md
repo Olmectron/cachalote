@@ -26,7 +26,7 @@ All of them are on the Switch's card.
 
 | File | What's in it | What for |
 |---|---|---|
-| `/cachalote/common.key` | 16 bytes: the **Wii's** common key | Encrypted Wii discs, and what its shop sold (`.wad`) |
+| `/cachalote/common.key` | The **Wii's** common key: 16 bytes, or 32 digits | Encrypted Wii discs, and what its shop sold (`.wad`) |
 | `<image's name>.key`, beside the image | That disc's key: 16 bytes, or a text with 32 digits | That Wii U disc |
 | `common.key`, beside the image | The **Wii U's** common key: 16 bytes, or 32 digits | The Wii U discs in that folder |
 | `/cachalote/wiiu-keys.txt` | Text, a key in each line: the Wii U's common key and those of any number of discs | Every Wii U disc |
@@ -41,7 +41,7 @@ because it opens the disc.
 
 ## 1. The Wii's common key
 
-One for all the discs, and for the shop's titles. It goes in `/cachalote/common.key`: a file of exactly 16 bytes, not a text.
+One for all the discs, and for the shop's titles. It goes in `/cachalote/common.key`: a file with its 16 bytes, or a text with their 32 digits.
 
 **Where it comes from:** a Wii of yours with the Homebrew Channel. Either of these programs copies the console's keys to its card:
 
@@ -128,7 +128,7 @@ If it's there for another program, it's the same one.
 
 | It says | It's that |
 |---|---|
-| *Wii discs are encrypted: a 16-byte file with your console's common key is needed* | There's no `/cachalote/common.key`, or it isn't 16 bytes long. A text with the 32 digits doesn't work for the Wii |
+| *Wii discs are encrypted: a 16-byte file with your console's common key is needed* | There's no `/cachalote/common.key`, or it's neither the 16 bytes nor a text with their 32 digits |
 | *What the Wii's shop sold is encrypted...* | The same file, for a `.wad` |
 | *The common key given doesn't open this disc*, *this one* | The file has another key: the Wii U's, for example, or the disc is a Korean one |
 | *Wii U discs are encrypted: this one's own key is needed* | No key there opens this disc. The one of another region or revision of the same game doesn't |

@@ -166,8 +166,7 @@ std::unique_ptr<Disc> open_wii(std::unique_ptr<Disc> raw, bool packed, const std
     }
     auto d = std::make_unique<WiiData>();
     d->data = part + ((u64)be32(where) << 2);
-    Image f;
-    if (!f.open(common_key) || f.size != 16 || !f.read(0, common, 16))
+    if (!read_key(common_key, common))
         return why = "Wii discs are encrypted: a 16-byte file with your console's common key is needed (" + common_key + ").", nullptr;
     u8 iv[16]{};
     memcpy(iv, ticket + 0x1DC, 8);  // the title id

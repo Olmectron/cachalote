@@ -1,6 +1,7 @@
 // The static translator: a program's PowerPC code made AArch64 code before it runs, whole. PowerPC instructions are all 4 bytes long, so
 // a text section needs no search for its functions: every word of it is translated. docs/design.md has the how and why.
 #pragma once
+#include <deque>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -17,9 +18,15 @@ struct Code {
     u32 *none = nullptr;    // the page of nothing translated
     u64 *ring = nullptr;    // Cpu::ring
     u32 enter = 0;          // where run() goes in
-    struct Unit { u32 lo, hi; u32 host, host_size; std::vector<u32> words; };  // words: the PowerPC code it was made from
+    struct Unit {
+        u32 lo, hi; u32 host, host_size;
+        std::vector<u32> words;  // the PowerPC code it was made from; none: it's of no use any more
+        std::vector<std::pair<u32, u32>> doors;  // of one made before it was needed: where it can be gone into, and where that is in the host's. Nobody knows them until then
+    };
     std::vector<Unit> units;
     std::unordered_map<u32, std::vector<u32>> in_page;  // which of them have words in each page of the memory: programs say what changed a line at a time
+    std::deque<u32> ahead;  // where translate_ahead goes on
+    std::unordered_map<u32, u32> waiting;  // the doors of those nobody has needed yet: which unit's
     std::unordered_map<u32, u32> patched;  // in which pages code that had been translated was changed, and how many times
     u32 guest_words = 0, rare_words = 0;  // instructions translated, those of them left to ppc_rare
     // Whether the host's memory from Cpu::mem on is as programs see theirs, 4 GB with the memory at each of its addresses and nothing where
@@ -45,8 +52,11 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap);  // writes the fixed parts
 // pointer. Addresses are effective ones. False: no room left.
 bool translate(Code &k, const u8 *mem, u32 lo, u32 hi, const std::vector<u32> &entries);
 void code_forget(Code &k, u32 lo, u32 hi);  // these addresses' code isn't used again (it stays where it is)
+void code_drop(Code &k, Code::Unit &u);     // nor this unit's, made from what isn't there any more
 // The code from an address found only at run time: what direct branches reach from it, a few thousand instructions at most
 bool translate_from(Code &k, const u8 *mem, u32 pc);
+// One more piece of what comes after those, and of what they call, before it's needed: half a thousand instructions at most. False: there's no more of it
+bool translate_ahead(Code &k, const u8 *mem, bool (*there)(const void *, u32 at, u32 n), const void *of);
 inline u32 page_of(u32 pc) { return pc >> 12 & 0x3FFFF; }
 inline u32 code_at(const Code &k, u32 pc) { return k.pages[page_of(pc)][pc >> 2 & 1023]; }
 void code_flush(Code &k, u32 from, u32 size);  // the caches, after writing (the platform's)

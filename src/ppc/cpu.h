@@ -28,11 +28,12 @@ struct alignas(16) Cpu {
     void (*rare)(Cpu *, u32 inst, u32 pc);                 // an instruction left to C++ (ppc/step.cpp)
     u64 *ring, *ring_at; // calls made, a guest's return address and the host's each: where it starts, where the next one goes
     u32 trap;            // set when translated code stopped before a floating point instruction with MSR_FP off
-    // only C++ uses the rest (and translated code `slice`, `now` and `tb_offset`, to tell the time)
+    // only C++ uses the rest (and translated code `slice`, `now`, `slower` and `tb_offset`, to tell the time)
     u32 sr[16];
     u32 spr[1024];
     s32 slice;           // what `cycles` started this slice with
     u64 now;             // cycles since the start, up to this slice's start
+    u32 slower;          // each instruction takes a cycle, and this many 256ths more
     s64 tb_offset;       // the time base's register against them
     bool reserved;       // lwarx's reservation
     u32 reserved_word;   // the Wii U, where another processor may write there meanwhile: what was read

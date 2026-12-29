@@ -103,9 +103,8 @@ std::unique_ptr<Disc> open_wad(const std::string &path, const std::string &commo
         if (be32(e + 8) || c.size > Wad::STEP || at + c.size > d->f.size) return damaged();
         at = round(at + ((c.size + 15) & ~15u)), d->all.push_back(std::move(c));
     }
-    Image f;
     u8 common[16];
-    if (f.open(common_key) && f.size == 16 && f.read(0, common, 16)) {
+    if (read_key(common_key, common)) {
         u8 iv[16]{};
         memcpy(iv, &k[0x1DC], 8);  // the title's number
         aes_decrypt(common, iv, &k[0x1BF], d->key, 16), d->opens = true;

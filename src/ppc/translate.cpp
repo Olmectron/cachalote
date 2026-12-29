@@ -1400,8 +1400,9 @@ void Tr::inst31(I i) {
         case 83: { const u32 d = out(i.d(), T0); e(ls(true, 2, d, CTX, OFF(msr))); return done(i.d(), d); }
         case 371: {  // the time base, from the cycles so far: programs look at it at each interrupt, and in loops that wait
             const u32 d = out(i.d(), T0);
-            e(ls(true, 2, T1, CTX, OFF(slice))), e(dp(SUB, T1, T1, CYC)), e(ldrx(T0, CTX, OFF(now)));
-            e(0x8B20C000 | T1 << 16 | T0 << 5 | T0);  // add x16, x16, w17, sxtw
+            e(ls(true, 2, T1, CTX, OFF(slice))), e(dp(SUB, T1, T1, CYC)), e(ls(true, 2, T2, CTX, OFF(slower))), e(ldrx(T0, CTX, OFF(now)));
+            e(0x1B007C00 | T2 << 16 | T1 << 5 | T2), e(dp(ADD, T1, T1, T2, LSR, 8));  // mul w30, w17, w30
+            e(X | dp(ADD, T0, T0, T1));
             e(movz(T1, TB_CYCLES)), e(0x9AC00800 | T1 << 16 | T0 << 5 | T0);  // udiv
             e(ldrx(T1, CTX, OFF(tb_offset))), e(X | dp(ADD, T0, T0, T1));
             if ((i.a() | i.b() << 5) == SPR_TBU) e(0xD360FC00 | T0 << 5 | d);  // lsr, #32
@@ -1941,9 +1942,10 @@ void Tr::analyse(const std::vector<u32> &entries) {
         }
     }
     std::vector<Does>().swap(does);
-    // The same for what's stored or moved as it is. A number too small for a normal float isn't kept for a function called or returned to,
-    // but in the registers a callee keeps.
+    // The same for what's stored or moved as it is. A number too small for a normal float is kept in the registers a callee keeps, and in those that take
+    // something to it and back: a function that turns a float's bytes round is given one that isn't a number yet.
     constexpr u32 SAVED = 0xFFFFC000, OVER = HARDWARE ? SAVED : ~0u;  // (OVER: past a call. The Wii U's compilers do that, the others haven't been seen to)
+    constexpr u32 PASSED = 0x3FFE, BACK = 2;  // (f1 to f13; f1)
     in_moved.assign(n + 1, 0), in_moved[n] = ~0u, moved.assign(n, 0);
     auto there = [&](const std::vector<u32> &v, u32 to) { return inside(to) ? v[idx(to)] : ~0u; };
     std::vector<u8> dirty(many, 1);
@@ -1953,10 +1955,10 @@ void Tr::analyse(const std::vector<u32> &entries) {
         u32 out = in_moved[k_ + 1], in;
         if (what[k_] == STOP) out = in = ~0u;
         else if (what[k_] == BRANCH) {
-            if (links(i)) out &= OVER;
+            if (links(i)) out = (out & OVER) | (PASSED & (i.op() == 19 ? ~0u : there(in_moved, target_of(i, p))));
             else {
                 if (always(i)) out = 0;
-                out |= i.op() != 19 ? there(in_moved, target_of(i, p)) : i.x() == 16 ? SAVED | back_fp[k_] : ~0u;
+                out |= i.op() != 19 ? there(in_moved, target_of(i, p)) : i.x() == 16 ? SAVED | BACK | back_fp[k_] : ~0u;
             }
             in = out;
         } else {
@@ -1964,14 +1966,15 @@ void Tr::analyse(const std::vector<u32> &entries) {
             in = m.from | (out & ~(m.makes == Moves::MADE || m.makes == Moves::LOADED || (m.makes == Moves::MOVED && i.op() == 4) ? 1u << i.d() : 0));
         }
         moved[k_] = out;
-        return std::exchange(in_moved[k_], in) == in ? SAME : CHANGED;
+        const u32 was = std::exchange(in_moved[k_], in);
+        return was == in ? SAME : (was ^ in) & PASSED ? CHANGED_FOR_CALLS : CHANGED;
     });
     // and from the start on, which may hold such a number
     constexpr u64 ONE = 1, BOTH = ONE << 32 | 1;
     may.assign(n + 1, 0);
     for (u32 k_ = 0; k_ < n; k_++) if (called[k_]) may[k_] = (u64)~0u << 32 | SAVED;
     if (pieces) for (u32 k_ = 0; k_ < n; k_++) if (flags[k_] & HARD) unknown.push_back(lo + 4 * k_);  // (another piece may come in anywhere)
-    for (u32 p : unknown) if (inside(p)) may[idx(p)] = called[idx(p)] ? may[idx(p)] : ~0ull;
+    for (u32 p : unknown) if (inside(p)) may[idx(p)] |= called[idx(p)] ? PASSED * BOTH : ~0ull;
     dirty.assign(many, 1);
     for (bool again = true; again;) {
         again = false;
@@ -1992,7 +1995,10 @@ void Tr::analyse(const std::vector<u32> &entries) {
                 };
                 if (what[k_] == STOP) { to(p + 4, ~0ull); continue; }
                 if (what[k_] == BRANCH) {
-                    if (links(i)) out = (out & (OVER * BOTH));
+                    if (links(i)) {
+                        if (i.op() != 19) to(target_of(i, p), out & PASSED * BOTH);
+                        out = (out & OVER * BOTH) | BACK * BOTH;
+                    }
                     else if (i.op() != 19) to(target_of(i, p), out);
                     if (always(i) && !links(i)) continue;
                 } else {
@@ -2163,7 +2169,7 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
         k.ring = (u64 *)(((uintptr_t)room + 8191) & ~(uintptr_t)8191) + 1024, k.ring[-2] = ~0ull;
     }
     for (u32 p = 0; p < 1u << 18; p++) k.pages[p] = k.none;
-    k.units.clear(), k.in_page.clear(), k.sites.clear();
+    k.units.clear(), k.in_page.clear(), k.sites.clear(), k.ahead.clear(), k.waiting.clear();
     memset(k.ring, 0xFF, 4096);
     Tr t{k, nullptr, 0, 0, 0, (u32 *)rw, (u32 *)rw, (u32 *)(rw + cap)};
     auto place = [&] { return t.here() * 4; };
@@ -2351,7 +2357,12 @@ static void sites_lock(Code &k, bool on) {  // (the Wii U: a fault on one proces
     if (on) while (__atomic_exchange_n(&k.sites_busy, 1, __ATOMIC_ACQUIRE)) {}
     else __atomic_store_n(&k.sites_busy, 0, __ATOMIC_RELEASE);
 }
-static bool finish(Code &k, Tr &t) {
+static void enter(Code &k, u32 pc, u32 host) {
+    u32 *&page = k.pages[page_of(pc)];
+    if (page == k.none) __atomic_store_n(&page, (u32 *)calloc(1024, 4), __ATOMIC_RELEASE);
+    page[pc >> 2 & 1023] = host;
+}
+static bool finish(Code &k, Tr &t, bool guess = false) {
     if (!t.run(t.entries_)) return LOG("[code] no room for the code of %08x to %08x\n", t.lo, t.hi), false;
     const u32 at0 = k.size;
     if constexpr (!HARDWARE) {  // other processors may find it as soon as it's in the pages: it has to be all there, and so do its faults
@@ -2360,17 +2371,17 @@ static bool finish(Code &k, Tr &t) {
         sites_lock(k, false), t.sites.clear(), code_flush(k, at0, (u32)((u8 *)t.at - k.rw) - at0);
         std::atomic_thread_fence(std::memory_order_seq_cst);
     }
+    std::vector<std::pair<u32, u32>> doors;
+    const auto known = [&](u32 pc, u32 host) { if (guess) doors.push_back({pc, host}), k.waiting[pc] = k.units.size(); else enter(k, pc, host); };
     for (u32 p = t.lo; p < t.hi; p += 4) {
         const u32 n = t.idx(p);
         if (!(t.flags[n] & Tr::HARD) || t.flags[n] & Tr::SKIP) continue;
-        u32 *&page = k.pages[page_of(p)];
-        if (page == k.none) __atomic_store_n(&page, (u32 *)calloc(1024, 4), __ATOMIC_RELEASE);
-        page[p >> 2 & 1023] = at0 + 4 * t.host[n];
+        known(p, at0 + 4 * t.host[n]);
     }
-    for (const Tr::Door &d : t.doors) k.pages[page_of(t.lo + 4 * d.block)][(t.lo >> 2) + d.block & 1023] = at0 + 4 * d.at;
+    for (const Tr::Door &d : t.doors) known(t.lo + 4 * d.block, at0 + 4 * d.at);
     k.size = (u32)((u8 *)t.at - k.rw);
     for (u32 p = (t.lo & PHYS) >> 12; p <= ((t.hi - 1) & PHYS) >> 12; p++) k.in_page[p].push_back(k.units.size());
-    k.units.push_back({t.lo, t.hi, at0, k.size - at0, {}});
+    k.units.push_back({t.lo, t.hi, at0, k.size - at0, {}, std::move(doors)});
     k.units.back().words.resize((t.hi - t.lo) / 4);
     memcpy(k.units.back().words.data(), t.mem + (t.lo & PHYS), t.hi - t.lo);
     for (const Code::Site &s : t.sites) k.sites.push_back({s.at + at0 / 4, s.away + at0 / 4});
@@ -2386,7 +2397,8 @@ bool translate(Code &k, const u8 *mem, u32 lo, u32 hi, const std::vector<u32> &e
     return finish(k, t);
 }
 
-bool translate_from(Code &k, const u8 *mem, u32 pc) {
+// guess: nobody has gone there yet, so what doesn't look like code is left alone
+static bool piece_from(Code &k, const u8 *mem, u32 pc, bool guess) {
     constexpr u32 REACH = 0x8000;
     const u32 base = (pc & 0x0FFFFFFF) > REACH ? pc - REACH : pc & ~0x0FFFFFFFu, top = pc + REACH;
     std::vector<u8> seen((top - base) / 4);
@@ -2395,20 +2407,22 @@ bool translate_from(Code &k, const u8 *mem, u32 pc) {
     // Code made while the program runs, whose calls are changed one by one the first time each is made (to go straight to a routine that didn't exist
     // before): all after each of them would be made again each time. The more it's changed, the less is taken at once
     const auto it = k.patched.find((pc & PHYS) >> 12);
-    const u32 most = 4096 >> (it == k.patched.end() ? 0 : std::min(it->second, 4u));
+    const u32 most = guess ? 512 : 4096 >> (it == k.patched.end() ? 0 : std::min(it->second, 4u));
+    std::vector<u32> calls;
     while (!todo.empty() && count < most) {
         u32 p = todo.back();
         todo.pop_back();
         for (; p >= base && p < top && !seen[(p - base) / 4] && count < most; p += 4) {
-            if (p != pc && code_at(k, p)) break;  // (it's translated already: jumped to)
+            if (p != pc && (code_at(k, p) || (guess && k.waiting.contains(p)))) break;  // (it's translated already: jumped to)
             seen[(p - base) / 4] = 1, count++;
             lo = std::min(lo, p), hi = std::max(hi, p + 4);
             const I i{be32(mem + (p & PHYS))};
             if (is_branch(i)) {
-                if (i.op() != 19 && !links(i)) todo.push_back(target_of(i, p));
+                if (i.op() != 19) (links(i) ? calls : todo).push_back(target_of(i, p));
                 if (always(i) && !links(i)) break;
             } else {
                 const Effects x = effects(i);
+                if (x.kind == BAD && guess) return true;
                 if (x.kind == BAD || (x.kind == END_RARE && i.op() != 17)) break;
             }
         }
@@ -2418,7 +2432,62 @@ bool translate_from(Code &k, const u8 *mem, u32 pc) {
     t.host.resize(n), t.flags.resize(n), t.live_cr.resize(n), t.live_ca.resize(n), t.live_fp.resize(n);
     for (u32 j = 0; j < n; j++) if (!seen[(lo - base) / 4 + j]) t.flags[j] = Tr::SKIP;
     t.entries_ = {pc}, t.pieces = true;
-    return finish(k, t);
+    if (!finish(k, t, guess)) return false;
+    if (k.ahead.size() < 4096) k.ahead.push_back(hi), k.ahead.insert(k.ahead.end(), calls.begin(), calls.end());
+    return true;
+}
+void code_drop(Code &k, Code::Unit &u) {
+    if (u.doors.empty()) code_forget(k, u.lo, u.hi);
+    for (const auto &[pc, host] : u.doors) if (const auto w = k.waiting.find(pc); w != k.waiting.end() && &k.units[w->second] == &u) k.waiting.erase(w);
+    u.doors = {}, u.words = {};
+}
+// A piece that was made before it was needed is, if it was made from what's there now. It may have been from what was there before its part of the program
+// was loaded: no console has seen that, as nothing ran it, so programs don't have to say that it changed
+bool translate_from(Code &k, const u8 *mem, u32 pc) {
+    if (const auto w = k.waiting.find(pc); w != k.waiting.end()) {
+        Code::Unit &u = k.units[w->second];
+        if (!memcmp(u.words.data(), mem + (u.lo & PHYS), u.hi - u.lo)) {
+            const auto doors = std::move(u.doors);
+            u.doors = {};
+            for (const auto &[at, host] : doors) {
+                if (!code_at(k, at)) enter(k, at, host);
+                if (const auto o = k.waiting.find(at); o != k.waiting.end() && &k.units[o->second] == &u) k.waiting.erase(o);
+            }
+            return true;
+        }
+        static u32 told = 0;
+        if (told++ < 5) LOG("[code] %08x to %08x was translated too early: it's something else now\n", u.lo, u.hi);
+        code_drop(k, u);
+    }
+    return piece_from(k, mem, pc, false);
+}
+
+// A part of a program that's loaded while it runs is code from its beginning to its end: what follows a piece of it will be needed too, sooner or later, and
+// then all of it in the same field
+bool translate_ahead(Code &k, const u8 *mem, bool (*there)(const void *, u32, u32), const void *of) {
+    if (k.size > k.cap / 8 * 5) return false;  // (the rest is for what's needed)
+    for (u32 tries = 0; !k.ahead.empty() && tries < 64; tries++) {
+        u32 pc = k.ahead.front();
+        k.ahead.pop_front();
+        if (pc & 3 || !there(of, pc, 0x9000) || k.patched.contains((pc & PHYS) >> 12) || code_at(k, pc) || k.waiting.contains(pc)) continue;
+        // (inside another piece: from its end on, if it isn't a call to its middle)
+        const auto here = k.in_page.find((pc & PHYS) >> 12);
+        bool inside = false;
+        if (here != k.in_page.end()) for (const u32 j : here->second) {
+            const Code::Unit &u = k.units[j];
+            if (u.words.empty() || pc < u.lo || pc >= u.hi) continue;
+            if (u.hi - u.lo <= 1 << 20) k.ahead.push_front(u.hi);
+            inside = true;
+            break;
+        }
+        if (inside) continue;
+        for (u32 n = 0; n < 8 && !be32(mem + (pc & PHYS)); n++) pc += 4;  // (the next function may begin at a line's start)
+        if (code_at(k, pc) || !be32(mem + (pc & PHYS))) continue;
+        const u32 before = k.size;
+        if (!piece_from(k, mem, pc, true)) return false;
+        if (k.size != before) return true;
+    }
+    return !k.ahead.empty();
 }
 
 void code_forget(Code &k, u32 lo, u32 hi) {

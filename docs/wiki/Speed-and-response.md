@@ -7,6 +7,8 @@ second counts.
 
 *General*, **Show FPS** and **Show clocks and load**: in a corner, while you play.
 
+The FPS are the game's own pictures, each counted once, when it's on the screen: one that stays for two of the screen's turns is one.
+
 | What you see | What it means | What helps |
 |---|---|---|
 | 60, or 30 in a game that draws 30, or 50 or 25 in a European one | All is well | Nothing to do |
@@ -74,7 +76,8 @@ The sound waits about as long as the picture, a hundredth or two.
 
 ## The first times you play a game
 
-- The game's code is translated at each start: one or two seconds for most, three for the largest, and four to six for a Wii U's
+- The game's code is translated at each start: one or two seconds for most, three for the largest, and four to six for a Wii U's. What it only
+  loads later is translated as you play, in the time each picture leaves over
 - Each new effect is made when it's first seen, and kept in the game's folder. The second time a level is played it's smoother than the first. The same after an update of Cachalote that changes how
   they're made: the first start may take a while longer
 - **Don't judge a game by its first minute**

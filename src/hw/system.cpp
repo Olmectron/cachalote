@@ -65,7 +65,7 @@ System::~System() {
 // ---- time
 void System::schedule(Event e, u64 in) {
     at[e] = time() + in;
-    if (at[e] < cpu.now + cpu.slice) end_slice();  // (the slice was meant to go on past it)
+    if (at[e] < cpu.now + took(cpu.slice)) end_slice();  // (the slice was meant to go on past it)
 }
 
 // Ends the slice where it is: translated code sees no cycles left at its next check, and time() stays what it is.
@@ -76,8 +76,38 @@ void System::end_slice() {
 
 // A register that changes with time alone was read: a loop that waits for it skips to the slice's end, so that must be where it changes.
 void System::end_slice_at(u64 t) {
-    const s64 left = (s64)(t - time());
+    const s64 left = ((s64)(t - time()) << 8) / (256 + cpu.slower);
     if (left > 0 && left < cpu.cycles) cpu.slice -= cpu.cycles - (s32)left, cpu.cycles = (s32)left;
+}
+
+// The number the drawing left was read. A program that waits for one asks and asks, by functions no loop of the translator's takes in, and each time costs
+// us much more than it does a console. It only changes at an event: asked the same by the same registers a few times in a row, time goes on to that
+void System::asked_again() {
+    const u64 t = time();
+    if (t - asked.at > took(200) || memcmp(asked.by, &cpu.gpr[3], sizeof asked.by) || asked.token != pe[7]) asked.times = 0, asked.token = pe[7], memcpy(asked.by, &cpu.gpr[3], sizeof asked.by);
+    else if (++asked.times >= 3 && cpu.cycles > 0) asked.times = 0, asked.over = true, asked.all++, cpu.cycles = 0;
+    asked.at = t;
+}
+
+// An instruction takes one cycle here, and drawing next to nothing. A program that draws a piece, waits for the chip and draws the next one, hundreds of times,
+// gets that much more time than a console gave it, and makes all sixty pictures where it made thirty. When this console can't do that much it all goes slow,
+// and its sound breaks. So when that goes on for some seconds the processor is a slower one, no more than it takes: fewer pictures, at the right speed.
+// (Only for those: most programs move by as much in each picture, and they'd be slower still)
+void System::keep_up() {  // (a field is over)
+    auto &s = pace;
+    const u64 t = ticks_now();
+    const double work = std::min(3.0, (t - s.real) / (field_seconds() * ticks_second()));
+    s.real = t;
+    if (!host.late || same) return;
+    s.work += (work - s.work) / 32, s.waits += (asked.all - s.asked - s.waits) / 32, s.asked = asked.all, s.fields++;
+    if (!s.on) {
+        if (s.work < 1.2 || s.waits < 50) s.fields = 0;
+        if (s.fields >= 180) s.on = true, cpu.slower = 128, s.fields = 0, LOG("[slower] field %u: %.2f of a field's time for each, with %.0f waits for the chip: the processor is a slower one\n", frames, s.work, s.waits);
+    } else if (s.fields >= 20) {
+        s.fields = 0;
+        if (s.work > 1.02) cpu.slower = std::min(cpu.slower + 64, 768u);
+        else if (s.work < 0.75) cpu.slower -= std::min(cpu.slower, 64u);
+    }
 }
 
 void System::run_until(u64 t) {
@@ -91,7 +121,7 @@ void System::run_until(u64 t) {
                 switch (e) {
                     case E_VIDEO: video_event(); break;
                     case E_BEAM: beam_event(false); break;
-                    case E_SHOW: show(); break;
+                    case E_SHOW: if (!at_retrace()) show(); break;
                     case E_DEC: dec_pending = true, update_interrupts(); break;
                     case E_AUDIO: audio_event(); break;
                     case E_ARAM: dsp_control = (dsp_control & ~0x200) | 0x20, dsp_interrupts(); break;
@@ -121,7 +151,7 @@ void System::run_until(u64 t) {
             }
             next = std::min(next, at[e]);
         }
-        cpu.slice = cpu.cycles = (s32)std::max<s64>(1, (s64)(next - now));
+        cpu.slice = cpu.cycles = (s32)std::max<s64>(1, ((s64)(next - now) << 8) / (256 + cpu.slower));
         if (!cpu.irq && (still.waits(*this) || gives_way())) cpu.cycles = -1;
         while (cpu.cycles >= 0 && !quit) {
             if (cpu.irq & cpu.msr) {
@@ -157,7 +187,7 @@ void System::run_until(u64 t) {
             code_run(code, cpu);
             if (cpu.trap) cpu.trap = 0, exception(0x800);
         }
-        idle = cpu.cycles == -1 && !cut, cut = false;
+        idle = (cpu.cycles == -1 && !cut) || asked.over, cut = asked.over = false;
         if (behind_since) behind += ticks_now() - behind_since, behind_since = 0;
         flush_pipe();
     }
@@ -246,7 +276,7 @@ void sys_page_tables(Cpu &c) {
     if (s.reference || s.code.faults || s.code.paged) return;
     LOG("[code] page tables of its own, told at %08x\n", c.pc);
     s.code.paged = s.new_tables = true;
-    for (Code::Unit &u : s.code.units) if (!u.words.empty()) code_forget(s.code, u.lo, u.hi);
+    for (Code::Unit &u : s.code.units) if (!u.words.empty()) code_drop(s.code, u);
 }
 constexpr u32 QUANTIZED = 0x00040004;  // (a GQR's two kinds: from this on they aren't floats)
 void sys_quantized0(Cpu &c) {
@@ -275,7 +305,8 @@ void System::code_changed(u32 a) {
         if (!memcmp((u8 *)u.words.data() + (from - lo), mem + from, to - from)) continue;
         // All that was translated with it goes: blocks go on from one line into the next, and jump to each other without asking
         if (n > 1 << 20) text_gone = true, LOG("[code] %08x to %08x is translated again by parts: %08x changed\n", u.lo, u.hi, a);
-        code_forget(code, lo, lo + n), u.words.clear(), code.patched[a >> 12]++;
+        if (u.doors.empty()) code.patched[a >> 12]++;  // (nobody had run it, else)
+        code_drop(code, u);
     }
 }
 void System::code_forgotten() {
@@ -285,7 +316,7 @@ void System::code_forgotten() {
         const u32 lo = u.lo & PHYS, n = u.hi - u.lo;
         if (u.words.empty() || !memcmp(u.words.data(), mem + lo, n)) continue;
         if (n > 1 << 20) text_gone = true, LOG("[code] %08x to %08x is something else now\n", u.lo, u.hi);
-        code_forget(code, lo, lo + n), u.words.clear();
+        code_drop(code, u);
     }
 }
 // A disc may have several programs, and one put another in its place. It's known by where it starts, and by what's in the memory then
@@ -318,6 +349,16 @@ bool System::another_program() {
         if (!same || its.empty()) continue;
         text = its, entry = cpu.pc;
         LOG("[code] another of the disc's programs starts, at %08x\n", entry);
+        // (a disc of old games brings the shop's emulators: the oldest console's reads what it paints, see load_disc, and is known by its own name)
+        if (!disc->installed) {
+            reads_copies = false;
+            for (u32 k = 7; k < 18; k++) {
+                static const char name[] = "vchvc";
+                const u32 to = be32(h + 0x48 + 4 * k), n = be32(h + 0x90 + 4 * k);
+                if (n && is_ram(to, n)) reads_copies |= std::search(ram(to), ram(to) + n, name, name + 5) != ram(to) + n;
+            }
+            if (reads_copies) LOG("[code] it reads what it paints\n");
+        }
         if (!wii) widen_program();
         return true;
     }
@@ -351,7 +392,9 @@ u32 System::read(u32 a, u32 n) {
             }
             return r < 0x80 ? cp[r / 2] : 0;
         }
-        case 0x10: return (r & 0x3F) / 2 == 5 ? pe[5] & 3 : pe[(r & 0x3F) / 2];  // (what happened doesn't show: programs write back what they read)
+        case 0x10:
+            if ((r & 0x3F) / 2 == 7) asked_again();
+            return (r & 0x3F) / 2 == 5 ? pe[5] & 3 : pe[(r & 0x3F) / 2];  // (what happened doesn't show: programs write back what they read)
         case 0x20: {
             if ((r & 0xFF) == 0x2C) return vi_line;
             if ((r & 0xFF) == 0x2E) return 1 + (u32)((time() - vi_line_at) * 858 / vi_line_time());
@@ -495,7 +538,7 @@ void System::write(u32 a, u64 v64, u32 n) {
             }
             vi[k] = v;
             // (the new picture's address: it's to be seen when the rest of it is there, some instructions later)
-            if (k >= 0xE && k < 0x14 && !shown) schedule(E_SHOW, hz() / 500000);
+            if (k >= 0xE && k < 0x14 && !shown && !awaited()) put_off = LAST_LINES, schedule(E_SHOW, hz() / 500000);
             return;
         }
         case 0x30:
@@ -620,23 +663,22 @@ void System::flush_pipe() {
     cpu.wgp = pipe.data();  // (what runs below may look)
     const u32 size = fifo_end + 32 > fifo_base ? fifo_end - fifo_base + 32 : 0;
     const bool linked = cp[1] & 16;
+    const auto full = [&] { return linked && cp32(0x30) + 64 > size; };
     while (n && size >= 64) {
+        if (full() && (cp_run(), full())) {  // and nobody reads: the processor would wait. It can't here: the rest is kept, and nothing goes over what's there
+            memmove(pipe.data(), from, n + rest), cpu.wgp = pipe.data() + n + rest;
+            static u32 told = 0;
+            if (told++ < 5) LOG("[gx] field %u: the program's list is full, %u bytes wait\n", frames, n + rest);
+            return cp_interrupts();
+        }
         // (it begins again right after its end and nowhere else: programs point it outside, as a Wii's larger memory, to fill a list of their own)
         const bool outside = fifo_write > fifo_end;
         u32 k = outside ? n : std::min(n, fifo_end + 32 - fifo_write);
-        if (linked) k = std::min(k, std::max(32u, size - 32 - std::min(size - 32, cp32(0x30)) & ~31u));
+        if (linked) k = std::min(k, size - 32 - cp32(0x30) & ~31u);
         if (is_ram(fifo_write, k)) memcpy(mem + fifo_write, from, k);
         from += k, n -= k, fifo_write += k;
         if (!outside && fifo_write > fifo_end) fifo_write = fifo_base;
-        if (linked) {
-            set_cp32(0x34, fifo_write), set_cp32(0x30, cp32(0x30) + k);
-            cp_run();
-            if (cp32(0x30) + 64 > size) {  // full, and nobody reads: the processor would wait. It can't here: the rest is kept
-                if (n) memmove(pipe.data(), from, n + rest), cpu.wgp = pipe.data() + n + rest;
-                else memmove(pipe.data(), from, rest), cpu.wgp = pipe.data() + rest;
-                return cp_interrupts();
-            }
-        }
+        if (linked) set_cp32(0x34, fifo_write), set_cp32(0x30, cp32(0x30) + k), cp_run();
     }
     memmove(pipe.data(), from, rest);
     cpu.wgp = pipe.data() + rest;
@@ -669,7 +711,8 @@ void System::cp_interrupts() {
 }
 Gx &System::gx_now() { return feeder->finish(), *gx; }
 void System::pe_later(bool finish, u32 token, u64 cost) {
-    pe_busy = std::max(pe_busy, time()) + cost;
+    // (a token comes twice, one of them to interrupt: both are told at once)
+    if (cost > 16 || pe_waiting.empty() || pe_waiting.back().at != pe_busy) pe_busy = std::max(pe_busy, time()) + cost;
     pe_waiting.push_back({pe_busy, finish, token, feeder->next(), cost});
     if (pe_waiting.size() == 1) schedule(E_PE, pe_busy - time());
 }
@@ -735,7 +778,7 @@ void System::video_event() {
     if (into > 8 && vi_line % 128 == 8) serial_poll();  // (the one at a field's beginning is `show`'s)
     if (into != 1) return;
     if (!shown) show();
-    frames++, shown = false;
+    frames++, shown = false, put_off = 0;
     if (joy) joy->field(joy_time(time()));
     schedule(E_SHOW, 3 * vi_line_time());
 }
@@ -743,6 +786,17 @@ void System::video_event() {
 // beginning, and writes it then, before the beam gets to where the picture is. Taken any sooner, the one of before would be seen for a field more.
 // And that's when the controllers are read: right after it the program goes on, and what it reads first is them. So they're polled at once, and the
 // remotes send what they'd have sent some milliseconds later
+// One that has its interrupts off at that moment, or that is still in what it does at them, hasn't said it yet: it's waited for, line by line, until
+// the beam is about to get there. (Else the picture of before is seen again and the next one never is, some times each five seconds.)
+// And some have a single place for all their pictures: they're copied there right then, over the one that was seen. So is that waited for (`awaited`)
+bool System::at_retrace() {
+    if (put_off == LAST_LINES || (cpu.msr & MSR_EE && !awaited())) return false;
+    return put_off++, schedule(E_SHOW, vi_line_time()), true;
+}
+void System::picture_copied(u32 to) {
+    one_place = to == copied_to, copied_to = to, copied_in = frames;
+    if (one_place && !shown) put_off = LAST_LINES, schedule(E_SHOW, hz() / 500000);
+}
 void System::show() {
     shown = true, at[E_SHOW] = NEVER;
     const bool interlaced = !(vi[1] & 4) && !(vi[0x36] & 1);
@@ -752,6 +806,7 @@ void System::show() {
     p.on = vi[1] & 1 && top, p.addr = top, p.width = wide, p.stride = std, p.height = high;
     if (interlaced && std >= 2 * 2 * wide) p.addr = bottom ? std::min(top, bottom) : top, p.stride = std / 2, p.height = 2 * high;
     if (host.present) host.present(p);
+    keep_up();
     // (after the picture: that may wait for the screen, and what's pressed is seen the sooner the later it's read)
     if (same) same->field(*this);
     if (host.pad) for (int k = 0; k < 4; k++) host.pad(k, pads[k]);
@@ -1202,4 +1257,9 @@ void System::translate_all() {
         if (!translate(code, mem, r.lo, r.hi, entries)) { quit = true; return; }
         LOG("[code] %08x to %08x: %u instructions, %u bytes of AArch64 code, %u places to jump to\n", r.lo, r.hi, (r.hi - r.lo) / 4, code.size - before, (u32)entries.size());
     }
+}
+// (not when others run the same program: where a piece begins may change by a few cycles when an interrupt is seen)
+bool System::translate_more() {
+    if (reference || same || text_gone || new_tables || code.paged) return false;
+    return translate_ahead(code, mem, [](const void *s, u32 a, u32 n) { return ((const System *)s)->is_ram(a, n); }, this);
 }

@@ -106,7 +106,8 @@ struct System {
 
     // ---- time, in processor cycles
     u32 hz() const { return wii ? 729000000 : 486000000; }
-    u64 time() const { return cpu.now + (cpu.slice - cpu.cycles); }
+    u64 took(s32 instructions) const { return instructions + (instructions * (u64)cpu.slower >> 8); }  // (never below 0)
+    u64 time() const { return cpu.now + took(cpu.slice - cpu.cycles); }
     enum Event { E_VIDEO, E_BEAM, E_SHOW, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, E_COVER, E_ARAM, EVENTS };
     static constexpr u64 NEVER = ~0ull;
     u64 at[EVENTS];
@@ -119,7 +120,8 @@ struct System {
     bool load_dol(const u8 *file, size_t size);  // a DOL or an ELF file
     bool boot_disc();
     void boot_state();                           // what the system's start leaves behind in low memory
-    void translate_all();                        // the program's text, before it runs
+    void translate_all();
+    bool translate_more();  // a piece of code that hasn't been needed yet, a thousandth of a second: for when there's time. False: there's none                        // the program's text, before it runs
 
     // ---- the processor's side
     void exception(u32 vector);
@@ -180,6 +182,11 @@ struct System {
     bool cut = false; // the slice was ended by us
     void pe_later(bool finish, u32 token, u64 cost);
     void pe_told();
+    struct { u64 at = 0; u32 times = 0, token = 0, by[10]{}; bool over = false; u32 all = 0; } asked;  // the last to read the token (by: r3 to r12), whether that ended the slice, and how many did
+    void asked_again();
+    // For a program this console can't keep up with, the processor is made slower (Cpu::slower)
+    struct { u64 real = 0; double work = 0, waits = 0; u32 asked = 0, fields = 0; bool on = false; } pace;  // (real: when this field began. The host adds to it what it sleeps)
+    void keep_up();
 
     u16 vi[0x40]{};
     u32 vi_line = 1;
@@ -208,7 +215,14 @@ struct System {
     u64 joy_time(u64 t) const { return ((t / hz()) << 24) + ((t % hz()) << 24) / hz(); }  // in an Advance's cycles
     void serial_poll();
     void show();  // the field's picture, and then the controllers
+    bool at_retrace();  // not yet: the program's still at what it does at a field's beginning
     bool shown = true;
+    static constexpr u32 LAST_LINES = 13;
+    u32 put_off = 0;    // lines it was waited for, in this field
+    void picture_copied(u32 to);  // the program told the chip to copy a picture there, to be seen
+    bool awaited() const { return one_place && copied_in != frames; }
+    bool one_place = false;       // the last two were to the same
+    u32 copied_to = 0, copied_in = 0;  // the last one's, and its field
     void serial_done();
     void serial_transfer();
     void si_interrupts();

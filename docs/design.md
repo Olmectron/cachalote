@@ -26,6 +26,10 @@ forgotten.
 - **The graphics FIFO** is written to in rows. Where the next byte goes is read once for a row and put back at its end, and the slow paths between
   see it up to date: on the Switch 1 a write went from 6.1 cycles to 1.75. A write 0x8000 below a register nothing is known of is taken for one
   after a look at the register (0xCC010000 made in another block).
+  When the program's list is full and its reader stands at a breakpoint, what was written waits in the row: over what's there it broke the list, and
+  the game with it.
+- **When a field's picture is taken**: when the program says its address, or a little after it was copied if all its pictures go to one place (over
+  the one that was seen: taken before it, the picture of before was shown again and that one never); 13 lines into the field at the latest.
 - **The time base** is told from the cycles so far, with no call: programs look at it at each interrupt.
 - **Jumps.** Direct ones are direct. Others go through a table of pages, 1024 instructions each, that gives the code of any address.
 - **Flags** are kept as "the comparison that made them" until something needs them; most are used by the next branch and never written.
@@ -37,6 +41,8 @@ forgotten.
   never ended). The host has the same mode, but its conversions between the two precisions lose such numbers as well, and programs copy data of any
   kind with these registers: small integers look just like that. So what may have come from memory (`may`) and will be stored as it is (`moved`)
   is converted with its fraction put aside. Followed through a whole unit, that's a few instructions in about 32,000 places a field.
+  A function's arguments and what it gives back may be such numbers too: a program that reads floats with their bytes the other way around passes them, as they are, to the function that
+  turns them, and 0.5 the other way around is 0x0000003F. It got 0, took something of size 0 for its answer, and waited forever
 - **Calls** leave their return address in a small ring beside the guest's own. A return looks there first and jumps straight to where the call
   was made, which the processor predicts; if the address isn't the same, by the table.
 - **What's rare is out of the way**: accesses to hardware, slices that end and the like are written after the unit, so that what usually runs is
@@ -251,6 +257,11 @@ Measured on a Switch 2 in a race of 450 draws and 67000 vertices a field; the fi
   17 ms to 15, and 58 to 59 fields a second to 60.0
 
   To tell of a token only what was sent until then must have been read, not all.
+- **Some programs draw a piece, wait for the chip, and draw the next**, a thousand times a picture. They ask for the token's number again and again, by functions that no loop of the
+  translator's takes in, and half of the processor's time went to that. The number only changes at an event: asked three times in a row by the same registers, time goes on to it (`asked_again`)
+- **And those get more done than on a console.** An instruction takes one cycle here, and drawing next to nothing, so such a program finds time for sixty pictures where it made thirty at most; when
+  this console can't do them, everything goes slow, and the sound breaks. After three seconds of that the processor is made slower, by as much as it takes (`keep_up`, `Cpu::slower`): fewer
+  pictures, at the right speed. In one that went at 35 to 80% of its speed it's 100%, with 19 to 60 pictures. Only for those: most programs move by as much in each picture, and would be slower still
 - **Textures** may change without a word, so those a picture uses are looked at in each. One that was the same 36 times in a row is looked at
   by quarters, in strips, a different one each time; after five seconds, by eighths. (An island seen from the sky: 1100 KB of them a picture, 555 so)
 - **A picture made to be a texture is waited for the first times.** The reader reads the program's memory after it's been told to, and some programs use the
@@ -415,7 +426,8 @@ Both are options, off unless chosen, and both work on packets.
   text was lost when the memory after it changed. Small ones are kept as long as that's so: a program makes a text once, and may show it a minute later
 - One kind of program does need them in memory: the emulators of the oldest console that the shop's games bring. They paint with the chip, by layers and with a palette at the
   end, copy that and give it its last touch with the processor. For those (`reads_copies`), what was copied is read back and written as the console's blocks when the
-  program is about to be told that all is drawn: the last copy at each address, and not one that would be the same again. At each copy it took 10 ms more for each field
+  program is about to be told that all is drawn: the last copy at each address, and not one that would be the same again. At each copy it took 10 ms more for each field.
+  A disc that is a collection brings the same emulator as one of its programs: it's known when that one starts, by the name it has inside
 - **Lines and points** are as thick as the program says, in sixths of its pixel, and grow with the scene's size. That emulator's background is 228 lines one pixel thick, each a row of
   a texture found through another one: at twice the size and always one point thick, all but four rows were lost. The console looks at 7/12 of a pixel and not at its
   middle, so that lines that end just there belong to one row and not to the next (`LINES_UP`)
@@ -552,6 +564,10 @@ blocks of a unit jump to each other without asking. (Forgetting the lines alone 
 One game makes code as it runs, thousands of calls in a row to a routine that puts the real place in each the first time it's made. Every one of those changes threw away the unit, and what
 follows, 4096 instructions, was translated again: 80 MB of code and 23 ms a field while it loaded. In a page that was changed, a unit is half as long as the time before, down to 256
 instructions (`Code::patched`): 14 MB, twice as fast, and 2 ms less of each field later, as the code is together in the caches.
+
+**Code translated before it's needed.** What a field leaves free goes to the places the code there is could jump to (`translate_ahead`). Some of those may not be loaded yet: what's there is of the
+part of the program before. When the new one is loaded no program says so, as nothing had run there for a console's cache to keep. So such a piece keeps its entries for itself (`Unit::doors`), and
+the first time something goes to one of them its words are compared with memory's: the same, and it's in use from then on; something else, and it's thrown away.
 
 **A disc with several programs.** One starts another by loading it over itself, on a GameCube, or by asking the system to start again, on a Wii. It throws away the whole instruction
 cache first (HID0), and then every unit whose words aren't in memory any more is forgotten. If that's more than a megabyte of code, the disc's programs are compared with what's in memory, and the
