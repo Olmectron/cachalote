@@ -37,6 +37,7 @@ bool Still::as_it_was(const Cpu &c) const { return std::all_of(words.begin(), wo
 
 bool Still::step(System &s) {
     Cpu &c = s.cpu;
+    if (!s.is_ram(c.pc, 4)) return false;
     const u32 w = be32(s.ram(c.pc)), op = w >> 26, d = w >> 21 & 31, a = w >> 16 & 31, b = w >> 11 & 31, x = w >> 1 & 0x3FF, base = a ? c.gpr[a] : 0;
     if (needs_fp(w)) { if (!(c.msr & MSR_FP)) return false; floats = true; }
     if (op == 17) return false;
@@ -176,6 +177,7 @@ bool Still::round(System &s, u32 most) {
     for (steps = 0; steps < most && c.cycles > 0 && !found; steps++) {
         // (what it comes from may have left something that no round leaves, though nothing reads it: from further on, then)
         // One that looks at the clock begins there: all it made of what the clock said before is done with
+        if (!s.is_ram(c.pc, 4)) break;
         const u32 w = be32(s.ram(c.pc));
         if (w >> 26 == 31 && (w >> 1 & 0x3FF) == 371 && look) begin(), look = false, looked = true;
         else if (steps == next) next *= 2, looked ? void(look = true) : begin();
@@ -279,6 +281,7 @@ bool Still::look(System &s, u32 known) {
     // (much the same goes for what a long one does: a game's own round, whole, with nothing to do while it loaded. Then it has)
     if (known > 200 && steps >= most) longer = std::clamp<u64>(2 * longer, s.hz() / 500, s.hz() / 2), next_long = s.time() + longer;
     if (!s.reference) for (u32 n = 0; n < 4000 && !code_at(s.code, c.pc); n++) {  // (as far as its translation can take it from)
+        if (!s.is_ram(c.pc, 4)) break;
         const u32 w = be32(s.ram(c.pc));
         if (!(c.msr & MSR_FP) && needs_fp(w)) { s.exception(0x800); break; }
         c.cycles--, ppc_step(c, w);

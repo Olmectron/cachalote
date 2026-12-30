@@ -61,7 +61,7 @@ struct Reader {
     u32 byte(u32 a) const {
         if (!s.wii) return s.aram ? s.aram[a & 0xFFFFFF] : 0;
         a &= 0x1FFFFFFF;
-        return s.is_ram(a | 0x80000000, 1) ? *s.ram(a | 0x80000000) : 0;
+        return a < 0x01800000 || (a >= 0x10000000 && a < 0x14000000) ? s.mem[a] : 0;  // (the memory there, as the chip reads it)
     }
     s32 next() {
         if (!on) return 0;

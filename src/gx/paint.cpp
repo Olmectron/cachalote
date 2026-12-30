@@ -400,6 +400,34 @@ struct GlPainter final : Painter {
         if (!c.kept) copy_out(c);
         if (c.clear) clear(c);
     }
+    // A copy put into a part of another texture (a tile of a scene, as those of its coins): drawn over that part of it
+    GLuint patch_fbo = 0;
+    void patch(const Patched &pt) {
+        if (pt.id >= textures.size() || !textures[pt.id] || !pt.w || !pt.h) return;
+        if (!copies.contains(pt.from) || !pt.cols || !pt.rows || !pt.wide || !pt.tall) return;
+        const Target &src = copies[pt.from];
+        if (!src.tex || !src.w || !src.h) return;
+        const float rw = (float)std::min(pt.cols, pt.wide) / (float)pt.wide, rh = (float)std::min(pt.rows, pt.tall) / (float)pt.tall;
+        if (!(rw > 0) || !(rh > 0) || !std::isfinite(rw) || !std::isfinite(rh)) return;
+        if (!patch_fbo) glGenFramebuffers(1, &patch_fbo);
+        forget();
+        glBindTexture(GL_TEXTURE_2D, textures[pt.id]);
+        GLint tw = 0, th = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw), glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        if (tw <= 0 || th <= 0 || pt.x >= (u32)tw || pt.y >= (u32)th || pt.w > (u32)tw - pt.x || pt.h > (u32)th - pt.y) return;
+        glBindFramebuffer(GL_FRAMEBUFFER, patch_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[pt.id], 0);
+        glDisable(GL_BLEND), glDisable(GL_DEPTH_TEST), glDisable(GL_CULL_FACE), glDisable(GL_COLOR_LOGIC_OP), glColorMask(true, true, true, true);
+        glEnable(GL_SCISSOR_TEST), glScissor(pt.x, pt.y, pt.w, pt.h), glViewport(pt.x, pt.y, pt.w, pt.h);
+        glActiveTexture(GL_TEXTURE0), glBindSampler(0, 0), glBindTexture(GL_TEXTURE_2D, src.tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glUseProgram(copy_program), glBindVertexArray(empty_vao);
+        const float rect[4] = {0, 0, rw, rh};
+        glUniform4fv(copy_rect, 1, rect), glUniform1i(copy_mode, 6);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_SCISSOR_TEST);
+    }
     void copy_out(const Copied &c) {
         Target &t = copies[c.to];
         const u32 tw = std::max(1u, drawn_at().at(c.wide)), th = std::max(1u, drawn_at().at(c.tall));
@@ -592,6 +620,7 @@ struct GlPainter final : Painter {
             case Op::BIND: bind(p.binds[o.at]); break;
             case Op::DRAW: count("draw", [&] { draw(p, p.draws[o.at]); }, &p.draws[o.at]); break;
             case Op::COPY: count("copy", [&] { copy(p.copies[o.at]); }, nullptr, &p.copies[o.at]); break;
+            case Op::PATCH: patch(p.patches[o.at]); break;
             case Op::DROP_COPY: drop(copies[o.at]), copies.erase(o.at); break;
             case Op::SHOW: show(p, p.shown[o.at]); break;
             case Op::NOTE: note(p, p.notes[o.at]); break;

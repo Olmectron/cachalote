@@ -159,6 +159,7 @@ void System::run_until(u64 t) {
                 else dec_pending = false, exception(0x900), update_interrupts();
             }
             if (reference) {
+                if (!is_ram(cpu.pc, 4)) { if (++nowhere > 100) lost = quit = true; exception(0x400); continue; }  // (there's no memory there)
                 const u32 inst = be32(ram(cpu.pc));
                 if (!(cpu.msr & MSR_FP) && needs_fp(inst)) { exception(0x800); continue; }
                 if (inst == 0x48000000 && !(cpu.irq & cpu.msr)) { cpu.cycles = -1; break; }  // (waits for an interrupt)
@@ -284,10 +285,13 @@ void sys_quantized0(Cpu &c) {
     if (s.code.floats0 && c.gqr[0] & QUANTIZED) s.new_tables = true;
 }
 void sys_locked_dma(Cpu &c) {
+    System &s = system_of(c);
     const u32 u = c.spr[SPR_DMAU], l = c.spr[SPR_DMAL];
     u32 n = (u & 31) << 2 | (l >> 2 & 3);
     if (!n) n = 128;
-    u8 *m = c.mem + (u & PHYS & ~31u), *k = c.mem + (l & PHYS & ~31u);
+    const u32 ua = u & PHYS & ~31u, la = l & PHYS & ~31u;
+    if (!s.is_ram(ua, 32 * n) || !s.is_ram(la, 32 * n)) return;  // (the memory there is the console's, and as far)
+    u8 *m = c.mem + ua, *k = c.mem + la;
     l & 16 ? memcpy(k, m, 32 * n) : memcpy(m, k, 32 * n);
 }
 
@@ -696,7 +700,7 @@ void System::cp_run() {
         if (left < 32) break;
         u32 k = std::min(left, end + 32 - at_) & ~31u;
         if (breaks && stop > at_ && stop - at_ < k) k = stop - at_;
-        if (!k || at_ < base || at_ > end) break;
+        if (!k || at_ < base || at_ > end || !is_ram(at_, k)) break;
         const u64 t0 = ticks_now();
         feeder->send(mem + at_, k);
         g_spent.walking += ticks_now() - t0;
@@ -992,8 +996,10 @@ void System::exi_transfer(u32 ch) {
         return cs == 1 && ch < 2 ? 0xFF : 0;
     };
     if (e.cr & 2) {
-        for (u32 k = 0; k < e.len; k++) {
-            u8 *m = mem + e.mar + k;
+        const u32 a = e.mar & PHYS, limit = a >= 0x10000000 ? (wii ? 0x14000000 : 0) : 0x01800000;  // (as far as the memory there goes)
+        const u32 len = a < limit ? std::min(e.len, limit - a) : 0;
+        for (u32 k = 0; k < len; k++) {
+            u8 *m = mem + a + k;
             const u8 r = byte(mode ? *m : 0);
             if (mode != 1) *m = r;
         }
@@ -1014,7 +1020,7 @@ void System::disc_command() {
     u64 took = hz() / 5000;
     di[8] = 0;
     switch (cmd) {
-        case 0x12: if (di[6] >= 32) memset(ram(di[5]), 0, 32), put32(ram(di[5]) + 4, 0x20010608), put32(ram(di[5]) + 8, 0x61000000); break;
+        case 0x12: if (di[6] >= 32 && is_ram(di[5], 32)) memset(ram(di[5]), 0, 32), put32(ram(di[5]) + 4, 0x20010608), put32(ram(di[5]) + 8, 0x61000000); break;
         case 0xA8: {
             const u64 from = (u64)di[3] << 2;
             const u32 n = std::min(di[6], di[4] ? di[4] : di[6]);

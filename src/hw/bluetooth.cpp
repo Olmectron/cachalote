@@ -44,7 +44,10 @@ void Ipc::bt_command(System &s, const u8 *p, u32 n) {
     if (n < 3) return;
     const u16 op = p[0] | p[1] << 8;
     tell(s, "command", p, n);
-    const u8 lo = p[0], hi = p[1], *a = p + 3;
+    const u8 lo = p[0], hi = p[1];
+    u8 args[16]{};  // (as many as commands read: none past what's given, and nothing beyond the memory there)
+    memcpy(args, p + 3, std::min<u32>(n - 3, sizeof args));
+    const u8 *const a = args;
     auto done = [&](std::initializer_list<int> more, u32 zeros = 0) {
         std::vector<u8> v{1, lo, hi, 0};
         for (int x : more) v.push_back(x);

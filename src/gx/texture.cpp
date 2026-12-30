@@ -46,6 +46,10 @@ u32 texture_bytes(u32 f, u32 w, u32 h) {
     const Shape s = shape(f);
     return (w + s.bw - 1) / s.bw * ((h + s.bh - 1) / s.bh) * s.bytes;
 }
+void texture_shape(u32 f, u32 &bw, u32 &bh, u32 &bytes) {
+    const Shape s = shape(f);
+    bw = s.bw, bh = s.bh, bytes = s.bytes;
+}
 
 void decode_texture(u8 *out, const u8 *p, u32 w, u32 h, u32 f, const u8 *tlut, u32 tf) {
     const Shape s = shape(f);
