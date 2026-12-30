@@ -233,7 +233,7 @@ s32 System::Ipc::es(System &s, u32 what, u32 ins, u32, const std::function<std::
         case 0x1D: { const u32 p = vec(1).first; if (s.is_ram(p, 32)) snprintf((char *)s.ram(p), 32, "/title/%08x/%08x/data", title[0], title[1]); return 0; }
         case 0x0C: out(1, 0); return 0;
         case 0x12: out(1, 1); return 0;                                 // of any title, one ticket: what's asked for is there
-        case 0x13: { const auto [p, n] = vec(2); const u32 t = vec(0).first; if (n >= 0x18 && s.is_ram(p, n) && s.is_ram(t, 8)) memset(s.ram(p), 0, n), memcpy(s.ram(p) + 0x10, s.ram(t), 8); if (own && n >= 0xD8 && be32(s.ram(t)) == title[0] && be32(s.ram(t) + 4) == title[1]) memcpy(s.ram(p) + 4, &own->ticket[0x1D0], 0xD4); return 0; }
+        case 0x13: { const auto [p, n] = vec(2); const u32 t = vec(0).first; if (n >= 0x18 && s.is_ram(p, n) && s.is_ram(t, 8)) memset(s.ram(p), 0, n), memcpy(s.ram(p) + 0x10, s.ram(t), 8); if (own && n >= 0xD8 && s.is_ram(p, n) && s.is_ram(t, 8) && be32(s.ram(t)) == title[0] && be32(s.ram(t) + 4) == title[1]) memcpy(s.ram(p) + 4, &own->ticket[0x1D0], 0xD4); return 0; }
         case 0x0E: out(0, 0); return 0;
         case 0x39: out(ins, about(s, 0).size()); return 0;
         case 0x3A: { const std::vector<u8> t = about(s, 0); const auto [p, n] = vec(ins); if (s.is_ram(p, n)) memcpy(s.ram(p), t.data(), std::min<size_t>(n, t.size())); return 0; }

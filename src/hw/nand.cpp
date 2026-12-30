@@ -230,7 +230,11 @@ s32 Ipc::fs_open(u32 &fd, const std::string &path, u32 mode) {
 }
 s32 Ipc::fs(System &s, u32 what, u32 in, u32 in_size, u32 out, u32 room) {
     u8 *i = s.is_ram(in, in_size) ? s.ram(in) : nullptr, *o = room && s.is_ram(out, room) ? s.ram(out) : nullptr;
-    auto name = [&](u32 at) { return std::string((const char *)i + at, strnlen((const char *)i + at, 64)); };
+    auto name = [&](u32 at) {
+        if (!i || at >= in_size) return std::string();
+        const size_t most = std::min<size_t>(64, in_size - at);
+        return std::string((const char *)i + at, strnlen((const char *)i + at, most));
+    };
     switch (what) {
         case 2: if (o && room >= 28) for (u32 k = 0; k < 7; k++) put32(o + 4 * k, k_space[k]); return 0;
         case 3: case 9: {  // a folder, a file: owner, group, name, rights

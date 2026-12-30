@@ -54,9 +54,9 @@ void taps_of(float *y, const float *h, const float *c, u32 taps) {
 static bool next_sample(System &s, u8 *v, System::Dsp::Voice &o, s32 &out) {
     if (get16(v, V_KIND) >> 1 == 16) {  // from the main memory: two buffers in turn, the next one's place where others have their loop's
         const u32 left = be32(v + V_LEFT), at = get16(v, V_AT);
-        const u32 from = be32(v + V_BASE) + 2 * at;
-        if (!left || !s.is_ram(from, 2)) return false;
-        out = (s16)be16(s.ram(from)), put32(v + V_LEFT, left - 1);
+        const u32 from = (be32(v + V_BASE) + 2 * at) & PHYS;
+        if (!left || !(from + 2 <= 0x01800000 || (s.wii && from >= 0x10000000 && from + 2 <= 0x14000000))) return false;
+        out = (s16)be16(s.mem + from), put32(v + V_LEFT, left - 1);
         const bool next = at + 1 >= get16(v, V_END + 2);
         put16_(v, V_AT, next ? 0 : at + 1);
         if (next) put32(v + V_BASE, be32(v + V_LOOP));
