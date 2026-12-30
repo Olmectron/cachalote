@@ -141,5 +141,6 @@ inline Reach reach_of(u32 bit) {
 
 // ---- texture.cpp
 u32 texture_bytes(u32 format, u32 w, u32 h);  // one level's
+void texture_shape(u32 format, u32 &bw, u32 &bh, u32 &bytes);  // its blocks' size, in texels, and their bytes
 // One level to RGBA bytes, R first. `tlut`: the palette's entries, big endian
 void decode_texture(u8 *out, const u8 *in, u32 w, u32 h, u32 format, const u8 *tlut, u32 tlut_format);

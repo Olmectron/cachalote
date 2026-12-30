@@ -558,7 +558,7 @@ struct DkPainter final : Painter {
     std::vector<u8> plain;
     Image upload(const Packet &p, const Upload &u) {
         Image i;
-        make_image(i, u.width, u.height, u.levels, DkImageFormat_RGBA8_Unorm, 0);
+        make_image(i, u.width, u.height, u.levels, DkImageFormat_RGBA8_Unorm, u.levels == 1 ? DkImageFlags_UsageRender : 0);  // (one may be patched by a copy)
         plain.resize(std::max<size_t>(plain.size(), 4 * u.width * u.height));
         const u8 *from = p.raw.data() + u.raw;
         DkImageView v = view(i);
@@ -975,6 +975,34 @@ struct DkPainter final : Painter {
         if (!c.kept) copy_out(c);
         if (c.clear) clear(c);
     }
+    // A copy put into a part of another texture (a tile of a scene, as those of its coins): drawn over that part of it
+    u32 patch_sampler = ~0u;
+    const Program *patch_prog = nullptr;
+    void patch(const Patched &pt) {
+        if (pt.id >= textures.size() || !textures[pt.id] || !pt.w || !pt.h) return;
+        const Image &tex = textures[pt.id];
+        const u32 px = pt.x, py = pt.y, pw = pt.w, ph = pt.h;
+        if (!tex.w || !tex.h || px >= tex.w || py >= tex.h || pw > tex.w - px || ph > tex.h - py) return;
+        const auto it = copies.find(pt.from);
+        if (it == copies.end() || !it->second || !it->second.w || !it->second.h) return;
+        if (!pt.cols || !pt.rows || !pt.wide || !pt.tall) return;
+        const float rw = (float)std::min(pt.cols, pt.wide) / (float)pt.wide, rh = (float)std::min(pt.rows, pt.tall) / (float)pt.tall;
+        if (!(rw > 0) || !(rh > 0) || !std::isfinite(rw) || !std::isfinite(rh)) return;
+        const PassUniforms u = {{0, 0, rw, rh}, {6}};
+        if (!patch_prog) {
+            const Program &q = copier(6);
+            if (&q != &copy_program) patch_prog = &q;
+        }
+        const Program &prog = patch_prog ? *patch_prog : copier(6);
+        if (patch_sampler == ~0u) patch_sampler = sampler(LINEAR, NO_LIMIT, false);
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+        pass(textures[pt.id], prog, (float)px, (float)pw, (float)ph, (float)py);
+        scissor_box(px, py, pw, ph);
+        bind_texture(PASS_UNIT, it->second, patch_sampler);
+        dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, put(&u, sizeof u, DK_UNIFORM_BUF_ALIGNMENT), DK_UNIFORM_BUF_ALIGNMENT);
+        dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    }
     void copy_out(const Copied &c) {
         Image &t = copies[c.to];
         const u32 w = std::max(1u, drawn_at().at(c.cols)), h = std::max(1u, drawn_at().at(c.rows)), tw = std::max(1u, drawn_at().at(c.wide)), th = std::max(1u, drawn_at().at(c.tall));
@@ -1170,6 +1198,7 @@ struct DkPainter final : Painter {
             case Op::BIND: bind(p.binds[o.at]); break;
             case Op::DRAW: draw(p, p.draws[o.at]); break;
             case Op::COPY: copy(p.copies[o.at]); break;
+            case Op::PATCH: patch(p.patches[o.at]); break;
             case Op::DROP_COPY: drop(copies[o.at]), copies.erase(o.at); break;
             case Op::SHOW: show(p, p.shown[o.at]); break;
             case Op::NOTE: {

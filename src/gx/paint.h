@@ -49,10 +49,12 @@ struct Surround { u32 raw, w, h; int inside[4]; bool solid; };  // w and h the s
 struct Peek { u32 x, y; bool depth; u32 *to; };
 struct Look { u32 addr; std::vector<u8> *to; u32 *w, *h; float across = 1, down = 1; };  // w, h: how large it's wanted (0: as it is), and what it came to be; across, down: the part of its texture that it fills
 
+struct Patched { u32 id, from, x, y, w, h, cols, rows, wide, tall; };  // a copy from `from` put at (x, y), w by h, in the texture `id`: its first cols by rows, of the copy's wide by tall
+
 struct Note { u32 raw, w, h; bool whole; u32 corner; };  // w 0: no more; corner: below at the left, above at the left, above at the right
 struct Tiles { u32 n; Place at[4]; };             // the Advances' places, y from below
 struct Tile { u32 which, raw; };
-struct Op { enum Kind : u32 { UPLOAD, DROP, BIND, DRAW, COPY, DROP_COPY, SHOW, PEEK, REMEMBER, KEEP, NOTE, LOOK, FILTER, AROUND, TILES, TILE } kind; u32 at; };  // at: in its list, or what's dropped or kept
+struct Op { enum Kind : u32 { UPLOAD, DROP, BIND, DRAW, COPY, DROP_COPY, SHOW, PEEK, REMEMBER, KEEP, NOTE, LOOK, FILTER, AROUND, TILES, TILE, PATCH } kind; u32 at; };  // at: in its list, or what's dropped or kept
 // The programs' uniforms as they change from draw to draw. They're 4 KB, of which a draw has some hundreds of bytes that are new: the first of a packet is whole, and
 // each other only what's new in it. (Written whole by one core and read by another, those of 1500 draws were a third of the painter's time)
 struct Changes {
@@ -108,6 +110,7 @@ struct Packet {
     std::vector<Upload> uploads;
     std::vector<Bind> binds;
     std::vector<Copied> copies;
+    std::vector<Patched> patches;
     std::vector<Shown> shown;
     std::vector<Peek> peeks;
     std::vector<Look> looks;
@@ -129,7 +132,7 @@ struct Packet {
     Pile<u8> vb, raw;
     Pile<u16> ib;
     void clear() {
-        ops.clear(), draws.clear(), uploads.clear(), binds.clear(), copies.clear(), shown.clear(), peeks.clear(), looks.clear(), notes.clear(), texts.clear(), arounds.clear(), tiles.clear(), tile.clear(), keys.clear(), uniforms.clear();
+        ops.clear(), draws.clear(), uploads.clear(), binds.clear(), copies.clear(), patches.clear(), shown.clear(), peeks.clear(), looks.clear(), notes.clear(), texts.clear(), arounds.clear(), tiles.clear(), tile.clear(), keys.clear(), uniforms.clear();
         vb.clear(), raw.clear(), ib.clear(), changes.clear();
     }
 };

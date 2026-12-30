@@ -58,6 +58,9 @@ struct FrontRenderer final : Renderer {
     struct Tex { u32 id = 0; u64 hash = 0; u32 checked = ~0u, used = 0, bytes = 0, same = 0; u64 quarters[4]{}, eighths[8]{}; };  // same: how many times in a row it was found as it was
     struct KeyHash { size_t operator()(const TextureKey &k) const { return hash_bytes((const u8 *)&k, sizeof k); } };
     std::unordered_map<TextureKey, Tex, KeyHash> cache;
+    // (the single-level textures that can be patched by a copy: by format and by the bytes of one line)
+    std::unordered_map<u64, std::vector<TextureKey>> by_stride;
+    static u64 stride_key(u32 format, u32 width) { return (u64)format << 32 | texture_bytes(format, width, 1); }
     std::vector<u32> free_ids;
     u32 next_id = 1;
     // A copy that's of one color all over, as those of a place that was cleared and nothing's been drawn in since: programs make the same dozens of them each
@@ -79,6 +82,8 @@ struct FrontRenderer final : Renderer {
     }
     struct Copy { u32 width, height, stride, rows; u64 hash; bool shown; u32 used; u32 wide, tall; bool old = false; Even even = {}; u32 made = 0; };  // what the frame buffer was copied to, by address (rows: of blocks, `stride` bytes each; wide, tall: its texture's size)
     std::unordered_map<u32, Copy> copies;
+    // A copy put into part of a texture, by texture and place: kept so a texture that's made again has them too
+    std::unordered_map<u32, std::vector<Patched>> patched;
     struct Unit { u32 regs[5]; u32 time, copies; bool known; } units[8]{};  // what each texture unit has: the registers it came from, and when
 
     explicit FrontRenderer(Painter *p) : painter(p) { static const bool t = getenv("BETWEEN"); middle.always = t; }
@@ -205,6 +210,16 @@ struct FrontRenderer final : Renderer {
         add(Op::BIND, packet->binds.size());
         packet->binds.push_back({t, id, g.bp[(t & 4 ? 0xA0 : 0x80) + (t & 3)], g.bp[(t & 4 ? 0xA4 : 0x84) + (t & 3)], copy, mips, w, h});
     }
+    // What's patched into a texture goes in again once it's made (a new texture, or one whose memory changed)
+    void emit_patches(u32 id) {
+        const auto it = patched.find(id);
+        if (it == patched.end()) return;
+        for (const Patched &pt : it->second) {
+            const auto c = copies.find(pt.from);
+            if (c == copies.end() || c->second.shown || c->second.width != pt.cols || c->second.height != pt.rows || c->second.wide != pt.wide || c->second.tall != pt.tall) continue;
+            add(Op::PATCH, packet->patches.size()), packet->patches.push_back(pt);
+        }
+    }
     void find_texture(Gx &g, u32 t, u32 base, u32 n, u32 im, u32 tl) {
         TextureKey k{g.sys.bus(g.bp[base + 12 + n] << 5), (im & 0x3FF) + 1, (im >> 10 & 0x3FF) + 1, im >> 20 & 15, 1, 0, 0};
         System &s = g.sys;
@@ -228,7 +243,9 @@ struct FrontRenderer final : Renderer {
             tlut = g.tmem + std::min(at, (u32)sizeof g.tmem - 2 * entries);
             k.tlut_format = tl >> 10 & 3, k.tlut = hash_bytes(tlut, 2 * entries);
         }
-        Tex &x = cache[k];
+        const auto [it_cache, fresh] = cache.try_emplace(k);
+        if (fresh && k.levels == 1) by_stride[stride_key(k.format, k.width)].push_back(k);
+        Tex &x = it_cache->second;
         x.used = frame;
         if (!x.bytes) for (u32 l = 0; l < k.levels; l++) x.bytes += texture_bytes(k.format, std::max(1u, k.width >> l), std::max(1u, k.height >> l));
         if (x.checked != g.texture_time) {
@@ -256,6 +273,7 @@ struct FrontRenderer final : Renderer {
                     textures++;
                     if (free_ids.empty()) x.id = next_id++;
                     else x.id = free_ids.back(), free_ids.pop_back();
+                    patched.erase(x.id);
                 }
                 const u32 colors = tlut ? 2 * (k.format == 8 ? 16 : k.format == 9 ? 256 : 16384) : 0;
                 add(Op::UPLOAD, packet->uploads.size());
@@ -263,6 +281,7 @@ struct FrontRenderer final : Renderer {
                 u8 *raw = packet->raw.add(x.bytes + colors);
                 memcpy(raw, from, x.bytes);
                 if (colors) memcpy(raw + x.bytes, tlut, colors);
+                emit_patches(x.id);
             }
         }
         bind(t, x.id, false, g, k.levels > 1);
@@ -393,6 +412,31 @@ struct FrontRenderer final : Renderer {
         if (tell() && c.kept) LOG("[gl]     as it was%s\n", clears ? ", but for its clearing" : "");
         if (!c.kept || clears) add(Op::COPY, packet->copies.size()), packet->copies.push_back(c);
         copies[to] = {cols, rows, stride, lines, sample_hash(g.sys, to, stride, lines), shown, frame, wide, tall, false, even, shown ? ++pictures_made : 0};
+        // A copy into part of a larger texture (its lines further apart than its own width: tiles of a scene, as those of its coins): what was
+        // copied is that part of the texture the program draws from, where the memory it's made of doesn't change
+        if (!shown && !depth && stride && cols && rows && stride != texture_bytes(format, cols, 1)) {
+            const auto idx = by_stride.find((u64)format << 32 | stride);
+            if (idx != by_stride.end()) for (const TextureKey &k : idx->second) {
+                const auto cit = cache.find(k);
+                if (cit == cache.end()) continue;
+                const Tex &x = cit->second;
+                if (!x.id || !k.width || !k.height || to < k.addr || to - k.addr >= x.bytes) continue;
+                u32 bw, bh, bytes;
+                texture_shape(format, bw, bh, bytes);
+                if (!bw || !bh || !bytes) continue;
+                const u32 off = to - k.addr, row = off / stride, col = off % stride;
+                const u32 px = col / bytes * bw, py = row * bh;
+                if (col % bytes || px >= k.width || py >= k.height) continue;
+                const u32 w = std::min(cols, k.width - px), h = std::min(rows, k.height - py);
+                if (!w || !h || !copies[to].wide || !copies[to].tall) continue;
+                const Patched pt{x.id, to, px, py, w, h, cols, rows, copies[to].wide, copies[to].tall};
+                auto &list = patched[x.id];
+                const auto old = std::find_if(list.begin(), list.end(), [&](const Patched &q) { return q.x == px && q.y == py; });
+                if (old != list.end()) *old = pt;
+                else list.push_back(pt);
+                add(Op::PATCH, packet->patches.size()), packet->patches.push_back(pt);
+            }
+        }
         if (g.sys.reads_copies && !shown && !depth) {
             Written &r = written[to];
             const bool again = !r.waits && r.cols == cols && r.rows == rows && r.stride == stride && r.format == format && r.draws == draws_made && r.hash == copies[to].hash;
@@ -540,14 +584,23 @@ struct FrontRenderer final : Renderer {
         if (++frame % 64 == 0) {
             for (auto i = cache.begin(); i != cache.end();) {
                 if (frame - i->second.used < 600) { ++i; continue; }
-                if (i->second.id) add(Op::DROP, i->second.id), free_ids.push_back(i->second.id);
+                if (i->second.id) add(Op::DROP, i->second.id), patched.erase(i->second.id), free_ids.push_back(i->second.id);
+                if (i->first.levels == 1) {
+                    const u64 sk = stride_key(i->first.format, i->first.width);
+                    if (const auto b = by_stride.find(sk); b != by_stride.end()) {
+                        std::erase(b->second, i->first);
+                        if (b->second.empty()) by_stride.erase(b);
+                    }
+                }
                 i = cache.erase(i);
             }
             // (nobody else has what a copy has: small ones, as a text the program made once, stay until something's written in their place)
             for (auto i = copies.begin(); i != copies.end();) {
                 const Copy &c = i->second;
                 if (frame - c.used < 600 || (c.width * c.height <= 1 << 16 && frame - c.used < 36000 && c.hash == sample_hash(s, i->first, c.stride, c.rows))) { ++i; continue; }
-                add(Op::DROP_COPY, i->first), i = copies.erase(i);
+                add(Op::DROP_COPY, i->first);
+                for (auto &e : patched) std::erase_if(e.second, [&](const Patched &pt) { return pt.from == i->first; });
+                i = copies.erase(i);
             }
         }
         send_drawn(*s.gx, true), skipping = holding;
