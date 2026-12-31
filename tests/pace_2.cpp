@@ -21,6 +21,7 @@ int main() {
         std::normal_distribution<double> bell;
         std::uniform_real_distribution<double> any;
         Pace pace(SECOND);
+        pace.may_follow = true;
         double t = 0, taken = -1e9, first = 0;
         std::deque<double> ready, told;  // pictures the screen hasn't taken, and its times that nobody has heard of yet
         const auto takes = [&](double r) {  // each stays a sixtieth, but on one that waits, which has its own shortest time

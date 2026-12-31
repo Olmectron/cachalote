@@ -152,7 +152,9 @@ struct Pace {
         return began = std::max(begins, now), begins;
     }
     // All of this is only to be there just in time. If a program that has time to spare goes slower for it, the screen isn't as it's taken to be (one that
-    // shows each picture when it comes says nothing of when the next one can be): fields begin by a clock of their own, then, sixty a second
+    // shows each picture when it comes says nothing of when the next one can be): fields begin by a clock of their own, then, sixty a second.
+    // Only where the screen may be such a one, the Switch 2: `may_follow`. On a Switch nothing of this is looked at
+    bool may_follow = false;
     std::atomic<bool> given_up = false;
     // What was measured since the last time it was asked: from a picture's beginning to the screen, in ticks; how many were late; and how many others were
     // before each
@@ -167,6 +169,7 @@ struct Pace {
 
 private:
     void trust(Ticks now, Ticks wait) {
+        if (!may_follow) return;
         waits += wait;
         if (++fields < 60) return;
         const Ticks took = now - counted, own = took - waits;

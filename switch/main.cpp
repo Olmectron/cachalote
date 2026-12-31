@@ -287,7 +287,7 @@ void start() {
     if (R_FAILED(rc = gsvSyncAllocateSlot(&sync, &slot))) return gsvSyncClose(&sync), LOG("[pace] no room for the screen's times: %08x\n", rc);
     if (R_FAILED(rc = gsvSyncCreateEvent(&sync, slot, &event, true))) return gsvSyncFreeSlot(&sync, slot), gsvSyncClose(&sync), LOG("[pace] no event for the screen's times: %08x\n", rc);
     leventInit(&more, false, true), put = taken = 0;
-    begin(), run(watch);
+    begin(), pace->may_follow = true, run(watch);
     g_screen_gives = [](const GsvNativeSync &s) {
         const u32 there = put - taken;  // (one of them is the one on the screen)
         given[put % 8] = s, put++, leventSignal(&more);

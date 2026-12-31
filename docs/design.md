@@ -407,7 +407,7 @@ fields to 16 in one, 3 to 4, 4 to 6.
 - **The Switch 2's own screen can wait for the pictures** (a refresh that varies), and does unless a window says no. Its times are then the program's, and the program went by them: each field one and a half of
   what it took the screen's times to be, thirty five to forty a second with a millisecond of work in each. The window says no now. And a picture's place there isn't free until the service gets to it: how
   many are waiting is told by those the screen hasn't left yet, less the one that's on it. If all of this still holds back a program with time to spare, two seconds in a row (eight, if by little), fields go by a clock
-  of their own (`Pace::trust`, and `[pace]` in the log says so). `tests/pace_2.cpp` has such screens
+  of their own (`Pace::trust`, and `[pace]` in the log says so); only on this console. `tests/pace_2.cpp` has such screens
 
 A European program has fifty fields a second and the screen sixty pictures: `present` holds such a program to its own pace, on the clock. There's never a queue then.
 
