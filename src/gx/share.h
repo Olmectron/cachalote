@@ -39,6 +39,7 @@ struct Share {
         work[added++ % MOST] = v, weight += v.count + 8;
         if (weight > 600) publish();
     }
+    bool one() { return ready.load(std::memory_order_acquire) != taken.load(std::memory_order_acquire) && some(); }  // a few of them, by whoever has nothing to do
     void all() {  // until all are read
         if (!busy()) return;
         publish();
@@ -50,16 +51,22 @@ private:
     const Run run;
     void *const with;
     Vertices work[MOST];
-    u32 added = 0, weight = 0;
-    std::atomic<u32> ready{0}, taken{0}, done{0};
+    // (what one core writes at each primitive or bite, away from what the other does)
+    alignas(64) u32 added = 0;
+    u32 weight = 0;
+    std::atomic<u32> ready{0};
     std::atomic<bool> asleep{false};
-    std::thread thread;
+    alignas(64) std::atomic<u32> taken{0};
+    std::atomic<u32> done{0};
+    alignas(64) std::thread thread;
     std::mutex mutex;
     std::condition_variable wake;
     bool over = false;
     void publish() {
         weight = 0, ready.store(added);
-        if (asleep.load()) { std::unique_lock l(mutex); wake.notify_all(); }
+        if (!asleep.load()) return;
+        { std::lock_guard l(mutex); }  // (now it's waiting, or awake again: and it doesn't wake to a mutex that's taken)
+        wake.notify_one();
     }
     bool some() {
         u32 a = taken.load();

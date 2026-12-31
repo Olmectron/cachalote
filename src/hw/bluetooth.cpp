@@ -194,8 +194,9 @@ void Ipc::bt_tick(System &s) {
     for (u32 k = 0; k < 4; k++) {
         Remote &r = bt.remotes[k];
         WiiPad now;
-        now.sensing = r.woken;
+        now.sensing = r.woken, r.unseen = r.camera_on && (r.mode == 0x33 || r.mode == 0x36 || r.mode == 0x37 || r.mode > 0x3D) ? 0 : r.unseen + 1, now.blind = r.unseen > 200;
         if (s.host.wii_pad) s.host.wii_pad(k, now);
+        if (s.host.feel) remote_feels(s, k);
         if (r.wait) { r.wait--; continue; }
         switch (r.state) {
             case Remote::AWAY:

@@ -20,10 +20,15 @@
 #include "../../src/icon/package.h"
 #include "../../src/icon/seen.h"
 #include "../../src/input/link.h"
+#include "../../src/louder.h"
+#include "../../src/places/places.h"
 #include "../../src/version.h"
 #include "../../switch/heap.h"
 #include "../../switch/memory.h"
+#include "../../switch/feel.h"
+#include "../../switch/mic.h"
 #include "../../switch/pads.h"
+#include "../../switch/places.h"
 #include "../about.h"
 #include "../ax.h"
 #include "../cafe.h"
@@ -165,7 +170,8 @@ void work(void *) {
 bool start() {
     ueventCreate(&more, true), ueventCreate(&done, true);
     if (!(painter = new_dk_painter(nwindowGetDefault(), k_ours))) return false;
-    g_painter = painter, painter->rests = &resting, g_gpu_elsewhere = say, g_gpu_time = plat_ticks, painter->sheet = g_said.count("sheet"), painter->tell = g_said.count("tell"), painter->laps = g_said.count("laps") ? atoi(g_said["laps"].c_str()) : 0;
+    g_painter = painter, painter->rests = &resting, g_gpu_elsewhere = say, g_gpu_time = plat_ticks, painter->sheet = g_said.count("sheet"), painter->tell = g_said.count("tell"), painter->laps = g_said.count("laps") ? atoi(g_said["laps"].c_str()) : 0,
+    painter->slow = g_said.count("slow") ? atof(g_said["slow"].c_str()) : 0;
     // (before the program's own thread: who has a lock the painter waits for gets the painter's priority, and on the program's core, with the same as the
     // program, it would never have its turn)
     if (R_FAILED(threadCreate(&thread, work, nullptr, nullptr, 0x100000, g_threads == 3 ? 0x2D : 0x2B, 1))) return false;
@@ -218,7 +224,7 @@ void plat_chip_wait(u32 done) { while ((s32)(g_chip_done.load(std::memory_order_
 namespace sound {
 constexpr u32 RING = 1 << 13, PART = 480;
 s16 ring[2][RING][2];
-std::atomic<u32> head[2], tail[2], dry, full, which, there;  // which: the one that's heard here; there: on the other console
+std::atomic<u32> volume, head[2], tail[2], dry, full, which, there;  // which: the one that's heard here; there: on the other console
 std::atomic<bool> on;
 alignas(0x1000) u8 parts[4][0x1000];
 NxThread thread;
@@ -239,6 +245,7 @@ void play(void *) {
         else memset(to, 0, PART * 4);
         if (ready) tail[w] += PART;
         tail[!w] = head[!w].load();  // (the other's isn't heard)
+        louder(to, 2 * PART, volume);
         armDCacheFlush(to, PART * 4), audoutAppendAudioOutBuffer(free_one);
     }
 }
@@ -269,6 +276,7 @@ void plat_film_starts() { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 7), svcSetT
 void plat_link_starts(bool ears) { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1), svcSetThreadPriority(CUR_THREAD_HANDLE, ears ? 0x2B : 0x2D); }  // (with the painter, as in switch/main.cpp)
 static Players g_players;
 static Options g_options;
+std::atomic<u32> g_vsync{1};                                   // (Options::vsync: the painter looks at it at each picture)
 static std::string g_path;                                    // the game's
 static std::unique_ptr<amiibo::Reader> g_reader;
 static u32 g_linked;                                          // Options::link, as it was asked for last
@@ -327,17 +335,14 @@ static void next_layout(Options::Screens &c, Combo::Is asked, const char *where)
     if (asked == Combo::HELD) c.swapped ^= 1; else c = {(c.layout + 1) % Options::CAFE_LAYOUTS, c.layout + 1 > 1 && c.layout + 1 < Options::CAFE_LAYOUTS ? c.swapped : 0};
     show_layout(), note(0, where + screens::name(c)), g_note_left = 90, g_changed = true;
 }
-// Its controllers shake for the players whose the program's does
+// Its controllers shake for the players whose the program's does. Said once a field, as long as it lasts
 static void rumble(u32 who) {
     static u32 was;
-    static const struct { u32 style; s32 n; } k_styles[] = {{HidNpadStyleTag_NpadFullKey, 2}, {HidNpadStyleTag_NpadJoyDual, 2}, {HidNpadStyleTag_NpadJoyLeft, 1}, {HidNpadStyleTag_NpadJoyRight, 1}, {HidNpadStyleTag_NpadHandheld, 2}};
-    static HidVibrationDeviceHandle device[4][5][2];
-    static bool made;
-    if (!std::exchange(made, true)) for (u32 k = 0; k < 4; k++) for (u32 j = 0; j < 5; j++) hidInitializeVibrationDevices(device[k][j], k_styles[j].n, j == 4 ? HidNpadIdType_Handheld : (HidNpadIdType)k, (HidNpadStyleTag)k_styles[j].style);
-    for (u32 k = 0; k < 4; k++) if ((who ^ was) >> k & 1) {
-        const float much = who >> k & 1 ? .35f : 0;
-        const HidVibrationValue v[2] = {{much, 160, much, 320}, {much, 160, much, 320}};
-        for (u32 j = 0; j < 5; j++) if (j < 4 || k == g_options.controls.own) hidSendVibrationValues(device[k][j], v, k_styles[j].n);
+    const controls::Settings &c = g_options.controls;
+    for (u32 k = 0; k < 4; k++) if ((who | was) >> k & 1) {
+        Feel f;
+        if (who >> k & 1 && !g_options.still) f.motor(k_motor);
+        feel::put(k, f, pads::sides(k, c, c.of_cafe(k)), k == c.own);
     }
     was = who;
 }
@@ -369,6 +374,8 @@ static bool stop() {
         pads::update(), b = pads::anybody(), t.on = pads::touched(t.x, t.y), held = pads::leaving() ? held + 1 : 0;
         return appletMainLoop() && held <= k_leaves;
     };
+    h.holder = pads::who(g_options.controls, true, true, g_options.controls.linked);
+    h.holding = [&] { return pads::holding(h.holder, g_options.controls, g_options.controls.of_cafe(h.holder.player)); };
     const auto over = [](const u32 *px) {
         std::unique_lock l(chip::mutex);
         chip::wanted.w[2] = px ? 1280 : 0, chip::wanted.h[2] = 720, chip::wanted.whole[2] = chip::wanted.noted[2] = true;
@@ -377,7 +384,7 @@ static bool stop() {
     };
     const int asked = show_settings(h, g_options, g_path, true, true, g_cafe.name, [&](const u32 *px) { if (px) over(px); svcSleepThread(16000000); }, {}, true, {languages(), (int)g_language});
     over(nullptr), pads::linked = nullptr, g_changed = false;
-    use_link(), show_layout();
+    use_link(), show_layout(), mic::choose(g_options.microphone), g_vsync = g_options.vsync, sound::volume = g_options.volume;
     g_since += armGetSystemTick() - since, g_stopped = 0;
     if (asked == Menu::AGAIN) g_anew = true;
     return asked == Menu::LEAVE || g_anew;
@@ -436,6 +443,7 @@ static void tell_player() {
     const u64 t = armGetSystemTick(), second = armGetSystemTickFreq();
     if (g_note_left && !--g_note_left) note(0, "");
     if (g_link) if (const std::string w = g_link->said(); !w.empty()) note(0, w), g_note_left = 240;
+    if (std::string w; places::news(w)) note(0, w.empty() ? "" : w + " (Hold + and - to leave)"), g_note_left = w.empty() ? 0 : ~0u;
     if (nfp_looking() != looking && (looking = !looking) && (!told || t - told > 60 * second)) told = t, note(0, "It looks for an amiibo: hold it to the right stick, or to a Pro Controller's middle"), g_note_left = 300;
     if (g_cafe.fields % 30) return;
     const u32 now = chip::painter->times.pictures;
@@ -618,6 +626,7 @@ static std::string play(const std::string &path) {
     constexpr double FIELD = TICKS / 59.94;
     const u32 main_one = others::start(g_threads);
     double next = (double)now();
+    places::g_patience.seconds = 600;  // (a server that went away, a drive taken out: the game waits, and says for whom)
     while (!g_cafe.exited && g_cafe.fields < most && appletMainLoop()) {
         next += FIELD;
         if (const double t = (double)now(); t > next + 4 * FIELD) next = t;  // (too late to make up for)
@@ -634,13 +643,13 @@ static std::string play(const std::string &path) {
             if (g_cafe.fields == from) prof::start(); else if (g_cafe.fields == from + 1500) prof::stop(g_cafe.code);
         }
     }
-    others::stop(), prof::stop(g_cafe.code), rumble(0), films_over();
+    places::g_patience.seconds = 0, others::stop(), prof::stop(g_cafe.code), rumble(0), films_over();
     g_amiibos = nullptr, g_reader.reset();
     if (g_linked) chip::say(5, 0, 0);
     if (g_changed) g_options.save(settings_file(front_host(), path));
     LOG("[end] field %llu, %s %s\n", (unsigned long long)g_cafe.fields, g_cafe.exited ? "the program ended" : "left", g_cafe.why.c_str());
     if (!g_cafe.why.empty()) tell_threads();
-    scribe::stop(), sound::stop(), chip::stop(g_cafe.seen && g_cafe.fields > 600 ? path : ""), g_link.reset(), switch_sockets_close();
+    scribe::stop(), sound::stop(), chip::stop(g_cafe.seen && g_cafe.fields > 600 ? path : ""), g_link.reset();
     return g_cafe.why;
 }
 
@@ -662,16 +671,16 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     std::string path, why;
-    for (const std::string &a : args) { const size_t e = a.find('='); if (e != a.npos && e < 8 && a[0] != '/') g_said[a.substr(0, e)] = a.substr(e + 1); else path = a; }
+    for (const std::string &a : args) { const size_t e = a.find_first_of("=:/"); if (e != a.npos && e < 8 && a[e] == '=') g_said[a.substr(0, e)] = a.substr(e + 1); else path = a; }
     for (const auto &[name, value] : g_said) if (isupper((u8)name[0])) setenv(name.c_str(), value.c_str(), 1);  // (what the tests on a PC ask for by their environment)
     if (const auto f = g_said.find("cores"); f != g_said.end()) g_threads = std::clamp(atoi(f->second.c_str()), 1, 3);
     g_count_calls = g_said.count("calls"), g_days = atoi(g_said["days"].c_str());
-    nvInitialize(), pads::start(), pads::sensors(true);
+    nvInitialize(), pads::start(), pads::sensors(true), places::devices(k_home);
     if (path.empty()) why = "This is the part of Cachalote that runs Wii U games: open one in Cachalote's list.";
     else if (!memory::open(true)) why = "There isn't enough memory here. Open the homebrew menu over a game (hold R while it starts), not from the album.";
     else if (!memory::open_code(k_code)) why = "This system gives no memory for code.";
-    else mkdir((k_home + "/settings").c_str(), 0777), ui::g_font = front_host().font, ask_language(), g_options = options_of(front_host(), g_path = path, true), g_language = g_options.language ? g_options.language - 1 : language::console, why = play(path);
-    memory::close_code(), memory::close();
+    else mkdir((k_home + "/settings").c_str(), 0777), ui::g_font = front_host().font, ask_language(), g_options = options_of(front_host(), g_path = path, true), g_language = g_options.language ? g_options.language - 1 : language::console, mic::choose(g_options.microphone), g_vsync = g_options.vsync, why = play(path);
+    mic::leave(), feel::leave(), places::let_go(), switch_sockets_close(), memory::close_code(), memory::close();
     if (!why.empty()) LOG("%s: %s\n", path.c_str(), why.c_str()), tell(why);
     const std::string back = g_said["back"];
     if (g_anew && argc > 0 && appletMainLoop() && envHasNextLoad())

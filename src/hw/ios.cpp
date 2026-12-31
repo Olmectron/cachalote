@@ -14,6 +14,8 @@ void System::Ipc::boot_state(System &s) {
     // (what the shop sold says which system it wants in its list, and stops if another one runs)
     const u32 version = (s.disc && s.disc->installed ? be32(&s.disc->installed->list[0x188]) & 0xFF : 80) << 16 | 5663;
     w(0x3140, version), w(0x3144, 0x00030310), w(0x3148, 0x93600000), w(0x314C, 0x93620000), w(0x3158, 0x0000FF16), w(0x3188, version);
+    // (and which program it is, from a disc or installed: some see by it which region they're of)
+    if (s.disc) w(0x3180, be32((const u8 *)s.disc->id)), w(0x3184, s.disc->installed ? 0x81000000 : 0x80000000);
 }
 u32 System::Ipc::read(System &, u32 r) {
     if (r == 0x24) return 0x02020000;  // (GPIO)
@@ -60,7 +62,7 @@ std::vector<u8> System::Ipc::about(System &s, u64 from) {
 void System::Ipc::restart(System &s, u32 version) {
     LOG("[ios] the system starts again: %u\n", version);
     for (const Reading &r : reading) s.worker.wait(r.job);
-    reading.clear(), replies.clear(), devices.clear(), contents.clear(), bt = {};
+    reading.clear(), replies.clear(), devices.clear(), contents.clear(), bt = {}, usb = {}, s.at[E_USB] = NEVER, usb_look(s);
     starting = version, s.schedule(E_IPC, s.hz() / 20);
 }
 void System::Ipc::event(System &s) {
@@ -81,7 +83,7 @@ void System::Ipc::event(System &s) {
 // (a drive's time, though a quick one's: the reading goes on meanwhile, and the program with it)
 void System::Ipc::disc_next(System &s) { s.schedule(E_DISC, s.hz() / 5000 + (u64)reading.front().bytes * s.hz() / ((s.disc_when_read ? 96 : 24) << 20)); }
 void System::Ipc::disc_event(System &s) {
-    if (s.disc_when_read && !s.worker.ended(reading.front().job)) return s.schedule(E_DISC, s.hz() / 5000);
+    if (s.disc_when_read && !s.worker.ended(reading.front().job)) return s.drive_waits(reading.front().job);
     const Reading r = reading.front();
     reading.pop_front();
     s.worker.wait(r.job);
@@ -109,6 +111,7 @@ void System::Ipc::request(System &s, u32 a) {
         u32 n = 0;
         while (devices.count(n)) n++;
         for (const char *k : known) if (name == k) return devices[n] = {name}, answer(s, a, n);
+        if (!name.compare(0, 12, "/dev/usb/oh0") || name == "/dev/usb/ven") if (usb_opens(name)) return devices[n] = {name}, answer(s, a, n);
         const s32 r = name.compare(0, 5, "/dev/") ? fs_open(n, name, a1) : -6;
         if (r < 0 && missing.insert(name).second) LOG("[ios] %s isn't here\n", name.c_str());  // (some ask for the same one all the time)
         return answer(s, a, r);
@@ -118,8 +121,15 @@ void System::Ipc::request(System &s, u32 a) {
     if (tell) LOG("[ios] %08x, field %u: %s: %u, %x %x %x %x %x\n", a, s.frames, it == devices.end() ? "?" : it->second.name.c_str(), cmd, a0, a1, a2, a3, a4);
     if (it == devices.end()) return answer(s, a, -4);
     const std::string &d = it->second.name;
-    if (cmd == 2) return devices.erase(it), answer(s, a, 0);
+    if (cmd == 2) {
+        if (d.compare(0, 9, "/dev/usb/") == 0) usb_closed(s, d);
+        return devices.erase(it), answer(s, a, 0);
+    }
     if (it->second.file) return answer(s, a, fs_file(s, it->second, cmd, a0, a1, a3, a4));
+    if (s32 result; !d.compare(0, 9, "/dev/usb/") && d != "/dev/usb/oh1/57e/305") {
+        if (usb_request(s, d, a, m, result)) answer(s, a, result, 500);
+        return;
+    }
     if (cmd == 7) {  // vectors: a1 in, a2 out, at a3: address and length each
         auto vec = [&](u32 k) { const u8 *v = ram(a3 + 8 * k, 8); return std::pair<u32, u32>{be32(v), be32(v + 4)}; };
         // Another program is started. If it's another version of the system itself, this one goes on, without an answer but with everything it had open
@@ -233,7 +243,7 @@ s32 System::Ipc::es(System &s, u32 what, u32 ins, u32, const std::function<std::
         case 0x1D: { const u32 p = vec(1).first; if (s.is_ram(p, 32)) snprintf((char *)s.ram(p), 32, "/title/%08x/%08x/data", title[0], title[1]); return 0; }
         case 0x0C: out(1, 0); return 0;
         case 0x12: out(1, 1); return 0;                                 // of any title, one ticket: what's asked for is there
-        case 0x13: { const auto [p, n] = vec(2); const u32 t = vec(0).first; if (n >= 0x18 && s.is_ram(p, n) && s.is_ram(t, 8)) memset(s.ram(p), 0, n), memcpy(s.ram(p) + 0x10, s.ram(t), 8); if (own && n >= 0xD8 && be32(s.ram(t)) == title[0] && be32(s.ram(t) + 4) == title[1]) memcpy(s.ram(p) + 4, &own->ticket[0x1D0], 0xD4); return 0; }
+        case 0x13: { const auto [p, n] = vec(2); const u32 t = vec(0).first; if (n >= 0x18 && s.is_ram(p, n) && s.is_ram(t, 8)) memset(s.ram(p), 0, n), memcpy(s.ram(p) + 0x10, s.ram(t), 8); if (own && n >= 0xD8 && s.is_ram(p, n) && s.is_ram(t, 8) && be32(s.ram(t)) == title[0] && be32(s.ram(t) + 4) == title[1]) memcpy(s.ram(p) + 4, &own->ticket[0x1D0], 0xD4); return 0; }
         case 0x0E: out(0, 0); return 0;
         case 0x39: out(ins, about(s, 0).size()); return 0;
         case 0x3A: { const std::vector<u8> t = about(s, 0); const auto [p, n] = vec(ins); if (s.is_ram(p, n)) memcpy(s.ram(p), t.data(), std::min<size_t>(n, t.size())); return 0; }

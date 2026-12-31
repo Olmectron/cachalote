@@ -11,7 +11,6 @@
 #include "h264.h"
 
 u32 assembled(const u32 *code, size_t n, std::initializer_list<u32> calls);
-void go_to(Cpu &c, u32 pc);
 void gpu_changed(u32 at, u32 size);
 void plat_film_starts();  // one of those threads: where it runs
 extern bool g_quick;

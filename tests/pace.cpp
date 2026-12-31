@@ -20,6 +20,7 @@ struct Case {
     double slow = 0;                       // and this much more, and less, in turns of four seconds
     double tail = 0;                       // one in 25 takes longer, by this much in the middle: many by little, few by much
     int rests = 0;                         // so many fields of each three times as many with half the work: a pause, a menu
+    double cheap = 0, cheap_chip = 0;      // a program that draws thirty a second: the work and the chip's time of every other field, which only shows it again
 };
 static const Case k_cases[] = {
     {"light, as soon as it can", 60, 4, 0.5, 2, 2, 0, 0, 0, 0, 0}, {"light", 60, 4, 0.5, 2, 2, 0, 0, 0, 10, 0}, {"light, a hasty screen", 60, 4, 0.5, 2, 2, 0, 0, 2, 11, 10},
@@ -29,8 +30,15 @@ static const Case k_cases[] = {
     {"full, as soon as it can", 60, 15.6, 0.5, 9, 12, 0, 0, 0, 0, 0, 1.5}, {"full", 60, 15.6, 0.5, 9, 12, 0, 0, 0, 60, 10, 1.5}, {"full, in long turns", 60, 15.8, 1, 9, 12, 40, 6, 0, 60, 12, 1},
     {"too much, as soon as it can", 60, 19, 0.5, 9, 10, 0, 0, 0, 0, 0}, {"too much", 60, 19, 0.5, 9, 10, 0, 0, 0, 60, 1700},
     {"too much for the chip, as soon as it can", 60, 4, 0.5, 3, 31, 0, 0, 0, 0, 0}, {"too much for the chip", 60, 4, 0.5, 3, 31, 0, 0, 0, 60, 9900}, {"nearly", 60, 4, 0.5, 3, 15.6, 0, 0, 0, 30, 20},
+    {"a bit too much for it", 60, 9, 0.5, 4, 16.9, 0, 0, 0, 60, 260}, {"more", 60, 9, 0.5, 4, 17.3, 0, 0, 0, 60, 560}, {"and more", 60, 9, 0.5, 4, 18, 0, 0, 0, 60, 1000},
+    {"a tenth too much", 60, 9, 0.5, 4, 18.7, 0, 0, 0, 60, 1500}, {"a fifth", 60, 9, 0.5, 4, 20, 0, 0, 0, 60, 2400}, {"a third", 60, 9, 0.5, 4, 22.2, 0, 0, 0, 60, 3900},
     {"a fight", 60, 11.5, 0.5, 5.5, 7.5, 0, 0, 0, 30, 8, 0.5, 1.5}, {"a fight with pauses", 60, 11.5, 0.5, 5.5, 7.5, 0, 0, 0, 30, 8, 0.5, 1.5, 700},
     {"a fight with loads", 60, 11.5, 0.5, 5.5, 7.5, 1500, 16, 0, 36, 16, 0.5, 1.5}, {"menus", 60, 4, 0.3, 2, 3, 700, 14, 0, 13, 20},
+    {"thirty a second", 60, 12, 0.4, 5, 10, 0, 0, 0, 40, 10, 0, 0, 0, 3, 1}, {"thirty, most of the chip", 60, 12, 0.4, 5, 26, 0, 0, 0, 60, 60, 0, 0, 0, 3, 1},
+    {"thirty, nearly all of it", 60, 12, 0.4, 5, 30, 0, 0, 0, 60, 120, 0, 0, 0, 3, 1}, {"thirty, all but a bit", 60, 19, 0.6, 5, 32, 0, 0, 0, 60, 120, 0, 0, 0, 1, 0.8},
+    {"thirty, too much for the chip", 60, 12, 0.4, 5, 34, 0, 0, 0, 80, 900, 0, 0, 0, 3, 1},
+    {"thirty, much work", 60, 28, 0.6, 8, 8, 0, 0, 0, 60, 60, 0, 0, 0, 2.6, 1}, {"thirty, too much work", 60, 33, 0.6, 8, 8, 0, 0, 0, 70, 1000, 0, 0, 0, 2.6, 1},
+    {"thirty, more", 60, 36, 0.6, 8, 8, 0, 0, 0, 70, 1900, 0, 0, 0, 2.6, 1}, {"thirty, work and chip", 60, 24, 0.6, 9, 26, 0, 0, 0, 80, 100, 0, 0, 0, 3, 1},
     {"a light one with a tail", 60, 5, 0.4, 2.5, 4, 0, 0, 0, 18, 8, 0.5, 1.5},
 };
 int main() {
@@ -57,20 +65,33 @@ int main() {
         };
         const auto tell_until = [&](double now) { for (; when(told) + 0.1 * MS <= now; told++) if (any(dice) > 0.002) pace.screen(when(told) + any(dice) * 0.1 * MS); };
         for (u32 number = 1; number < 12000; number++) {
+            const bool cheap = c.cheap && number % 2;
+            const double each_work = cheap ? c.cheap : c.work, each_chip = cheap ? c.cheap_chip : c.chip, each_paint = cheap ? 0.4 : c.paint;
             const double much = c.rests && number / c.rests % 3 == 2 ? 0.5 : 1;
             tell_until(t);
             if (const u64 at = c.most_ms ? pace.next(number, t) : 0; at > t) t = at;
             tell_until(t);
-            const double began = t, stood = std::max(t, painter - each), done = stood + MS * (std::max(0.5, much * c.work + c.wavers * bell(dice) + c.slow * std::sin(number * 6.283 / 240) + (c.tail && any(dice) < 0.04 ? c.tail * long_one(dice) : 0)) + (c.every && number % c.every == 0 ? c.more : 0));
-            // the painter begins halfway, needs one of three places to paint on, and can't end before the program
-            const double from = std::max((began + done) / 2, painter);
-            double got = from;
+            const double began = t, stood = std::max(t, painter - each), done = stood + MS * (std::max(0.5, much * each_work + c.wavers * bell(dice) + c.slow * std::sin(number * 6.283 / 240) + (c.tail && any(dice) < 0.04 ? c.tail * long_one(dice) : 0)) + (c.every && number % c.every == 0 ? c.more : 0));
+            // the painter begins halfway and can't end before the program; then it needs one of three places to show the picture in. The chip goes on with
+            // the scene meanwhile, and its last part is the showing
+            const double from = std::max((began + done) / 2, painter), scene = std::max(from + much * each_paint * MS, done + 0.3 * MS), show = std::min(0.9, each_chip / 2) * MS;
+            double got = scene;
             for (screen_until(got); waiting.size() > 1; screen_until(got)) got = std::max(when(time), got + 0.01 * MS);
-            painter = std::max(got + much * c.paint * MS, done + 0.3 * MS), chip = std::max(painter - c.paint * MS / 2, chip) + c.chip * MS;
+            painter = got + 0.1 * MS, chip = std::max(painter, std::max(scene - each_paint * MS / 2, chip) + each_chip * MS - show) + show;
             screen_until(painter), tell_until(painter);
             const u32 before = waiting.size();
             waiting.push_back({number, began, chip, painter});
-            pace.done({number, (u64)began, (u64)painter, (u64)std::max(chip, painter), (u64)std::max(painter + c.chip * MS / 2, painter - c.paint * MS / 2 + c.chip * MS), (u64)(c.chip * MS), (u64)(got - from + (stood - began)), before});
+            Sent sent{number, (u64)began, (u64)painter, (u64)std::max(chip, painter), (u64)std::max(painter + show, scene - each_paint * MS / 2 + each_chip * MS), (u64)(each_chip * MS), (u64)(got - scene + (stood - began)), before};
+            if (c.cheap) {  // (as the painter tells it: what those of its kind took, for this one, and the mean of all)
+                const double mean = (c.chip + c.cheap_chip) / 2 * MS;
+                sent.chip = (u64)mean, sent.even = false;
+#ifdef BY_MEANS
+                sent.ready = (u64)std::max(painter + mean / 2, chip + (mean - each_chip * MS)), sent.alone = (u64)std::max(painter + mean / 2, painter - each_paint * MS / 2 + mean);
+#else
+                sent.own = (u64)(each_chip * MS);
+#endif
+            }
+            pace.done(sent);
             t = done;
         }
         const Pace::Told says = pace.told();

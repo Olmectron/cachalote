@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 #include "paint.h"
@@ -177,7 +178,7 @@ struct Gl : Painter {
     }
 
     // ---- programs
-    u32 program(const Shader &s) override {
+    u32 program(const Shader &s, u64) override {
         std::string first = k_first;
         const u32 blocks = s.stage == STAGE_VS ? 0 : s.stage == STAGE_PS ? 16 : 40, textures = s.stage == STAGE_VS ? 0 : s.stage == STAGE_PS ? 16 : 32;
         char t[300];
@@ -197,6 +198,28 @@ struct Gl : Painter {
         return programs[next] = p, next++;
     }
     bool ready(u32) override { return true; }
+    // Three corners of a rectangle, to its four: the one between the other two is where the longest side isn't
+    std::map<std::vector<u32>, u32> rects_of;
+    u32 rects(const u32 *r) {
+        std::set<u32> given;
+        for (u32 k = 0; k < (r[R_PS_IN_CONTROL_0] & 63); k++) if (const u32 s = r[R_PS_INPUT + k] & 255; s != 255) given.insert(s & 31);
+        const std::vector<u32> key(given.begin(), given.end());
+        if (const auto f = rects_of.find(key); f != rects_of.end()) return f->second;
+        Shader s;
+        std::string a, b;
+        for (u32 k : key) {
+            const std::string n = std::to_string(k), i = "i" + n;
+            a += "layout(location=" + n + ") in vec4 " + i + "[];\nlayout(location=" + n + ") out vec4 o" + n + ";\n", b += "\t\to" + n + " = " + i + "[0] * w.x + " + i + "[1] * w.y + " + i + "[2] * w.z;\n";
+        }
+        s.stage = STAGE_GS;
+        // (each corner is a sum of the three, by what's one or none of each: with an array read by a number that's worked out, the PC's drawing by software gives nothing)
+        s.glsl = "in gl_PerVertex { vec4 gl_Position; float gl_PointSize; } gl_in[];\nout gl_PerVertex { vec4 gl_Position; float gl_PointSize; };\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices = 4) out;\n" + a +
+                 "void main() {\n\tvec4 p = gl_in[0].gl_Position / gl_in[0].gl_Position.w, q = gl_in[1].gl_Position / gl_in[1].gl_Position.w, r = gl_in[2].gl_Position / gl_in[2].gl_Position.w;\n"
+                 "\tvec3 d = vec3(distance(q.xy, r.xy), distance(p.xy, r.xy), distance(p.xy, q.xy));\n"
+                 "\tvec3 c = d.x >= d.y && d.x >= d.z ? vec3(1, 0, 0) : d.y >= d.z ? vec3(0, 1, 0) : vec3(0, 0, 1), e = c.x > 0. ? vec3(0, 1, 0) : vec3(1, 0, 0);\n"
+                 "\tfor (int n = 0; n < 4; n++) {\n\t\tvec3 w = n == 0 ? c : n == 1 ? e : n == 2 ? vec3(1) - c - e : vec3(1) - 2. * c;\n\t\tgl_Position = p * w.x + q * w.y + r * w.z;\n" + b + "\t\tEmitVertex();\n\t}\n\tEndPrimitive();\n}\n";
+        return rects_of[key] = program(s, 0);
+    }
 
     // ---- what's drawn on
     GLuint frame(const Drawing::To *color, u32 n, const Drawing::To &depth) {
@@ -343,12 +366,12 @@ struct Gl : Painter {
         // faces
         const u32 m = r[R_SC_MODE];
         glFrontFace(m >> 2 & 1 ? GL_CW : GL_CCW);
-        if (m & 3) glEnable(GL_CULL_FACE), glCullFace((m & 3) == 3 ? GL_FRONT_AND_BACK : m & 1 ? GL_FRONT : GL_BACK); else glDisable(GL_CULL_FACE);
+        if (m & 3 && !d.rects) glEnable(GL_CULL_FACE), glCullFace((m & 3) == 3 ? GL_FRONT_AND_BACK : m & 1 ? GL_FRONT : GL_BACK); else glDisable(GL_CULL_FACE);
         static const GLenum k_fill[4] = {GL_POINT, GL_LINE, GL_FILL, GL_FILL};
         glPolygonMode(GL_FRONT_AND_BACK, m >> 3 & 3 ? k_fill[m >> 5 & 3] : GL_FILL);
         if (m >> 11 & 3) glEnable(GL_POLYGON_OFFSET_FILL), glPolygonOffset(real(R_OFFSET_FRONT) / 16, real(R_OFFSET_FRONT + 1)); else glDisable(GL_POLYGON_OFFSET_FILL);
         // what they read
-        glUseProgramStages(pipeline, GL_VERTEX_SHADER_BIT, programs[d.programs[0]]), glUseProgramStages(pipeline, GL_FRAGMENT_SHADER_BIT, programs[d.programs[1]]), glUseProgramStages(pipeline, GL_GEOMETRY_SHADER_BIT, d.programs[2] ? programs[d.programs[2]] : 0);
+        glUseProgramStages(pipeline, GL_VERTEX_SHADER_BIT, programs[d.programs[0]]), glUseProgramStages(pipeline, GL_FRAGMENT_SHADER_BIT, programs[d.programs[1]]), glUseProgramStages(pipeline, GL_GEOMETRY_SHADER_BIT, d.programs[2] ? programs[d.programs[2]] : d.rects ? programs[rects(r)] : 0);
         for (u32 n = 0; n < 3; n++) {
             const u32 blocks = n == 2 ? 40 : n * 16;
             for (u32 k = 0; k < 16; k++) if (d.block_mask[n] >> k & 1) glBindBufferRange(GL_UNIFORM_BUFFER, blocks + k, d.blocks[n][k].at.buffer, d.blocks[n][k].at.at, d.blocks[n][k].size);

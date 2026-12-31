@@ -45,6 +45,7 @@ extern "C" void uam_free(void *data);
 extern "C" const char *uam_id(void);
 #endif
 
+extern std::atomic<u32> g_vsync;  // Options::vsync (main.cpp)
 void log_now();  // main.cpp
 namespace {
 u64 fnv(const void *p, size_t n, u64 h = 14695981039346656037ull) {
@@ -379,7 +380,7 @@ struct DkPainter final : ScreenPainter {
             u64 sum = 0;
             for (u32 k = 0; k < PARTS && s.times[4 * k + 3]; k++) if (const u64 a = std::max(s.times[4 * k + 1], last_end), b = s.times[4 * k + 3]; b > a) sum += b - a, last_end = b;
             const u64 ns = dkTimestampToNs(sum);
-            times.chip += ns;
+            times.chip += ns, last_chip = ns / 1e6f;
             float &t = took[s.less];
             const float ms = std::max(ns / 1e6f, s.work);
             t += (std::min(ms, 50.f) - t) * (t ? .05f : 1.f);
@@ -496,6 +497,7 @@ struct DkPainter final : ScreenPainter {
         const u32 ew = std::min(w, blocks ? (real_w + 3) / 4 : real_w), eh = std::min(h, blocks ? (real_h + 3) / 4 : real_h), bytes = format_bits(i.k.format) / 8;
         const Data d = data(ew * eh * bytes, 256);
         if (!d.mem) return;
+        filled_bytes += ew * eh * bytes;
         for (u32 y = 0; y < eh; y++) memcpy(d.cpu + y * ew * bytes, rows + y * stride, ew * bytes);
         const DkImageView v = plain_view(i, level, slice);
         const DkCopyBuf b = {d.gpu, ew * bytes, ew * bytes * eh};
@@ -635,7 +637,59 @@ struct DkPainter final : ScreenPainter {
         else makers.ask(&p->part);
         return programs[next] = std::move(p), next++;
     }
-    u32 program(const Shader &s) override {
+    // What each of the game's own became, by all that its text depends on: another time it needn't be written, some ms of each, only to find what's known
+    struct Became {
+        u64 key, id; u32 stage, blocks[16], constants, outputs; u8 discards, count; Shader::Tex textures[24]; u32 sum;
+        u32 right() const { return fnv(this, offsetof(Became, sum)); }
+    };
+    std::unordered_map<u64, Became> became;
+    std::vector<Became> owed;  // to the card
+    std::string became_file;
+    struct Writing { NxThread t; std::vector<Became> what; std::string file; } *writing = nullptr;
+    void open_became(const std::string &file) {
+        if (getenv("FRESH")) return;
+        const std::string how = std::string(uam_id()) + shader_texts() + __DATE__ __TIME__;  // (with another build they may be written otherwise)
+        const u64 ours = fnv(how.data(), how.size());
+        became_file = file;
+        u64 head = 0;
+        Became b;
+        size_t good = 0;
+        FILE *f = open_file(file.c_str(), "rb");
+        if (f && fread(&head, 8, 1, f) == 1 && head == ours) for (good = 8; fread(&b, sizeof b, 1, f) == 1 && b.sum == b.right(); good += sizeof b) became[b.key] = b;
+        if (f) fclose(f);
+        if (!good) { if ((f = fopen(file.c_str(), "wb"))) fwrite(&ours, 8, 1, f), fclose(f); }
+        else truncate(file.c_str(), good);  // (an end cut short goes)
+    }
+    void close_writing() { if (writing) threadWaitForExit(&writing->t), threadClose(&writing->t), delete writing, writing = nullptr; }
+    void write_owed(bool now) {  // by a thread of its own: the card takes its time
+        if (owed.empty() || became_file.empty()) return;
+        close_writing(), writing = new Writing{{}, std::move(owed), became_file}, owed = {};
+        const auto go = [](void *p) { Writing &w = *(Writing *)p; if (FILE *f = fopen(w.file.c_str(), "ab")) fwrite(w.what.data(), sizeof(Became), w.what.size(), f), fclose(f); };
+        if (!now && R_SUCCEEDED(threadCreate(&writing->t, go, writing, nullptr, 0x4000, 0x3B, 2))) return void(threadStart(&writing->t));
+        go(writing), delete writing, writing = nullptr;
+    }
+    u32 program_known(u64 key, Shader &s) override {
+        const auto f = became.find(key);
+        if (f == became.end() || laps > 1) return 0;
+        const Became &b = f->second;
+        u32 n = 0;
+        if (const auto x = same.find(b.id); x != same.end()) n = x->second;
+        else if (const auto k = known.find(b.id); k != known.end()) {
+            auto p = std::make_unique<Program>();
+            p->part.kind = b.stage == STAGE_VS ? 1 : b.stage == STAGE_GS ? 4 : 0, p->part.id = b.id, to_chip(*p, k->second);
+            same[b.id] = next, programs[next] = std::move(p), n = next++;
+        }
+        if (n) s.stage = b.stage, memcpy(s.blocks, b.blocks, sizeof b.blocks), s.constants = b.constants, s.outputs = b.outputs, s.discards = b.discards, s.textures.assign(b.textures, b.textures + b.count);
+        return n;
+    }
+    void keep_became(u64 key, u32 n, const Shader &s) {
+        if (!n || !s.wrong.empty() || s.textures.size() > std::size(Became{}.textures) || became.contains(key)) return;
+        Became b;
+        memset((void *)&b, 0, sizeof b);
+        b.key = key, b.id = programs[n]->part.id, b.stage = s.stage, memcpy(b.blocks, s.blocks, sizeof b.blocks), b.constants = s.constants, b.outputs = s.outputs, b.discards = s.discards, b.count = s.textures.size();
+        std::copy(s.textures.begin(), s.textures.end(), b.textures), b.sum = b.right(), became[key] = b, owed.push_back(b);
+    }
+    u32 program(const Shader &s, u64 key) override {
         std::string t = k_head;
         u32 mask = s.constants ? 1 << 15 : 0;
         for (u32 k = 0; k < 15; k++) mask |= (s.blocks[k] != 0) << k;
@@ -644,7 +698,8 @@ struct DkPainter final : ScreenPainter {
         if (p.registers != REGISTERS) put(PLACE, "n == 15 ? " + std::to_string(p.registers) + " : n");
         if (p.ours != 14) put("binding = 14", "binding = " + std::to_string(p.ours));
         for (const auto &h : k_helpers) if (s.glsl.find(h.name) != std::string::npos) t += h.text;
-        return add(s.stage == STAGE_VS ? 1 : s.stage == STAGE_GS ? 4 : 0, t + s.glsl);
+        const u32 n = add(s.stage == STAGE_VS ? 1 : s.stage == STAGE_GS ? 4 : 0, t + s.glsl);
+        return keep_became(key, n, s), n;
     }
     bool ready(u32 n) override {
         if (n < program_at.size() && program_at[n]) return true;
@@ -812,7 +867,9 @@ struct DkPainter final : ScreenPainter {
         dkCmdBufBindRenderTarget(cmd, &v, nullptr), told_targets = {}, told_targets.key[18] = ++own_count;
     }
     u32 own_count = 0;
-    u64 work_from = 0, rest_from = 0;
+    u64 work_from = 0, rest_from = 0, waited_from = 0, filled_bytes = 0;
+    float last_chip = 0;
+    u32 drawings_from = 0, compiled_from = 0;
     u32 seen() override {
         const auto on = [&](u32 k) { return layout.on[k] || (sharing && there.on[k]); };
         return on(0) | on(1) << 1 | (layout.on[0] && layout.on[1] && layout.box[1].w > layout.box[0].w ? 4 : 0);
@@ -874,11 +931,12 @@ struct DkPainter final : ScreenPainter {
         const DkCopyBuf b = {dkMemBlockGetGpuAddr(shared.mem), 0, 0};
         dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image), dkCmdBufCopyImageToBuffer(cmd, &v, &r, &b, 0), dkCmdBufSignalFence(cmd, &shared.fence, true), shared.busy = true;
     }
-    u32 crop_w = 0, crop_h = 0;
+    u32 crop_w = 0, crop_h = 0, turns = 1;
     void swap() override {
         TELL("swap\n");
         if (sharing) share();
         submit();  // (the chip goes on while a place on the screen is waited for)
+        if (turns != g_vsync) dkSwapchainSetSwapInterval(chain, turns = g_vsync), LOG("[dk] %s\n", turns ? "each picture waits for its turn" : "the last picture is what's shown");
         const u64 t0 = armGetSystemTick();
         const int n = dkQueueAcquireImage(queue, chain);
         times.waited += armGetSystemTick() - t0;
@@ -907,9 +965,14 @@ struct DkPainter final : ScreenPainter {
         if (laps) lap(8);
         // (its own work, too: what's passed but for its rest, and for waiting for the chip and the screen)
         const u64 now0 = armGetSystemTick(), rest = (rests ? rests->load(std::memory_order_relaxed) : 0) + times.waited;
+        if (const auto ms = [](u64 t) { return armTicksToNs(t) / 1e6; }; slow && ms(now0 - work_from) > slow)
+            LOG("[slow] picture %u: %.1f ms, %.1f of them with nothing to paint, %.1f waiting for the chip or the screen; %u drawings, %.2f MB of pictures, %u programs; the chip's last %.1f\n", times.pictures, ms(now0 - work_from),
+                ms(rest - rest_from - (times.waited - waited_from)), ms(times.waited - waited_from), times.drawings - drawings_from, filled_bytes / 1048576.0, times.compiled - compiled_from, last_chip);
+        waited_from = times.waited, drawings_from = times.drawings, compiled_from = times.compiled, filled_bytes = 0;
         slots[slot].less = less, slots[slot].work = armTicksToNs(now0 - work_from - (rest - rest_from)) / 1e6f, work_from = now0, rest_from = rest;
         slots[slot].busy = true, submit(&slots[slot].fence), dkQueuePresentImage(queue, chain, n);
         if (static bool said; !said && dkQueueIsInErrorState(queue)) said = true, LOG("[dk] the chip refused something\n");
+        if (times.pictures % 256 == 0) write_owed(false);
         times.pictures++, times.images_mb = heap.used >> 20, times.vertices_mb = lasting.used >> 20;
         next_slot();
     }
@@ -1035,7 +1098,7 @@ struct DkPainter final : ScreenPainter {
         }
         // faces
         const u32 m = r[R_SC_MODE];
-        if (r_faces.change({m, r[R_OFFSET_FRONT], r[R_OFFSET_FRONT + 1]})) {
+        if (r_faces.change({m | (u32)d.rects << 31, r[R_OFFSET_FRONT], r[R_OFFSET_FRONT + 1]})) {
             static const DkPolygonMode k_fill[4] = {DkPolygonMode_Point, DkPolygonMode_Line, DkPolygonMode_Fill, DkPolygonMode_Fill};
             DkRasterizerState rs;
             dkRasterizerStateDefaults(&rs), rs.depthClampEnable = 1;
@@ -1045,6 +1108,7 @@ struct DkPainter final : ScreenPainter {
                 rs.depthBiasEnableMask = 7;
                 if (t_bias.change({r[R_OFFSET_FRONT], r[R_OFFSET_FRONT + 1], 0})) dkCmdBufSetDepthBias(cmd, real(R_OFFSET_FRONT + 1), 0, real(R_OFFSET_FRONT) / 16);
             }
+            if (d.rects) rs.fillRectangleEnable = 1, rs.cullMode = DkFace_None, rs.polygonModeFront = rs.polygonModeBack = DkPolygonMode_Fill;  // (this chip knows them too)
             if (t_raster.change(rs)) dkCmdBufBindRasterizerState(cmd, &rs);
         }
         // which vertices
@@ -1117,7 +1181,7 @@ struct DkPainter final : ScreenPainter {
         DkSwapchainMaker w;
         dkSwapchainMakerDefaults(&w, dev, window, list, SCREENS);
         if (!(chain = dkSwapchainCreate(&w))) { ok = false; return; }
-        dkSwapchainSetSwapInterval(chain, 1);
+        dkSwapchainSetSwapInterval(chain, turns = g_vsync);
         DkSampler s;
         dkSamplerDefaults(&s), s.wrapMode[0] = s.wrapMode[1] = DkWrapMode_ClampToEdge, s_nearest = describe_sampler(s);
         s.minFilter = s.magFilter = DkFilter_Linear, s_linear = describe_sampler(s);
@@ -1125,13 +1189,14 @@ struct DkPainter final : ScreenPainter {
         fill_own(black, px, 1, 1);
         for (s32 y = 0; y < 32; y++) for (s32 x = 0; x < 32; x++) { const s32 far = (2 * x - 31) * (2 * x - 31) + (2 * y - 31) * (2 * y - 31); px[32 * y + x] = far < 500 ? 0xFFFFFFFF : far < 900 ? 0xFF202020 : 0; }
         fill_own(dot, px, 32, 32);
-        home = folder, open_pack(folder + (ORDERS ? "/shaders2.bin" : "/shaders.bin"));
+        home = folder, open_pack(folder + (ORDERS ? "/shaders2.bin" : "/shaders.bin")), open_became(folder + (ORDERS ? "/became2.bin" : "/became.bin"));
         const std::string head = "#version 450\n";
         v_full = add(true, head + k_full_v), f_show = add(false, head + k_show_f), f_over = add(false, head + k_over_f), f_copy = add(false, head + k_copy_f + "//\n"), f_depth = add(false, head + k_depth_f);
         for (const u32 x : {v_full, f_show, f_over, f_copy, f_depth}) if (!use(x)) ok = false;
     }
     ~DkPainter() override {
         if (pack) fclose(pack);
+        write_owed(true), close_writing();
         if (queue) dkQueueWaitIdle(queue), dkQueueDestroy(queue);
         if (chain) dkSwapchainDestroy(chain), nwindowSetTransform((NWindow *)window, 0);
         for (Slot &x : slots) if (x.cmd) dkCmdBufDestroy(x.cmd);

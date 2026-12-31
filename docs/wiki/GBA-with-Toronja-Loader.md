@@ -19,7 +19,7 @@ To have them all on one screen, with no other console: [on the screen](GBA-on-th
 
 ## Step by step
 
-**1. In Cachalote**, with the game running, **+ and − together**:
+**1. In Cachalote**, with the game running, **+ and − together**, then **+**:
 
 - *Controls*, the player who'll have the Advance: **Game Boy Advance, another console**
 - *Multiplayer*, **Game Boy Advances**: how they come, **Local wireless (LDN)** or **Local network**

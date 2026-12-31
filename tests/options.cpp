@@ -1,5 +1,5 @@
 // A game's options in their file, those of files from before, and where the screens go.
-// g++ -std=c++20 -O1 tests/options.cpp src/input/{options,controls}.cpp src/front/screens.cpp && ./a.out
+// g++ -std=c++20 -O1 tests/options.cpp src/input/{options,controls,mic}.cpp src/front/screens.cpp && ./a.out
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -19,12 +19,12 @@ int main() {
     {
         Options o;
         o.save("options-test.txt"), is(file().empty(), "as they come, nothing is written");
-        is(o.scale(false) == 1 && o.scale(true) == 2 && !o.plan(false).mask(), "chosen by itself, and no Advances");
-        o.handheld = 2, o.docked = 3, o.show_fps = o.show_stats = 1, o.controls.kind[1] = ADVANCE, o.controls.kind[2] = AWAY, o.cartridge[1] = "sdmc:/a folder/one = two.gba", o.layout[0] = 3, o.mirrored = 1, o.wireless = 0;
+        is(o.quarters(false) == 6 && o.quarters(true) == 8 && !o.plan(false).mask(), "chosen by itself, and no Advances");
+        o.handheld = 6, o.docked = 9, o.show_fps = o.show_stats = 1, o.controls.kind[1] = ADVANCE, o.controls.kind[2] = AWAY, o.cartridge[1] = "sdmc:/a folder/one = two.gba", o.layout[0] = 3, o.mirrored = 1, o.wireless = 0;
         o.save("options-test.txt");
         Options p;
         is(p.load("options-test.txt"), "it opens");
-        is(p.handheld == 2 && p.docked == 3 && p.show_fps && !p.show_size && p.show_stats && p.cartridge[1] == o.cartridge[1] && p.layout[0] == 3 && p.mirrored && !p.wireless, "they come back");
+        is(p.handheld == 6 && p.docked == 9 && p.show_fps && !p.show_size && p.show_stats && p.cartridge[1] == o.cartridge[1] && p.layout[0] == 3 && p.mirrored && !p.wireless, "they come back");
         const JoyPlan a = p.plan(false);
         is(a.mask(JoyPlan::HERE) == 2 && a.mask(JoyPlan::AWAY) == 4 && a.cartridge[1] == o.cartridge[1] && !a.wireless, "whose Advances are where");
         is(!p.plan(true).mask(), "none in a Wii's game");
@@ -32,7 +32,7 @@ int main() {
     {
         Options o;
         write_file("size = 3\ngba = 3\nlink = 1\n"), o.load("options-test.txt");
-        is(o.handheld == 3 && o.docked == 3 && o.link == 1 && o.plan(false).mask(JoyPlan::AWAY) == 3, "a file from before");
+        is(o.handheld == 12 && o.docked == 12 && o.link == 1 && o.plan(false).mask(JoyPlan::AWAY) == 3, "a file from before");
     }
     remove("options-test.txt");
     // each picture in the screen, with its own shape, and none over another unless it's one of the small ones over the game's corners

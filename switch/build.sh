@@ -11,12 +11,12 @@ if [ $TARGET = switch2 ]; then
     NX=$D/libounce; ARCH="$(sed -n 's/^SWITCH2_CPU[[:space:]]*:=[[:space:]]*//p' $NX/switch2_cpu.mk) -mtp=soft -fPIE"
     INC="-D__SWITCH2__ -DDK_GPU_AMPERE=1 -isystem $D/portlibs/switch2/include -isystem $NX/include -Ithird_party/drako3d/compat -Ithird_party/drako3d/include"
     DK=${DK:-build/libs2}; TARGET=switch2 bash switch/libs.sh $DK
-    LIBS="-Wl,--wrap=__nx_exit -L$D/portlibs/switch2/lib -L$D/portlibs/switch/lib -L$NX/lib third_party/uam2rt/uam2rt.o $DK/libdk.a -lglad -lEGL -lkaihen -lnx"  # (its own libEGL must be found first)
+    LIBS="-Wl,--wrap=__nx_exit -L$D/portlibs/switch2/lib -L$D/portlibs/switch/lib -L$NX/lib third_party/uam2rt/uam2rt.o $DK/libdk.a $DK/libdrive.a -lglad -lEGL -lkaihen -lnx"  # (its own libEGL must be found first)
 else
     NX=$D/libnx; ARCH="-march=armv8-a+crc+crypto+simd -mtune=cortex-a57 -mtp=soft -fPIE"
     INC="-I$NX/include -Ithird_party/deko3d/include"
     DK=${DK:-build/libs}; bash switch/libs.sh $DK
-    LIBS="-L$D/portlibs/switch/lib -L$NX/lib $DK/uam.o $DK/libdk.a -lglad -lEGL -lglapi -ldrm_nouveau -lnx"
+    LIBS="-L$D/portlibs/switch/lib -L$NX/lib $DK/uam.o $DK/libdk.a $DK/libdrive.a -lglad -lEGL -lglapi -ldrm_nouveau -lnx"
 fi
 FLAGS="$ARCH -std=gnu++20 -O2 -Wall -Wframe-larger-than=65536 -Wno-parentheses -Wno-unused-value -ffp-contract=off -ffunction-sections -fno-rtti -fno-exceptions -D__SWITCH__ $INC -I$D/portlibs/switch/include"
 THEIRS=

@@ -64,7 +64,7 @@ struct Finder {
             for (const std::string &f : files) if (!stop) add(own_picture(home + "/icons", f));
             std::string why;
             if (const auto d = stop || g.cafe ? nullptr : open_disc(g.path, home + "/common.key", why)) {
-                for (Shot &s : icon::of_saves(home + "/saves/" + d->id, *d)) add(std::move(s));
+                for (Shot &s : icon::of_saves(home, *d)) add(std::move(s));
                 Banner b;
                 if (!stop && read_banner(*d, b)) {
                     if (!b.picture.empty()) add({"The disc's own picture", 96, 32, b.picture, true, Shot::ICON});
@@ -232,7 +232,11 @@ std::vector<u32> Front::confirm_icon(ToHome &h, const Shot &s) {
         }
         h.moments.step(stage, *h.finder);
         if (!next() || in.down & B) return fresh = true, std::vector<u32>();
-        if (in.down & X && host.type) host.type(h.cut.name, "Its name in the HOME menu"), fresh = true, in.held = ~0u;
+        if (in.down & X && host.type) {
+            std::string name = h.cut.name;
+            host.type(name, "Its name in the HOME menu"), fresh = true, in.held = ~0u;
+            if (!name.empty()) h.cut.name = name;
+        }
         else if (in.down & Y && !square) fill = !fill, made = icon::icon_of(s, fill), fresh = true;
         else if (in.down & A) return fresh = true, made;
     }

@@ -126,12 +126,20 @@ struct Gx {
     s16 tev_color[4][4]{}, tev_const[4][4]{};  // RGBA
     u8 tmem[1 << 20]{};                 // only palettes live here: textures are read where they are
     u32 texture_time = 0;               // goes up when the program says textures changed
-    bool dirty_xf = true, dirty_bp = true, dirty_reg = true;  // the matrices and lights, the BP registers, the XF registers
+    bool dirty_xf = true;    // the matrices and lights
+    // The registers, by what comes of them: parts of the programs' uniforms, in their order there, and what program it is
+    enum : u32 { OF_LIGHT = 1, OF_PROJ = 2, OF_VIEW = 4, OF_TEX = 8, OF_TEV = 16, OF_IND = 32, OF_ALPHA = 64, OF_INDEX = 128, OF_FOG = 256, OF_UNIFORMS = 511, OF_KEY = 512, OF_ALL = 1023 };
+    u32 fresh = OF_ALL;
     u64 xf_new = ~0ull;  // which matrices and lights: 32 words a bit
     u32 draws = 0, vertices = 0, tellings = 0;  // tellings: the commands to tell the program something, which the Feeder counts too
-    // A recording: the registers and the memory at one moment, then the commands from there on. What the translated code draws under an
+    // A recording: the registers and the memory at one moment, then the commands from there on, and before each piece of them what changed in the memory
+    // since the one before (NOW_THERE: where, how much, and it), for the lists and the vertices are made anew. What the translated code draws under an
     // emulated ARM64 processor, which has no OpenGL here, is seen by playing it on the PC's own.
+    static constexpr u8 NOW_THERE = 2;  // (no command of the console's)
     FILE *recording = nullptr;
+    std::vector<u8> recorded;  // the memory as the recording has it
+    bool playing = false;
+    void record_changes();
     void record(const char *path);
     bool play(const char *path);  // all of it; the memory too
     bool play(const std::vector<u8> &all);

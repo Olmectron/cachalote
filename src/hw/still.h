@@ -19,6 +19,7 @@ struct Still {
     bool comes_back(System &s); // at a place without code: whether it's that one, and it goes on waiting
     void let_go(Code &k);       // (its code's back)
     u32 rounds = 0;  // found, for the log
+    enum : u32 { NO_LIST, EITHER, ALL };  // it doesn't ask for it; it's the same to it if the chip has taken it all; or not
     struct Word { u32 at, was, how; };
     struct Round {
         u32 pc = 0, length = 0;
@@ -26,6 +27,7 @@ struct Still {
         u64 used = 0;
         bool clock = false;              // it looks at it
         bool floats = false;             // it does something with the floating point registers: if not, they may be another thread's by now
+        u32 list = NO_LIST, status = 0;  // whether it asks how the list goes, and what it's told
         std::vector<u8> start;           // the registers there
         std::vector<Word> seen;          // all it depends on
         std::vector<u64> places;         // its instructions, in order: `spot`
@@ -37,6 +39,7 @@ private:
     bool round(System &s, u32 most);
     bool step(System &s);                // false: something that may not be repeated, or a register of the system's
     bool later(System &s, const u8 *was);
+    bool either_way(System &s, const u8 *was);
     bool touch(const Cpu &c, u32 at, u32 bytes, u32 how);  // before it's read or written; false: written and not in memory, or too much
     void clear() { words.clear(), memset(slots, 0, sizeof slots); }
     bool as_it_was(const Cpu &c) const;
@@ -53,6 +56,7 @@ private:
     Round *holds = nullptr;        // it's at that one's start now
     u32 comes = 0, had = 0;              // where it's to come back to, and the place of its code
     bool clock = false, floats = false;
+    u32 list = NO_LIST, status = 0;
     u64 until = 0;
     u32 ahead = 32, steps = 0;           // ahead: lines of the screen to save, when it looks at the clock
     u64 next_look = 0, next_try = 0;     // where no round is known, and where one is

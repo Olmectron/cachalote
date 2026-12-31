@@ -20,7 +20,7 @@ std::vector<Line> lines(const Measured &m, bool fps, bool size, bool stats) {
     }
     if (size && m.quarters) {
         const u32 w = 160 * m.quarters, h = 120 * m.quarters;
-        l.push_back({m.quarters == m.largest ? form("%ux %ux%u", m.quarters / 4, w, h) : form("%.2fx %ux%u (%ux)", m.quarters / 4.0f, w, h, m.largest / 4)});
+        l.push_back({m.quarters == m.largest ? form("%.4gx %ux%u", m.quarters / 4.0, w, h) : form("%.2fx %ux%u (%.4gx)", m.quarters / 4.0, w, h, m.largest / 4.0)});
     }
     if (stats) {
         const auto busy = [](u32 v) { return v >= 90 ? YELLOW : WHITE; };

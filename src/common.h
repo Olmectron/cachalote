@@ -30,6 +30,8 @@ inline u64 ticks_now() {
     return 0;
 #endif
 }
+inline u64 ticks_second();
+inline u64 ticks_ns(u64 t) { return (unsigned __int128)t * 1000000000 / ticks_second(); }
 inline u64 ticks_second() {
 #ifdef __aarch64__
     u64 f;

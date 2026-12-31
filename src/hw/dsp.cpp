@@ -28,19 +28,24 @@ void System::Dsp::event(System &s) { s.dsp_control |= 0x80, s.dsp_interrupts(); 
 void System::Dsp::control(System &s, u16 was, u32 v) {
     const bool reset = v & 1, starts = was & 4 && !(v & 4);
     if (reset) mixed(s, false);
-    if (reset) runs = ROM, rom_what = 0, expects = 0, voices_next = false, parts_left = 0, out.clear();
-    if ((reset && !(v & 4)) || (starts && runs == ROM)) out.clear(), send(s, 0x8071FEED, false);  // ready for a program
+    if (reset) runs = ROM, rom_what = 0, expects = 0, voices_next = 0, parts_left = 0, out.clear();
+    if ((reset && !(v & 4)) || (starts && runs == ROM)) out.clear(), send(s, v & 0x800 ? 0x8071FEED : 0x80544348, false);  // ready for a program; or, begun from its own memory, what the system's small one there says (some look at it)
 }
 
 void System::Dsp::start(System &s, bool back) {
     // which one it is: by the words of its own mails, that are in it
-    runs = OTHER, ax_quiet = 0, ax_early = false;
+    runs = OTHER, ax_quiet = 0, ax_early = false, ax_voice = 0, voices_mails = 1, generation = 1;
     if (s.is_ram(iram, iram_size)) for (u32 k = 0; k + 2 <= iram_size; k += 2) {
         const u16 w = be16(s.ram(iram) + k);
         if (w == 0xBABE) runs = AX;
         if (s.wii && w == 0x0A0F && k < 0x200 && k + 4 <= iram_size && be16(s.ram(iram) + k + 2) == 0xC100) ax_early = true;  // (the last command it knows)
         if (w == 0xF355) runs = OWN;
-        if (w == 0x8888 && k + 6 <= iram_size && be16(s.ram(iram) + k + 4) == 0x1111) { runs = EARLY; break; }  // (one of them has the key too)
+        // (which voices sound comes in one mail for each sixteen; or in two for all of them, kept one after the other)
+        const auto at = [&](u32 j) { return k + 2 * j + 2 <= iram_size ? be16(s.ram(iram) + k + 2 * j) : 0; };
+        if (!s.wii && w == 0x16CD && at(1) == 0x0B80 && at(4) == 0x16CB) ax_voice = at(5);  // (what it brings of each)
+        if (w == 0x00DC && at(1) == 0xFFFF && at(2) == 0x00FE && at(4) == 0x00FC && at(5) == at(3) + 1 && at(6) == 0x00DE && at(7) == 0xFFFE) voices_mails = 2;
+        if (w == 0x0098 && at(1) == 0x8240) generation = 2;
+        if (w == 0x8888 && k + 6 <= iram_size && be16(s.ram(iram) + k + 4) == 0x1111) { runs = EARLY, generation = 0; break; }  // (one of them has the key too)
         if (w == 0xABBA) runs = KEY;
     }
     LOG("[dsp] a program of %x bytes: %s\n", iram_size, runs == AX ? "AX" : runs == OWN ? "the maker's own" : runs == EARLY ? "the maker's own, an early one" : runs == KEY ? "a Game Boy Advance's key" : "another");
@@ -49,6 +54,7 @@ void System::Dsp::start(System &s, bool back) {
         snprintf(name, sizeof name, "dsp-%x.bin", iram_size);
         if (FILE *f = fopen(name, "wb")) fwrite(s.ram(iram), 1, iram_size, f), fclose(f);
     }
+    if (beside && runs == AX) beside->begins(s, iram, iram_size, 0x10);
     if (runs == EARLY) return send(s, 0x88881111, false);
     send(s, back ? 0xDCD10001 : 0xDCD10000, true);
     if (runs == OWN && !back) send(s, 0xF3551111, false);
@@ -108,9 +114,10 @@ void System::Dsp::mail(System &s, u16 low) {
             list.push_back(m);
             if (!--expects) own_list(s);
         } else if (voices_next) {
-            voices_next = false;
-            if (parts_left && m >> 16 == 3) own_part(s);
-        } else if (m >> 16 == 0) expects = low, voices_next = !low, list.clear();
+            if (voices_mails == 2) masks[4 - 2 * voices_next] = m >> 16 | 0x8000, masks[5 - 2 * voices_next] = m;
+            else masks[m >> 16 & 3] = m;
+            if (!--voices_next && parts_left && (voices_mails == 2 || m >> 16 == 3)) own_part(s);
+        } else if (m >> 16 == 0) expects = low, voices_next = low ? 0 : voices_mails, list.clear();
     } else if (runs == KEY) {
         if (expects) expects = 0, joy_key(s, m & PHYS), send(s, 0xDCD10003, true);
         else if (m >> 16 == 0xABBA) expects = 1;
@@ -134,7 +141,7 @@ void System::Dsp::early(System &s, u32 m) {
     if (expects) return;
     const u32 c = list[0] >> 24 & 0x7F;
     if (c == 3) return;
-    if (c == 1 && list.size() == 5) voices_at = list[1], effects_at = list[4];
+    if (c == 1 && list.size() == 5) voices_at = list[1], effects_at = list[4], own_tables(s, list[2], list[3]);
     if (c == 2) parts_left = list[0] >> 16 & 255, out_volume = list[0] & 0xFFFF, out_left = list[1], out_right = list[2];
     if (c == 12 && list.size() == 2) joy_key(s, list[1] & PHYS);
     send(s, 0x80000000 | (c == 2 ? parts_left : 0x62 + 2 * c), false);
@@ -167,7 +174,7 @@ void System::Dsp::own_list(System &s) {
         if (what == 2 && k + 2 <= list.size()) {  // sound: so many parts, where to
             parts_left = c >> 16 & 255, out_volume = c & 0xFFFF, out_left = list[k], out_right = list[k + 1], k += 2;
         } else {
-            if (what == 1 && k + 4 <= list.size()) voices_at = list[k], effects_at = list[k + 3], k += 4;  // (the other two: its tables)
+            if (what == 1 && k + 4 <= list.size()) voices_at = list[k], effects_at = list[k + 3], own_tables(s, list[k + 1], list[k + 2]), k += 4;
             send(s, 0xDCD10004, true), send(s, 0xF3550000 | c >> 16, false);
         }
     }

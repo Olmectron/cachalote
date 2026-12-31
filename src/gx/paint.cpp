@@ -35,7 +35,7 @@ GLuint make(GLenum kind, const std::string &text) {
         static u32 n = 0;
         if (FILE *f = fopen((std::string(to) + "/" + std::to_string(n++) + (kind == GL_VERTEX_SHADER ? ".vert" : ".frag")).c_str(), "wb")) fwrite(text.data(), 1, text.size(), f), fclose(f);
     }
-    const char *parts[2] = {"#version 330 core\n#define BLOCK layout(std140)\n#define WAY(n)\n#define MAPS\n#extension GL_ARB_gpu_shader5 : enable\n#ifdef GL_ARB_gpu_shader5\n#define EXACT precise\n#else\n#define EXACT\n#endif\n", text.c_str()};
+    const char *parts[2] = {"#version 330 core\n#define BLOCK layout(std140)\n#define WAY(n)\n#define EVEN\n#define MAPS\n#extension GL_ARB_gpu_shader5 : enable\n#ifdef GL_ARB_gpu_shader5\n#define EXACT precise\n#else\n#define EXACT\n#endif\n", text.c_str()};
     glShaderSource(s, 2, parts, nullptr), glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
@@ -143,8 +143,8 @@ struct GlPainter final : Painter {
     GLfloat most_slant = 0;                  // samples of what's seen at one that this OpenGL can take, 0: it can't
     u32 sampler_regs[8][4];
 
-    explicit GlPainter(u32 s, const std::function<void()> &f) : picture(f) {
-        size.start(4 * s), hold(s);
+    explicit GlPainter(u32 quarters, const std::function<void()> &f) : picture(f) {
+        size.start(quarters), hold(quarters);
         glClearColor(0, 0, 0, 1), glClearDepth(1), glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glGenVertexArrays(1, &empty_vao), glBindVertexArray(empty_vao);
         ubo.start(GL_UNIFORM_BUFFER, 6 << 20), vbo.start(GL_ARRAY_BUFFER, 12 << 20), ibo.start(GL_ELEMENT_ARRAY_BUFFER, 2 << 20);
@@ -167,9 +167,9 @@ struct GlPainter final : Painter {
         glGenTextures(1, &yuv_tex);
     }
 
-    void hold(u32 s) {  // a frame buffer of that size
+    void hold(u32 quarters) {  // a frame buffer of that size
         if (efb.tex) drop(efb), glDeleteTextures(1, &efb_depth);
-        efb = new_target(EFB_W * s, EFB_H * s);
+        efb = new_target(EFB_W * quarters / 4, EFB_H * quarters / 4);
         glGenTextures(1, &efb_depth), glBindTexture(GL_TEXTURE_2D, efb_depth);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, efb.w, efb.h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -197,12 +197,22 @@ struct GlPainter final : Painter {
         glSamplerParameterf(s, GL_TEXTURE_LOD_BIAS, (s8)(m0 >> 9 & 255) / 32.0f);
         glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, (m1 & 255) / 16.0f), glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, (m1 >> 8 & 255) / 16.0f);
     }
-    void copy_part(const Target &to, u32 w, u32 h, const float (&rect)[4], s32 mode) {
+    void copy_part(const Target &to, u32 w, u32 h, const float (&rect)[4], s32 mode, u32 x = 0, u32 y = 0) {
         glDisable(GL_SCISSOR_TEST), glDisable(GL_BLEND), glDisable(GL_DEPTH_TEST), glDisable(GL_CULL_FACE), glDisable(GL_COLOR_LOGIC_OP), glColorMask(true, true, true, true);
-        glBindFramebuffer(GL_FRAMEBUFFER, to.fbo), glViewport(0, 0, w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, to.fbo), glViewport(x, y, w, h);
         glUseProgram(copy_program), glBindVertexArray(empty_vao);
         glUniform4fv(copy_rect, 1, rect), glUniform1i(copy_mode, mode);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    GLuint inlay_fbo = 0;
+    void inlay(const Inlay &p) {
+        const auto from = copies.find(p.from);
+        if (p.id >= textures.size() || !textures[p.id] || from == copies.end() || !from->second.tex) return;
+        if (!inlay_fbo) glGenFramebuffers(1, &inlay_fbo);
+        forget(), glActiveTexture(GL_TEXTURE0), glBindSampler(0, 0), glBindTexture(GL_TEXTURE_2D, from->second.tex);
+        for (GLenum f : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, f, GL_LINEAR);
+        glBindFramebuffer(GL_FRAMEBUFFER, inlay_fbo), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[p.id], 0);
+        copy_part({0, inlay_fbo}, p.w, p.h, {0, 0, p.across, p.down}, 6, p.x, p.y);
     }
     void resize(Target &t, u32 w, u32 h) {  // the texture a copy is in: what's new of it goes on as its last line and column
         const Part p{t.quarters};
@@ -221,9 +231,28 @@ struct GlPainter final : Painter {
     void bind(const Bind &b) {
         if (b.copy && b.w) resize(copies[b.id], b.w, b.h);
         glActiveTexture(GL_TEXTURE0 + b.unit), glBindTexture(GL_TEXTURE_2D, b.copy ? copies[b.id].tex : b.id ? textures[b.id] : black);
-        sampler(b.unit, b.mode0, b.mode1, b.mips, slant_of(b, slanted));
+        const u32 more = !b.copy && b.id < larger.size() ? larger[b.id] : 0;  // (a larger one has more levels, down to the same size)
+        sampler(b.unit, b.mode0, more ? b.mode1 | 0xFF00 : b.mode1, more ? more > 1 : b.mips, slant_of(b, slanted));
+    }
+    std::vector<u8> larger;  // the levels of those that came from a pack, 0 for the others
+    void replace(const Replaced &r) {
+        using Image = Textures::Image;
+        const Image &i = *r.image;
+        if (textures.size() <= r.id) textures.resize(r.id + 64);
+        if (larger.size() <= r.id) larger.resize(r.id + 64);
+        GLuint &x = textures[r.id];
+        if (!x) glGenTextures(1, &x);
+        glActiveTexture(GL_TEXTURE15), glBindTexture(GL_TEXTURE_2D, x), larger[r.id] = i.at.size();
+        static constexpr GLenum formats[] = {GL_RGBA8, 0x83F1, 0x83F2, 0x83F3, 0x8E8C};  // (S3TC's, and BPTC's)
+        for (u32 l = 0; l < i.at.size(); l++) {
+            const u32 w = std::max(1u, i.w >> l), h = std::max(1u, i.h >> l);
+            if (i.kind == Image::RGBA) glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, &i.bytes[i.at[l]]);
+            else glCompressedTexImage2D(GL_TEXTURE_2D, l, formats[i.kind], w, h, 0, Image::size_of(i.kind, w, h), &i.bytes[i.at[l]]);
+        }
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, i.at.size() - 1);
     }
     void upload(const Packet &p, const Upload &u) {
+        if (u.id < larger.size()) larger[u.id] = 0;
         if (textures.size() <= u.id) textures.resize(u.id + 64);
         GLuint &x = textures[u.id];
         if (!x) glGenTextures(1, &x);
@@ -355,17 +384,20 @@ struct GlPainter final : Painter {
         });
         // blending
         const bool kept = (d.pixel & 7) == 1, alpha = kept && blend >> 4 & 1, color = blend >> 3 & 1;
-        tell_once(S_BLEND, blend & 0xFFE3 | kept << 16, [&] {
+        tell_once(S_BLEND, blend & 0xFFE3 | kept << 16 | d.at_once << 17, [&] {
             glDisable(GL_COLOR_LOGIC_OP);
             if (blend & 1 || blend >> 11 & 1) {
                 static const GLenum src[8] = {GL_ZERO, GL_ONE, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
                 static const GLenum dst[8] = {GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
                 glEnable(GL_BLEND);
-                if (blend >> 11 & 1) glBlendEquation(GL_FUNC_REVERSE_SUBTRACT), glBlendFunc(GL_ONE, GL_ONE);
+                if (blend >> 11 & 1) glBlendEquationSeparate(GL_FUNC_REVERSE_SUBTRACT, d.at_once ? GL_FUNC_ADD : GL_FUNC_REVERSE_SUBTRACT), glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, d.at_once ? GL_ZERO : GL_ONE);
                 else {
                     // (a frame buffer without alpha reads as if it were 1)
                     const auto factor = [&](GLenum f) { return kept ? f : f == GL_DST_ALPHA ? GL_ONE : f == GL_ONE_MINUS_DST_ALPHA ? GL_ZERO : f; };
-                    glBlendEquation(GL_FUNC_ADD), glBlendFunc(factor(src[blend >> 8 & 7]), factor(dst[blend >> 5 & 7]));
+                    const GLenum a = factor(src[blend >> 8 & 7]), b = factor(dst[blend >> 5 & 7]);
+                    glBlendEquation(GL_FUNC_ADD);
+                    if (d.at_once) glBlendFuncSeparate(a, b, GL_ONE, GL_ZERO);
+                    else glBlendFunc(a, b);
                 }
             } else {
                 glDisable(GL_BLEND);
@@ -402,16 +434,17 @@ struct GlPainter final : Painter {
     }
     void copy_out(const Copied &c) {
         Target &t = copies[c.to];
-        const u32 tw = std::max(1u, drawn_at().at(c.wide)), th = std::max(1u, drawn_at().at(c.tall));
+        const Part as{c.from_itself ? 4 : size.now};
+        const u32 tw = std::max(1u, as.at(c.wide)), th = std::max(1u, as.at(c.tall));
         if (t.w != tw || t.h != th) { if (t.tex) drop(t); t = new_target(tw, th); }
-        t.quarters = size.now;
+        t.quarters = as.quarters;
         glActiveTexture(GL_TEXTURE0), glBindTexture(GL_TEXTURE_2D, c.depth ? efb_depth : efb.tex), glBindSampler(0, 0);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, c.half && !c.depth ? GL_LINEAR : GL_NEAREST), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         const float px = size.now / 4.0f / efb.w, py = size.now / 4.0f / efb.h;
-        copy_part(t, std::max(1u, drawn_at().at(c.cols)), std::max(1u, drawn_at().at(c.rows)), {c.x * px, c.y * py, c.w * px, c.h * py}, c.mode);
+        copy_part(t, std::max(1u, as.at(c.cols)), std::max(1u, as.at(c.rows)), {c.x * px, c.y * py, c.w * px, c.h * py}, c.mode);
     }
     void clear(const Copied &c) {
-        if (const u32 s = size.top / 4; all_clear(c) && s * EFB_W > efb.w) hold(s);
+        if (const u32 q = size.top; all_clear(c) && EFB_W * q / 4 > efb.w) hold(q);
         glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo);
         glEnable(GL_SCISSOR_TEST);
         if (all_clear(c) && size.cleared()) part_box(0, 0, EFB_W, EFB_H);
@@ -421,18 +454,28 @@ struct GlPainter final : Painter {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glDepthMask(true);
     }
-    void peek(const Peek &p) {
+    // Tiles of the frame buffer: all that each one is drawn in is read, and the first point of each of the console's goes to its place
+    std::vector<u8> peeked_px, peeked_colors;
+    std::vector<float> peeked_depths;
+    std::vector<u8> glanced[2];
+    const u8 *glances_done(u32 to, u32) override { return glanced[to].data(); }
+    void peek(const Peek *all, const Peeks &these) {
         drawing = false;
         glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo);
-        if (p.depth) {
-            float z = 1;
-            glReadPixels(drawn_at().at(p.x), drawn_at().at(p.y), 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &z);
-            *p.to = (u32)(z * 16777215.0f);
-            return;
+        constexpr u32 SIZE = 4 * PEEK_W * PEEK_H;
+        if (peeked_px.empty()) peeked_px.resize(2 * SIZE), peeked[0] = peeked_px.data(), peeked[1] = peeked[0] + SIZE;
+        const Part part = drawn_at();
+        for (u32 k = 0; k < these.n; k++) if (const Peek &t = all[k]; t.slot < PEEK_MOST) {
+            const u32 x0 = part.at(t.x), y0 = part.at(t.y), w = part.at(t.x + t.w - 1) - x0 + 1, h = part.at(t.y + t.h - 1) - y0 + 1;
+            if (t.depth) peeked_depths.assign(w * h, 1.0f), glReadPixels(x0, y0, w, h, GL_DEPTH_COMPONENT, GL_FLOAT, peeked_depths.data());
+            else peeked_colors.assign(4 * w * h, 0), glReadPixels(x0, y0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, peeked_colors.data());
+            for (u32 j = 0; j < t.h; j++) for (u32 i = 0; i < t.w; i++) {
+                const u32 from = (part.at(t.y + j) - y0) * w + part.at(t.x + i) - x0;
+                u8 *const to = &peeked_px[these.to * SIZE + 4 * ((t.slot / PEEK_ACROSS * PEEK_TILE + j) * PEEK_W + t.slot % PEEK_ACROSS * PEEK_TILE + i)];
+                if (t.depth) { const u32 z = (u32)(peeked_depths[from] * 16777215.0f); to[0] = z >> 16, to[1] = z >> 8, to[2] = z, to[3] = 255; }
+                else memcpy(to, &peeked_colors[4 * from], 4);
+            }
         }
-        u8 c[4]{};
-        glReadPixels(drawn_at().at(p.x), drawn_at().at(p.y), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, c);
-        *p.to = (u32)c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
     }
     GLuint note_tex[3]{};
     Note notes[3]{};  // by their corners
@@ -588,19 +631,35 @@ struct GlPainter final : Painter {
         start_timer();
         for (const Op &o : p.ops) switch (o.kind) {
             case Op::UPLOAD: upload(p, p.uploads[o.at]); break;
-            case Op::DROP: glDeleteTextures(1, &textures[o.at]), textures[o.at] = 0; break;
+            case Op::REPLACE: replace(p.replaced[o.at]); break;
+            case Op::DROP: glDeleteTextures(1, &textures[o.at]), textures[o.at] = 0, o.at < larger.size() ? larger[o.at] = 0 : 0; break;
             case Op::BIND: bind(p.binds[o.at]); break;
             case Op::DRAW: count("draw", [&] { draw(p, p.draws[o.at]); }, &p.draws[o.at]); break;
             case Op::COPY: count("copy", [&] { copy(p.copies[o.at]); }, nullptr, &p.copies[o.at]); break;
+            case Op::INLAY: inlay(p.inlays[o.at]); break;
             case Op::DROP_COPY: drop(copies[o.at]), copies.erase(o.at); break;
+            case Op::MOVE: { auto &from = copies[p.moves[o.at].from], &to = copies[p.moves[o.at].to]; std::swap(from, to); break; }
             case Op::SHOW: show(p, p.shown[o.at]); break;
             case Op::NOTE: note(p, p.notes[o.at]); break;
             case Op::FILTER: filter(p.texts[o.at]); break;
             case Op::AROUND: surround(p, p.arounds[o.at]); break;
             case Op::TILES: tiles = p.tiles[o.at]; break;
             case Op::TILE: tile(p, p.tile[o.at]); break;
-            case Op::PEEK: peek(p.peeks[o.at]); break;
+            case Op::PEEK: peek(p.peeks.data() + p.looked[o.at].from, p.looked[o.at]); break;
             case Op::REMEMBER: remember(p.path); break;
+            case Op::GLANCE: {
+                const Glances &these = p.glanced[o.at];
+                std::vector<u8> &all = glanced[these.to];
+                std::vector<u8> d;
+                all.resize(4 * GLANCE_W * GLANCE_H), forget();
+                for (u32 k = 0; k < these.n; k++) if (const Glance &g = p.glances[these.from + k]; copies.contains(g.addr)) {
+                    const Target &t = copies[g.addr];
+                    const u32 w = std::max(1l, std::lrint(t.w * g.across)), h = std::max(1l, std::lrint(t.h * g.down));
+                    d.resize(4 * w * h), glBindFramebuffer(GL_FRAMEBUFFER, t.fbo), glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, d.data());
+                    for (u32 j = 0; j < g.rows; j++) for (u32 i = 0; i < g.cols; i++) memcpy(&all[4 * ((g.y + j) * GLANCE_W + g.x + i)], &d[4 * ((2 * j + 1) * h / (2 * g.rows) * w + (2 * i + 1) * w / (2 * g.cols))], 4);
+                }
+                break;
+            }
             case Op::KEEP: case Op::LOOK: {
                 const Target &t = copies[o.kind == Op::KEEP ? o.at : p.looks[o.at].addr];
                 const Look part = o.kind == Op::KEEP ? Look{} : p.looks[o.at];
@@ -617,4 +676,4 @@ struct GlPainter final : Painter {
 };
 }  // namespace
 
-Painter *new_painter(u32 scale, const std::function<void()> &shown) { return new GlPainter(scale, shown); }
+Painter *new_painter(u32 quarters, const std::function<void()> &shown) { return new GlPainter(quarters, shown); }

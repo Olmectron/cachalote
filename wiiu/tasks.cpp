@@ -3,7 +3,6 @@
 #include "cafe.h"
 
 u32 code_room(u32 words);
-void go_to(Cpu &c, u32 pc);
 
 namespace {
 enum : u32 { NEW = 1, READY = 2, STOPPING = 4, STOPPED = 8, OVER = 16 };  // a queue

@@ -11,6 +11,8 @@ that are given out. No code of a GameCube, Wii or Wii U emulator is in it.
 | [uam2](https://github.com/ouncebrew/uam2)'s runtime library `57adc81`, with changes, made (`third_party/uam2rt/README-toronja.md`), with Mesa 26.3.0 and Rust's standard library | fincs, PalindromicBreadLoaf; Mesa's contributors; the Rust Project's contributors | Zlib; mostly MIT; MIT or Apache-2.0 | Repository; the Switch 2's program |
 | [stb_image](https://github.com/nothings/stb) 2.19 | Sean Barrett and contributors | MIT, or public domain | Repository; both programs |
 | [nx-hbloader](https://github.com/switchbrew/nx-hbloader), with changes (`src/icon/main.nso`) | nx-hbloader Authors | ISC | Repository; the Switch's program, for the icon in the HOME menu |
+| [libusbhsfs](https://github.com/DarkMatterCore/libusbhsfs) `3b897ed`, its ISC part (`third_party/libusbhsfs/ORIGIN.md`), with [FatFs](http://elm-chan.org/fsw/ff/) | DarkMatterCore, XorTroll, Rhys Koedijk; ChaN | ISC; FatFs' own, BSD-style | Repository; the Switch's program, for drives on USB |
+| [nx2-flow](https://github.com/Olmectron/nx2-flow)'s reader of drives on USB (`third_party/usbms/README-toronja.md`), with [FatFs](http://elm-chan.org/fsw/ff/) R0.16 | Olmectron; ChaN | GPL-2.0-or-later; FatFs' own, BSD-style | Repository; the Switch 2's program, for drives on USB |
 | [Toronja Loader](https://github.com/Olmectron/toronja-loader)'s Game Boy Advance and local wireless | Olmectron | EUPL-1.2 | The programs given out (`GBA=folder`, in the README) |
 | [libnx](https://github.com/switchbrew/libnx) | libnx Authors | ISC | The Switch's program |
 | [Mesa](https://www.mesa3d.org/) and libdrm_nouveau, as devkitPro's switch-mesa and switch-libdrm_nouveau have them | Brian Paul and Mesa's contributors | Mostly MIT | The Switch's program |
@@ -104,6 +106,43 @@ Copyright (c) 2026 kaiHEN contributors
 Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
 
 THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+### libusbhsfs
+
+Copyright (c) 2020-2023, DarkMatterCore <pabloacurielz@gmail.com>.
+Copyright (c) 2020-2021, XorTroll.
+Copyright (c) 2020-2021, Rhys Koedijk.
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+### FatFs (in both readers of USB drives)
+
+FatFs License
+
+FatFs has being developped as a personal project of the author, ChaN. It is free from the code anyone else wrote at current release. Following code block shows a copy of the FatFs license document that heading the source files.
+
+/*----------------------------------------------------------------------------/
+/  FatFs - Generic FAT Filesystem Module  Rx.xx                               /
+/-----------------------------------------------------------------------------/
+/
+/ Copyright (C) 20xx, ChaN, all right reserved.
+/
+/ FatFs module is an open source software. Redistribution and use of FatFs in
+/ source and binary forms, with or without modification, are permitted provided
+/ that the following condition is met:
+/
+/ 1. Redistributions of source code must retain the above copyright notice,
+/    this condition and the following disclaimer.
+/
+/ This software is provided by the copyright holder and contributors "AS IS"
+/ and any warranties related to this software are DISCLAIMED.
+/ The copyright owner or contributors be NOT LIABLE for any damages caused
+/ by use of this software.
+/----------------------------------------------------------------------------*/
+
+Therefore FatFs license is one of the BSD-style licenses, but there is a significant feature. FatFs is mainly intended for embedded systems. In order to extend the usability for commercial products, the redistributions of FatFs in binary form, such as embedded code, binary library and any forms without source code, do not need to include about FatFs in the documentations. This is equivalent to the 1-clause BSD license. Of course FatFs is compatible with the most of open source software licenses include GNU GPL. When you redistribute the FatFs source code with changes or create a fork, the license can also be changed to GNU GPL, BSD-style license or any open source software license that not conflict with FatFs license.
 
 ### mimalloc
 

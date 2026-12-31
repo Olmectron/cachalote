@@ -25,6 +25,7 @@ struct ScreenPainter : Painter {
     bool sheet = false;  // to look for faults: all that's drawn on lately, in rows, in the screens' place
     bool tell = false;   // and the last things the painter's told are kept, for when the chip stops: they're written then
     u32 laps = 0;        // and what takes the chip's time: 1 how long each of those takes, 2 each drawing too, to the log every 200 pictures
+    float slow = 0;      // those pictures that take more ms than this are told to the log, and whose the time was
     virtual void put_note(u32 corner, const u8 *rgba, u32 w, u32 h, bool whole) = 0;  // corner: 0 above or the whole screen, 1 below, 2 below at the right; no width: none
     virtual bool look(u32 which, std::vector<u8> &rgba, u32 &w, u32 &h) = 0;  // the last picture of the television's, or the GamePad's, once nothing else is asked of it
 };

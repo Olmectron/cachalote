@@ -39,7 +39,7 @@ u32 sys_timebase_high(Cpu &) { return 0; }
 void sys_set_timebase(Cpu &, u32, bool) {}
 u32 sys_decrementer(Cpu &) { return 0; }
 void sys_set_decrementer(Cpu &, u32) {}
-void sys_syscall(Cpu &c) { stopped = true; c.cycles = -1; }
+void sys_syscall(Cpu &c) { c.srr0 = c.pc + 4, c.srr1 = c.msr & MSR_KEPT, c.gpr[9] = c.spr[SPR_HID0], c.gpr[10] = c.gpr[9] | 8, c.pc += 4; }  // (what the consoles' systems have there, all at once)
 void sys_code_changed(Cpu &, u32) {}
 void sys_code_forgotten(Cpu &) {}
 double sys_shape(Cpu &, u32) { return 1; }
@@ -52,7 +52,9 @@ void sys_locked_dma(Cpu &c) {  // (as the system's)
 void sys_quantized0(Cpu &) {}
 void sys_page_tables(Cpu &) {}
 void sys_gather_reset(Cpu &) {}
-void sys_illegal(Cpu &c, u32 i) { printf("illegal %08x at %08x\n", i, c.pc); _exit(1); }
+constexpr u32 THE_END = 0;  // no instruction
+void sys_illegal(Cpu &c, u32 i);
+static bool reference, broken;  // the reference is running; and it wrote over the program
 
 static u32 seed = 1, seed0;
 static u32 rnd() { seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5; return seed; }
@@ -79,7 +81,7 @@ static const Form forms[] = {
     {"cror", X(19, 449), D | A | B}, {"crorc", X(19, 417), D | A | B}, {"crxor", X(19, 193), D | A | B}, {"mcrf", X(19, 0), CRF | 7 << 18},
     {"mfctr", X(31, 339) | SPR_CTR << 16, D}, {"mtctr", X(31, 467) | SPR_CTR << 16, D}, {"mflr", X(31, 339) | SPR_LR << 16, D}, {"mtlr", X(31, 467) | SPR_LR << 16, D},
     {"mfxer", X(31, 339) | SPR_XER << 16, D}, {"mtxer", X(31, 467) | SPR_XER << 16, D}, {"mcrxr", X(31, 512), CRF},
-    {"mfhid2", X(31, 339) | 24 << 16 | 28 << 11, D}, {"mthid2", X(31, 467) | 24 << 16 | 28 << 11, D},
+    {"sc", 0x44000002, 0}, {"rfi", 0x4C000064, 0}, {"mfhid2", X(31, 339) | 24 << 16 | 28 << 11, D}, {"mthid2", X(31, 467) | 24 << 16 | 28 << 11, D},
     {"lwz", 32u << 26, D | A | S16}, {"lwzu", 33u << 26, D | A | S16}, {"lbz", 34u << 26, D | A | S16}, {"lbzu", 35u << 26, D | A | S16},
     {"lhz", 40u << 26, D | A | S16}, {"lhzu", 41u << 26, D | A | S16}, {"lha", 42u << 26, D | A | S16}, {"lhau", 43u << 26, D | A | S16},
     {"stw", 36u << 26, D | A | S16}, {"stwu", 37u << 26, D | A | S16}, {"stb", 38u << 26, D | A | S16}, {"stbu", 39u << 26, D | A | S16},
@@ -112,6 +114,10 @@ constexpr u32 N_FORMS = sizeof forms / sizeof *forms;
 constexpr u32 TEXT = 0x80003000, LEN = 14;
 static u8 *mem;
 static u32 text[LEN + 2];  // (the end of the run, and a function that does nothing)
+void sys_illegal(Cpu &c, u32 i) {
+    if (broken = i != THE_END && reference; i == THE_END || broken) { stopped = true, c.cycles = -1; return; }
+    printf("illegal %08x at %08x, seed %u\n", i, c.pc, seed0); for (u32 w : text) printf(" %08x", w); puts(""), fflush(stdout), _exit(1);
+}
 static bool calls;         // this run calls it: whatever is in a register is there afterwards, but for the numbers below
 
 static bool few;  // FEW=1: a few registers, those with no host's one: what's kept of them from one instruction to the next
@@ -204,7 +210,7 @@ static bool odd_address(const Cpu &c, u32 w) {
 
 // A float with its bytes turned round is one too small for a normal one, and it goes to the function that turns them back, and from it: it must come as it is
 static bool passed(u8 *m) {
-    constexpr u32 f[] = {0xC0230000, 0x4800000D, 0xD0230004, 0x44000002,  // lfs f1, 0(r3); bl to the fifth; stfs f1, 4(r3); sc
+    constexpr u32 f[] = {0xC0230000, 0x4800000D, 0xD0230004, THE_END,  // lfs f1, 0(r3); bl to the fifth; stfs f1, 4(r3)
                          0xD0230008, 0x80030008, 0x9003000C, 0xC023000C, 0x4E800020};  // stfs f1, 8(r3); lwz r0, 8(r3); stw r0, 12(r3); lfs f1, 12(r3); blr
     static Cpu c;
     mem = m;
@@ -280,9 +286,26 @@ int main(int argc, char **argv) {
             if (rnd(4) < rows) text[j] = ops[rnd(5)] << 26 | rnd(32) << 21 | to << 16 | 0x8000;
             else if (!rnd(12)) text[j] = 15u << 26 | to << 21 | 0xCC01;
         }
+        // a comparison, "equal" joined to one of its other two results as compilers do it, and a jump by that with something in between
+        if (seed0 % 3 == 1) {
+            const u32 at = rnd(LEN - 5), field = rnd(8), ops[] = {10u << 26, 11u << 26, 31u << 26, 31u << 26 | 32 << 1, 63u << 26, 63u << 26 | 32 << 1};
+            const u32 to = 2 + rnd(2), other = rnd(2), into = field << 2;
+            text[at] = ops[rnd(6)] | field << 23 | rnd(32) << 16 | rnd(32) << 11;
+            text[at + 1] = 19u << 26 | (into | to) << 21 | (into | (other ? 2 : rnd(2))) << 16 | (into | (other ? rnd(2) : 2)) << 11 | 449 << 1;
+            text[at + 3] = 16u << 26 | (rnd(2) ? 12 : 4) << 21 | (into | (rnd(3) ? to : rnd(4))) << 16 | (1 + rnd(LEN - at - 4)) << 2;
+        }
+        // rows of pairs one after another: how far they are tells what kind of numbers they hold, if nothing else does
+        if (seed0 % 4 == 2) for (u32 j = 0, by = 2u << rnd(3), at = rnd(64) * 4, gq = rnd(8), base = rnd(32), op = rnd(2) ? 56 : 60; j < LEN; j++)
+            if (!rnd(3)) text[j] = op << 26 | rnd(32) << 21 | base << 16 | gq << 12 | ((at += by) & 0xFFF);
         const u32 dma = rnd(6) ? ~0u : rnd(LEN - 1);
         if (dma != ~0u) text[dma] = MTDMAU, text[dma + 1] = MTDMAL;
-        text[LEN] = 0x44000002, text[LEN + 1] = 0x4E800020;
+        const u32 back = rnd(7) ? ~0u : rnd(LEN), back_to = rnd(2) ? back + 1 : LEN;  // (to where it was left, as a rule: the translation knows of that)
+        for (u32 j = 0; j < LEN; j++) if (text[j] == 0x4C000064) text[j] = 0x60000000;  // (one at most: it goes to one place)
+        // (never to where a jump goes: what the translation knows there of a register, that its halves are the same, is so by the program's own ways)
+        bool jumped = false;
+        for (u32 j = 0; j < LEN; j++) jumped |= text[j] >> 26 == 16 && j + (s16)(text[j] & 0xFFFC) / 4 == back_to;
+        if (back != ~0u && !jumped) text[back] = 0x4C000064;
+        text[LEN] = THE_END, text[LEN + 1] = 0x4E800020;
         if ((calls = seed0 % 5 == 4)) { const u32 j = 1 + rnd(LEN - 2); text[j] = 0x48000001 | (LEN + 1 - j) << 2; }
         for (u32 p : touched) for (u8 *m : mems) memset(m + p, 0, 4096);
         touched.clear();
@@ -295,6 +318,7 @@ int main(int argc, char **argv) {
         if (dma != ~0u) init.gpr[3] = 0x80100000 + rnd(0x4000) * 4, init.gpr[4] = 0xE0000000 | rnd(0x4000);
         const u32 types[] = {0, 4, 5, 6, 7};
         for (u32 j = 1; j < 8; j++) init.gqr[j] = (types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8) << 16 | types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8;
+        init.plain_call = rnd(2), init.spr[SPR_HID0] = rnd(), init.srr0 = TEXT + 4 * back_to, init.srr1 = 0x3000 | rnd(4);
         init.ca = rnd(2), init.so = !rnd(4), init.ctr = 1 + rnd(3), init.lr = rnd(), init.pc = TEXT, init.cycles = 1000, init.mem = mem, init.pages = k.pages, init.code = code, init.ring = init.ring_at = k.ring;
         init.read = hw_read, init.write = hw_write, init.rare = ppc_rare, init.xer_count = rnd(9), init.msr = 0x3000, init.spr[25] = paged;
         for (u32 j = 0; j < sizeof area; j += 4) { const u32 v = rnd() | (calls ? 0x8000 : 0); memcpy(area + j, &v, 4); }
@@ -303,12 +327,14 @@ int main(int argc, char **argv) {
         memcpy(mem + 0x100000 - 0x2000, area, sizeof area);
         x = init, stopped = false, hw_log = 0, x.wgp = fifo[0];
         bool odd = false;
+        reference = true;
         for (u32 steps = 0; !stopped && !odd; steps++) {
             odd = steps > 2000;
             const u32 w = be32(mem + (x.pc & PHYS));
             odd |= odd_address(x, w);
-            if (!odd) ppc_step(x, w);
+            if (!odd) ppc_step(x, w), odd = broken;
         }
+        reference = broken = false;
         for (u32 j = 0; j < std::size(text); j++) odd |= be32(mem + (TEXT & PHYS) + 4 * j) != text[j];  // (it wrote over itself)
         if (odd) { left_out++; continue; }
         const u64 log1 = hw_log;
@@ -319,14 +345,17 @@ int main(int argc, char **argv) {
         for (u32 j = 0; j < std::size(text); j++) put32(mem + (TEXT & PHYS) + 4 * j, text[j]);
         k.size = fixed, k.floats0 = seed0 & 1, k.units.clear(), k.in_page.clear(), k.sites.clear();
         for (u32 j = 1; j < 8; j++) k.usual[j] = {rnd(4) ? init.gqr[j] : rnd(2) ? 0 : init.gqr[rnd(8)], ~0u};  // (nearly always so)
+        k.varies = rnd() & rnd();
+        if (u32 *const p = k.pages[page_of(TEXT)]; p != k.none) for (u32 j = 0; j < std::size(text); j++) p[(TEXT >> 2 & 1023) + j] = 0;  // (the last run's places)
         if (!translate(k, mem, TEXT, TEXT + sizeof text, {TEXT})) return 1;
         y = init, y.mem = its, stopped = false, hw_log = 0, y.wgp = fifo[1];
-        if (getenv("DUMP")) { FILE *o = fopen(getenv("DUMP"), "wb"); fwrite(code, 1, k.size, o), fclose(o), printf("enter at %x, the run at %x, %x bytes\n", k.enter, fixed, k.size), fflush(stdout); }
+        if (getenv("DUMP")) { FILE *o = fopen(getenv("DUMP"), "wb"); fwrite(code, 1, k.size, o), fclose(o), printf("enter at %x, the run at %x, %x bytes; back to %u; parts %u\n", k.enter, fixed, k.size, back_to, seed0 >> 1 & 1); for (u32 w : text) printf(" %08x", w); puts(""), fflush(stdout); }
         // left at times, as a slice's end does, and gone on with where it was; MSR_FP off meanwhile, at times
         const bool parts = seed0 & 2;
         for (u32 n = 0; !stopped && n < 20000; n++) {
             if (parts) y.cycles = rnd(24);
             else if (y.cycles < 0) y.cycles = 1000;
+            if (!code_at(k, y.pc) && !translate_from(k, mem, y.pc)) return printf("nothing at %08x, seed %u\n", y.pc, seed0), 1;
             code_run(k, y);
             if (y.trap) y.trap = 0, y.msr |= MSR_FP;
             else if (parts && !stopped && rnd(2)) y.msr &= ~MSR_FP;
@@ -338,7 +367,7 @@ int main(int argc, char **argv) {
                 if (memcmp(mems[0] + p + b, mems[1] + p + b, 4)) printf("%08x: %08x, translated %08x\n", p + b, be32(mems[0] + p + b), be32(mems[1] + p + b)), n++;
         }
         const u32 filled = in_fifo(&x);
-        bool ok = stopped && log1 == hw_log && same_mem && filled == in_fifo(&y) && !memcmp(fifo[0], fifo[1], filled) && x.lr == y.lr && x.ctr == y.ctr && x.ca == y.ca && x.so == y.so && x.pc == y.pc;
+        bool ok = stopped && log1 == hw_log && same_mem && filled == in_fifo(&y) && !memcmp(fifo[0], fifo[1], filled) && x.lr == y.lr && x.ctr == y.ctr && x.ca == y.ca && x.so == y.so && x.ov == y.ov && x.xer_count == y.xer_count && x.pc == y.pc && x.srr0 == y.srr0 && ((x.srr1 ^ y.srr1) & ~MSR_FP) == 0;
         for (u32 j = 0; j < 32; j++) ok = ok && x.gpr[j] == y.gpr[j] && same(x.fpr[j][0], y.fpr[j][0]) && same(x.fpr[j][1], y.fpr[j][1]);
         for (u32 j = 0; j < 8; j++) ok = ok && x.cr[j] == y.cr[j];
         if (ok) continue;

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 W=${1:-x86}; OUT=${OUT:-$HOME/tgw-u}/$W; mkdir -p $OUT
 [ $W = a64 ] && CXX="aarch64-linux-gnu-g++ -static -DNO_GL" || CXX=g++
 FLAGS="-std=c++20 -O2 -g1 -DCAFE -Wall -Wno-parentheses -Wno-unused-value -Wno-invalid-offsetof -Wno-array-bounds -Wno-stringop-overflow -ffp-contract=off"
-ALL="$(ls src/ppc/*.cpp src/disc/*.cpp wiiu/*.cpp) src/input/link.cpp src/input/controls.cpp"
+ALL="$(ls src/ppc/*.cpp src/disc/*.cpp wiiu/*.cpp) src/input/link.cpp src/input/controls.cpp src/input/mic.cpp"
 [ $W = a64 ] && ALL=$(echo $ALL | tr ' ' '\n' | grep -v "wiiu/paint_gl")
 L=()
 for f in $ALL; do

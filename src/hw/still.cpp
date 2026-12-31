@@ -11,10 +11,21 @@ static constexpr size_t PART = offsetof(Cpu, irq);  // the registers
 static bool g_asked;
 static u32 (*g_read)(Cpu *, u32, u32);
 static void (*g_write)(Cpu *, u32, u64, u32);
-static u32 read_seen(Cpu *c, u32 a, u32 n) { return g_asked = true, g_read(c, a, n); }
+// How the list of commands goes is as good as memory: until an event nobody but the program changes it. But for one thing, whether the chip has taken them
+// all, which another core says at any time (System::list_status)
+static constexpr u32 LIST = 0x0C000000, TAKEN = 8, AS_IS = ~0u;
+static bool g_lists;                         // it was asked for
+static u32 g_list, g_list_says = AS_IS;      // and what it was; and what it's to be, for who tries
+static u32 read_seen(Cpu *c, u32 a, u32 n) {
+    if ((a & PHYS) != LIST || n != 2) return g_asked = true, g_read(c, a, n);
+    if (g_list_says != AS_IS) return g_list_says;
+    const u32 v = g_read(c, a, n);
+    if (g_lists && v != g_list) g_asked = true;
+    return g_lists = true, g_list = v;
+}
 static void write_seen(Cpu *c, u32 a, u64 v, u32 n) { g_asked = true, g_write(c, a, v, n); }
 // (and when it's only tried)
-static u32 read_none(Cpu *, u32, u32) { return g_asked = true, 0; }
+static u32 read_none(Cpu *, u32 a, u32 n) { return (a & PHYS) == LIST && n == 2 && g_list_says != AS_IS ? g_list_says : (g_asked = true, 0); }
 static void write_none(Cpu *, u32, u64, u32) { g_asked = true; }
 
 bool Still::touch(const Cpu &c, u32 ea, u32 bytes, u32 how) {
@@ -162,18 +173,52 @@ bool Still::later(System &s, const u8 *was) {
     return good;
 }
 
+// c is back where the round began, which asks how the list goes. Whether it's the same to it if the chip has taken it all: a program that looks now and then
+// whether the chip has stopped for good, with all the time that the others leave, would wait for each drawing if it weren't
+bool Still::either_way(System &s, const u8 *was) {
+    Cpu &c = s.cpu;
+    static u8 here[PART];
+    memcpy(here, (void *)&c, PART);
+    const u32 from = c.pc;
+    const bool uses = floats, asks = clock;
+    std::vector<Word> had = words, more;  // more: what it's asked of the memory then, which is of the round too: it may go on when that changes
+    bool good = true;
+    c.read = read_none, c.write = write_none;
+    // What it leaves written then must be the round's own things, or nobody's: below the stack
+    const auto its = [&](u32 at) { return (c.gpr[1] & PHYS) > at && (c.gpr[1] & PHYS) - at < 0x1000 || std::any_of(had.begin(), had.end(), [&](const Word &w) { return w.at == at && w.how & WRITTEN; }); };
+    for (u32 k = 0; k < 2 && good; k++) {  // told the other thing; and then, with what it made of that, the one it was told
+        clear(), g_list_says = g_list ^ (k ? 0 : TAKEN);
+        bool back = false;
+        for (u32 n = 0; n < 2 * now.size() && good && !back; n++) good = step(s), back = c.pc == from && same(c, was, !k, uses);
+        good = good && back && as_it_was(c) && floats == uses && clock == asks;
+        for (const Word &w : words) {
+            if (w.how & WRITTEN) good = good && (be32(c.mem + w.at) == w.was || its(w.at)), put32(c.mem + w.at, w.was);
+            if (w.how & READ) more.push_back({w.at, w.was, READ});
+        }
+    }
+    g_list_says = AS_IS, g_asked = false, floats = uses, clock = asks, c.read = read_seen, c.write = write_seen;
+    memcpy((void *)&c, here, PART);
+    if (good) had.insert(had.end(), more.begin(), more.end()), seen.insert(seen.end(), more.begin(), more.end());
+    words = std::move(had);
+    return good;
+}
+
 bool Still::round(System &s, u32 most) {
     Cpu &c = s.cpu;
     static u8 was[PART];
     u32 from = 0, next = 64;
-    const auto begin = [&] { memcpy(was, (void *)&c, PART), from = c.pc, clear(), now.clear(), clock = floats = false; };
+    const auto begin = [&] { memcpy(was, (void *)&c, PART), from = c.pc, clear(), now.clear(), clock = floats = g_lists = false; };
+    bool busy = false;  // it waits for the chip to take the list, which takes the time it takes
     const auto back = [&] {
-        return c.pc == from && same(c, was, clock, floats) && as_it_was(c) && (!clock || later(s, was));
+        if (!(c.pc == from && same(c, was, clock, floats) && as_it_was(c) && (!clock || later(s, was)))) return false;
+        list = !g_lists ? NO_LIST : either_way(s, was) ? EITHER : ALL;
+        busy = list == ALL && !(g_list & TAKEN), status = g_list & (list == EITHER ? ~TAKEN : ~0u);
+        return !busy;
     };
     begin();
     g_asked = false, g_read = c.read, g_write = c.write, c.read = read_seen, c.write = write_seen;
     bool found = false, look = true, looked = false;
-    for (steps = 0; steps < most && c.cycles > 0 && !found; steps++) {
+    for (steps = 0; steps < most && c.cycles > 0 && !found && !busy; steps++) {
         // (what it comes from may have left something that no round leaves, though nothing reads it: from further on, then)
         // One that looks at the clock begins there: all it made of what the clock said before is done with
         const u32 w = be32(s.ram(c.pc));
@@ -187,8 +232,8 @@ bool Still::round(System &s, u32 most) {
     return found;
 }
 
-static bool still_so(const System &s, const Still::Round &r) {
-    return s.time() < r.until && std::all_of(r.seen.begin(), r.seen.end(), [&](const Still::Word &w) { return be32(s.cpu.mem + w.at) == w.was; });
+static bool still_so(System &s, const Still::Round &r) {
+    return s.time() < r.until && (!r.list || s.list_status(r.list == Still::ALL) == r.status) && std::all_of(r.seen.begin(), r.seen.end(), [&](const Still::Word &w) { return be32(s.cpu.mem + w.at) == w.was; });
 }
 
 void Still::happened(System &s) {
@@ -260,6 +305,7 @@ bool Still::look(System &s, u32 known) {
             places.erase(std::unique(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.spot == b.spot; }), places.end());
             LOG("[still] it waits at %08x, going round %zu instructions\n", c.pc, now.size());
         }
+        if (list == NO_LIST) status = 0;
         if (!clock) until = ~0ull, seen = words, std::erase_if(seen, [](const Word &w) { return !(w.how & READ); });
         std::sort(seen.begin(), seen.end(), [](const Word &a, const Word &b) { return a.at < b.at; });
         seen.erase(std::unique(seen.begin(), seen.end(), [](const Word &a, const Word &b) { return a.at == b.at; }), seen.end());
@@ -270,8 +316,8 @@ bool Still::look(System &s, u32 known) {
         const auto age = [&](const Round &r) { return s.time() < r.until ? r.used : 0; };
         for (Round &r : last) if (age(r) < age(*to)) to = &r;
         const auto equal = [](const std::vector<Word> &a, const std::vector<Word> &b) { return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Word &x, const Word &y) { return x.at == y.at && x.was == y.was; }); };
-        for (Round &r : last) if (r.pc == c.pc && !r.start.empty() && same(c, r.start.data(), clock, floats) && equal(r.seen, seen)) to = &r;
-        *to = {c.pc, (u32)now.size(), until, s.time(), clock, floats, {(const u8 *)&c, (const u8 *)&c + PART}, seen, now};
+        for (Round &r : last) if (r.pc == c.pc && !r.start.empty() && same(c, r.start.data(), clock, floats) && r.list == list && r.status == status && equal(r.seen, seen)) to = &r;
+        *to = {c.pc, (u32)now.size(), until, s.time(), clock, floats, list, status, {(const u8 *)&c, (const u8 *)&c + PART}, seen, now};
         std::sort(to->places.begin(), to->places.end());
         return holds = to, true;
     }

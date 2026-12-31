@@ -19,6 +19,9 @@ struct Around {
 // The pictures of Game Boy Advances played on this same screen (front/screens.h), 240x160 each, and where all go: of the screen's pixels, from the top
 struct Place { int x = 0, y = 0, w = 0, h = 0; };
 struct Beside { u32 n = 0; Place game, advance[4]; };
+// For the pictures in between: where among the screen's times a field's picture is going to be, counted from some moment; how many of them there are for each
+// field, 0: it isn't known; and whether it's always as many
+struct Wish { double at = 0; float each = 0; bool steady = true; };
 struct Renderer {
     virtual ~Renderer() = default;
     virtual void draw(Gx &g) = 0;   // the primitives in vb and ib
@@ -48,11 +51,13 @@ struct Renderer {
     virtual void keep(const std::string &) {}
     // A copy of the frame buffer, by its address: its points, first row first, and its size. It waits for the chip
     virtual bool look(u32, std::vector<u8> &, u32 &, u32 &) { return false; }
+    // The game's textures are changed for a pack's from now on, or kept as files; null: no more. most: bytes of the pack's that the chip has at once
+    virtual void pack(struct Textures *, u64 most) { (void)most; }
     // Painting on another thread: once it's set, that thread, with the context, stays in `paint_apart` until it's not
     virtual void set_apart(bool) {}
     virtual void paint_apart() {}
     virtual void finish() {}         // until all that was asked is painted
-    // Two of a game's options. between: programs that draw thirty pictures a second get others in between (between.h); set before painting goes
+    // Two of a game's options. between: others are made between the program's pictures (between.h), and `wants` says how many; set before painting goes
     // to another thread. hurry: we're late: what's drawn next can be left out, and what's already on the screen isn't shown again; as_is: whatever's asked for is shown
     bool between = false, hurry = false, as_is = false;
     bool unseen = false;             // what's asked to be shown isn't: the program is catching up with others'
@@ -60,14 +65,16 @@ struct Renderer {
     // The scene is drawn smaller when the chip can't keep up: down to these quarters of a pixel for each of the console's, 0: it isn't. For tests,
     // always that size. slanted: samples of a texture seen at a slant, at most; 1: as the program asks. From any thread
     virtual void sized(u32 least, u32 fixed = 0) { (void)least, (void)fixed; }
-    virtual void largest(u32 scale) { (void)scale; }  // the frame buffer's pixels for each of the console's, from the next picture that starts from nothing
+    virtual void largest(u32 quarters) { (void)quarters; }  // the frame buffer's size, in quarters of a pixel for each of the console's, from the next picture that starts from nothing
     virtual void slanted(u32) {}
     virtual void patient(bool) {}    // pictures wait for programs that are new (paint.h); from any thread
     virtual u32 size(u32 *changes = nullptr) { (void)changes; return 0; }  // what it is now
     bool widen = false;              // a scene is drawn wider, for a screen of 16:9 (wide.h): `present` is given that place then
     u32 skipped = 0;                 // pictures
     u32 drawn = 0;                   // that were shown and weren't the one before again
-    std::atomic<u32> made_between = 0, refused_between = 0;
+    bool timeless = false;  // nobody is waiting: how long things take has no say in what's made in between (the PC's program, where a run is to be like another)
+    std::function<Wish(u32 fields)> wants;  // (from the last one shown; 0: one is shown now)
+    std::atomic<u32> made_between = 0, refused_between = 0, filled_between = 0, room_between = 0, seen_between = 0;  // room_between: how many times there's time to paint a picture; seen_between: with them, how many were on the screen
     std::atomic<u64> thinking_between = 0;  // ticks
     u32 textures = 0;                // made so far
     std::atomic<u32> programs = 0, missing = 0;  // missing: draws left out as their programs weren't made yet
@@ -81,8 +88,8 @@ struct Renderer {
     u32 shows = 0;
     virtual void watch(const std::function<void(const struct Sent &)> &) {}
 };
-// Needs a current OpenGL 3.3 context. scale: the frame buffer's pixels for each of the console's; shown: called after each picture is drawn
-Renderer *new_gl_renderer(u32 scale, const std::function<void()> &shown = {});
+// Needs a current OpenGL 3.3 context. quarters: the frame buffer's size, four times its pixels for each of the console's; shown: called after each picture is drawn
+Renderer *new_gl_renderer(u32 quarters, const std::function<void()> &shown = {});
 struct Painter;
 Renderer *new_renderer(Painter *p);  // with another painter (paint.h)
 
@@ -102,6 +109,11 @@ struct ShaderKeyHash {
     }
 };
 ShaderKey shader_key(const Gx &g, bool alpha_pass);
+// How a program makes one of its coordinates, for who changes what comes out of it (wide.h)
+struct Coordinate { bool by_matrix, flat, divided, unit, after, after_divides; u32 from, after_row; };  // from: 0 the place, 5 and on the vertex's own; flat: of those, two numbers and not three
+u32 coordinates_of(const ShaderKey &k, Coordinate (&to)[8]);  // how many
+u64 divisors(const Gx &g);  // which coordinates' matrices divide by 1, and which by the same as another
+float fog_by_place(const Gx &g);  // 0: it's to be reckoned for each point
 bool fades(const Gx &g);  // nothing is seen of a drawing none of whose vertices has alpha in its first color
 // Colors aren't rounded to whole numbers at each of the combiners' stages, only where it could be seen: half the work, and a point in 255 away at times
 inline bool g_quick_colors = false;
@@ -123,12 +135,15 @@ struct Uniforms {
     float coord_size[8][4]; // each coordinate's scale, in texels
     float color[4][4], konst[4][4];  // (whole numbers)
     float color8[4][4], konst8[4][4];  // their lowest eight bits
+    float unit_color[4][4], unit_konst[4][4], unit_color8[4][4], unit_konst8[4][4];  // the same four where 255 is 1: the quick programs'
     s32 ind[6][4];       // the indirect matrices' rows; w: the exponent
+    float warp[6][4];    // the same rows for a texture where 255 is 1, in texels; w: what they give for all three less 128
     float alpha_ref[4];  // the two references, the constant alpha, what's added to a depth texture
+    float alpha_unit[4];  // each of the two references so: what lies between is it when it's rounded
     s32 index[3][4];     // the matrices of vertices that don't name theirs: the place's, then each coordinate's
-    float fog[4], fog_color[4];
+    float fog[4], fog_color[4], fog_unit[4], fog_by[4];  // (the last: fog_by_place)
 };
-void fill_uniforms(const Gx &g, Uniforms &u, u64 matrices, bool registers);  // matrices: Gx::xf_new
+void fill_uniforms(const Gx &g, Uniforms &u, u64 matrices, u32 registers);  // Gx::xf_new, Gx::fresh
 // Where each bit of it goes, in bytes of the block: from, to
 struct Reach { u32 from, to; };
 inline Reach reach_of(u32 bit) {

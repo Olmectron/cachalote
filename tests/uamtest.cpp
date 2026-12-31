@@ -34,7 +34,7 @@ struct Many {
     void run() { for (std::thread &t : all) t.join(); }
 };
 #endif
-static const std::string k_head = "#version 450\n#define BLOCK layout(std140, binding = 0)\n#define WAY(n) layout(location = n)\n#define MAPS layout(binding = 0)\n#define EXACT\n";
+static const std::string k_head = "#version 450\n#define BLOCK layout(std140, binding = 0)\n#define WAY(n) layout(location = n)\n#define EVEN noperspective\n#define MAPS layout(binding = 0)\n#define EXACT\n";
 int main(int argc, char **argv) {
     const u32 threads = argc > 1 ? atoi(argv[1]) : 3, rounds = argc > 2 ? atoi(argv[2]) : 1;
     std::set<std::pair<bool, std::string>> all;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "../disc/packed.h"
 #include "../gx/render.h"
 
 namespace {
@@ -40,28 +41,11 @@ std::string wide_text(const View &v, size_t at, u32 most) {
     while (!t.empty() && t.back() == ' ') t.pop_back();
     return t;
 }
-// The Wii's packing: bytes, and copies of 3 to 18 of those written up to 4096 before
-bool unpack(const View &v, size_t at, std::vector<u8> &to) {
-    if (v.b(at) != 0x10) return false;
-    const u32 size = v.b(at + 1) | v.b(at + 2) << 8 | v.b(at + 3) << 16;
-    if (size > 32 << 20) return false;
-    to.clear(), to.reserve(size), at += 4;
-    while (to.size() < size && at < v.n) {
-        for (u32 bits = v.b(at++), k = 0; k < 8 && to.size() < size; k++, bits <<= 1) {
-            if (!(bits & 0x80)) { to.push_back(v.b(at++)); continue; }
-            const u32 c = v.h(at), back = (c & 0xFFF) + 1;
-            if (back > to.size()) return false;
-            for (u32 n = std::min<u32>((c >> 12) + 3, size - to.size()); n--;) to.push_back(to[to.size() - back]);
-            at += 2;
-        }
-    }
-    return to.size() == size;
-}
 // One of the three files: behind a checksum, perhaps packed
 std::vector<u8> inner(const View &v) {
     size_t at = v.is(0, "IMD5") ? 0x20 : 0;
     std::vector<u8> out;
-    if (v.is(at, "LZ77")) { if (!unpack(v, at + 4, out)) out.clear(); }
+    if (v.is(at, "LZ77")) { if (!unpack(v.p + at + 4, v.n - at - 4, out)) out.clear(); }
     else if (at < v.n) out.assign(v.p + at, v.p + v.n);
     return out;
 }

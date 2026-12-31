@@ -8,6 +8,7 @@
 #include "../version.h"
 #include "cartridges.h"
 #include "settings.h"
+#include "../mods/textures.h"
 
 using namespace controls;
 using namespace ui;
@@ -133,6 +134,7 @@ std::string Front::choose() {
         fclose(f);
     }
     games.look(), games.read(host.font), fill(), go_to(last);
+    bool sought = at_now() != last;  // (it may be in a folder that takes long to be looked in)
     for (;;) {
         const int n = (int)games.all.size();
         int &how = theme::chosen().view;
@@ -142,15 +144,17 @@ std::string Front::choose() {
             if (!n) {
                 int y = 120;
                 for (const std::string &l : wrapped("No games were found.\n\nPut your own discs' images in the card's cachalote/games folder: .rvz, .iso, .gcm, .ciso, .wbfs or .wad files, .wua for the Wii U, and programs, .dol and .elf.\n\n"
-                                                    "With  -  you can go through the card's folders to choose another one, where they are already."))
+                                                    "With  -  you can choose another folder where they are already: of the card, of a drive on USB, or of a computer or a NAS on the network."))
                     c.text(40, y, l.c_str(), S_TEXT), y += 28;
             }
             view.draw(c, how, at, ROWS, 648, zones);
+            if (!games.note.empty()) c.rect(30, 636, 1220, 24, S_ROW), c.text(40, 640, cut(games.note, 74).c_str(), S_WARN);
             foot(n ? "+  Leave     -  Folders     R3  View     Y  Settings     X  Options     A  Choose" : "+  Leave     -  Folders     Y  Settings");
         }
         if (!next()) return "";
         const std::string here = at_now();
-        if (games.take(stage)) fill(), go_to(here);
+        if (sought && (in.down || in.moves || in.tap_x >= 0)) sought = false;
+        if (games.take(stage)) { fill(), go_to(here); if (sought) { const int was = at; go_to(last); if (at_now() == last) sought = false; else at = was; } }
         if (view.moving()) fresh = true;
         if (in.down & PLUS) return "";
         if (in.down & (L3 | R3)) how = (how + 1) % list::VIEWS, view.renew(), theme::save(theme_file(host)), fresh = true;
@@ -187,55 +191,6 @@ std::string Front::choose() {
         }
         if (over) return "";
         fresh = true;
-    }
-}
-
-// The card's folders, to choose one more to look in
-void Front::browse() {
-    std::string where = host.root;
-    int here = 0;
-    std::vector<std::string> v;
-    u32 images = 0;
-    bool again = true;
-    for (fresh = true;;) {
-        if (again) {
-            again = false, fresh = true, images = 0, v.clear();
-            if (DIR *d = opendir((where + "/").c_str())) {
-                while (const dirent *e = readdir(d)) {
-                    struct stat st{};
-                    if (e->d_name[0] == '.') continue;
-                    if (e->d_type == DT_DIR || (e->d_type != DT_REG && !stat((where + "/" + e->d_name).c_str(), &st) && S_ISDIR(st.st_mode))) v.push_back(e->d_name);
-                    else images += is_game(e->d_name);
-                }
-                closedir(d);
-            }
-            std::sort(v.begin(), v.end(), [](const std::string &a, const std::string &b) { return strcasecmp(a.c_str(), b.c_str()) < 0; });
-        }
-        const int n = (int)v.size(), rows = 11;
-        here = std::clamp(here, 0, std::max(0, n - 1));
-        if (fresh) {
-            head(where == host.root ? "The card's folders" : where.substr(host.root.size()), std::to_string(images) + (images == 1 ? " game here" : " games here"));
-            const int top = std::clamp(here - rows / 2, 0, std::max(0, n - rows));
-            for (int k = top; k < std::min(n, top + rows); k++) {
-                const int y = 98 + 50 * (k - top);
-                if (k == here) list::List::chosen(c, 30, y, 1204, 46);
-                c.text(64, y + 15, plain_name(v[k], 70).c_str(), k == here ? S_ROW_TEXT : S_TEXT), zones.push_back({30, y, 1204, 50, 0, k});
-            }
-            if (!n) c.text(64, 120, "No folders in this one.", S_DIM);
-            list::List::bar(c, 1242, 98, rows * 50 - 4, top, rows, n);
-            foot("+  Close     B  Up     X  Look for games in this folder     A  Open");
-        }
-        if (!next() || in.down & PLUS) return;
-        const int was = here;
-        if (tapped >= 0) { if (tapped == here) in.down |= A; here = tapped; }
-        if (n && in.moves & (UP | DOWN)) here = list::List::move(list::LIST, here, n, 0, in.moves & DOWN ? 1 : -1, in.pressed());
-        fresh |= here != was;
-        if (in.down & X) return games.add_folder(where);
-        if (in.down & A && n) where += "/" + v[here], here = 0, again = true;
-        if (in.down & B) {
-            if (where == host.root) return;
-            where.resize(where.rfind('/')), here = 0, again = true;
-        }
     }
 }
 
@@ -330,8 +285,10 @@ int Front::own_settings() {
 // ---- a game's settings (host.h)
 bool Front::settings(const Game &g) {
     Options o = options_of(host, g.path, g.cafe);
+    Cheats cheats;
+    if (!g.id.empty() && !g.cafe) cheats.book.open(host.home, g.id), cheats.pack = !Textures::folders(host.home, g.id).empty();
     const int asked = settings(host, o, g.path, g.wii || g.program || g.cafe, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); },
-        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe, {languages_of(g)});
+        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe, {languages_of(g)}, g.id.empty() || g.cafe ? nullptr : &cheats);
     fresh = true, in.held = ~0u;  // (the button that closed it isn't for what's under it)
     return asked == Menu::START && !over;
 }

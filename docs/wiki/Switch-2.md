@@ -19,6 +19,8 @@ The file for the Switch doesn't work there, nor this one on a Switch. The rest i
 | **Speed** | It has much more to spare: 3x and 4x, and any of the [filters](Picture.md#filters), are for this one |
 | **Effects seen for the first time** | They stop the picture for longer than on a Switch. They're kept, and the next time they don't |
 | **A Joy-Con 2 as a mouse** | On its side on the table, it [points](Wii-Remote.md#pointing). In Wii games, and Wii U ones that use a Wii Remote |
+| **120 pictures a second** | Its own screen has them, for [Frames in between](Frames-in-between.md#for-120) |
+| **A microphone of its own** | For the [games that listen](Sound-and-vibration.md#the-microphone) |
 | **An icon in the HOME menu** | There isn't: games are started from the list |
 
 ## A card from a Switch

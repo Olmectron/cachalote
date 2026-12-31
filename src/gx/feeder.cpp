@@ -4,6 +4,7 @@
 
 #include "../hw/system.h"
 
+bool Feeder::vertices(void *system) { return ((System *)system)->gx->share.one(); }
 void Feeder::hand_over() {
     if (!filled) return;
     if (!reader.background) {
@@ -24,7 +25,7 @@ void Feeder::send(const u8 *p, u32 n) {
     memcpy(block + filled, p, n), filled += n;
     walk(stream, p, n, 0);
     if (new_picture) new_picture = false, finish();
-    else if (filled >= 4096 || !reader.background) hand_over();
+    else if (filled >= 4096 || !reader.background || reader.looks()) hand_over();
 }
 
 u32 Feeder::vertex_size(u32 f) {
@@ -57,7 +58,7 @@ void Feeder::foresee(u32 from, u32 size) {
         same = k + 1, lost = 0;
         if (const Call &c = calls[(k + 2) & 4095]; k + 2 < called && c.size) {
             const u8 *const p = sys.ram(c.from);
-            __builtin_prefetch(p), __builtin_prefetch(p + c.size - 1), __builtin_prefetch(&lists[place(c.from)]);
+            __builtin_prefetch(p), __builtin_prefetch(p + c.size - 1), __builtin_prefetch(&lists[place(c.from)]), __builtin_prefetch(&sets[place(c.from)]);
             if (c.size > 128) return void(calls[called++ & 4095] = {from, size});
             __builtin_prefetch(p + 64);
         }
@@ -83,9 +84,10 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
     const auto painting = [&](const u8 *h) {  // a register of the painting's part
         const u32 r = h[1], v = be32(h + 1) & mask;
         mask = r == 0xFE ? be32(h + 1) & 0xFFFFFF : 0xFFFFFF, cost += 6;
+        acts += r - 0x45 < 14;  // (all of these are among them)
         if (r == 0x45 && v & 2) sys.pe_later(true, 0, cost), cost = 0, tellings++;
         else if (r == 0x4B) copy_to = v;
-        else if (r == 0x52) (over = v >> 14 & 1) ? sys.picture_copied(copy_to) : copied(copy_to);
+        else if (r == 0x52) cost += 2000, (over = v >> 14 & 1) ? sys.picture_copied(copy_to) : copied(copy_to);
         else if (r == 0x47 || r == 0x48) sys.pe_later(false, (v & 0xFFFF) | (r == 0x48) << 16, cost), cost = 0, tellings++;
     };
     while (p < end) {
@@ -96,6 +98,11 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
         }
         const u32 c = w.have ? w.head[0] : *p;
         if (c == 0x61 && !w.have && end - p >= 5) { painting(p), p += 5; continue; }  // (they come in rows)
+        if (!c && !w.have) {  // (so do those that do nothing, to a list's end)
+            for (u64 v; end - p >= 8 && (memcpy(&v, p, 8), !v);) p += 8;
+            while (p < end && !*p) p++;
+            continue;
+        }
         // a command's first bytes, all that's needed of it here
         static const u8 firsts[16] = {1, 6, 5, 1, 5, 5, 5, 5, 9, 1, 1, 1, 5, 1, 1, 1};
         const u32 need = c >= 0x80 ? 3 : firsts[c >> 3];
@@ -109,16 +116,16 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
         if (c >= 0x80) {
             const u32 f = c & 7, count = be16(h + 1);
             over = false;
-            w.formats |= 1u << f, w.skip = (u64)count * (sizes[f] ? sizes[f] : vertex_size(f)), cost += 24 * count + 24;
+            w.formats |= 1u << f, w.needs |= (3 | 0x01010100u >> 6 << f) & ~w.set, w.skip = (u64)count * (sizes[f] ? sizes[f] : vertex_size(f)), cost += 24 * count + 24;
             continue;
         }
         switch (c >> 3) {
             case 1: {
                 const u32 r = h[1], v = be32(h + 2), k = r & 7;
-                w.more = true;
-                if (r >> 4 == 5) vcd_lo = v, memset(sizes, 0, sizeof sizes);
-                else if (r >> 4 == 6) vcd_hi = v, memset(sizes, 0, sizeof sizes);
-                else if (r >> 4 >= 7 && r >> 4 <= 9) vat[(r >> 4) - 7][k] = v, sizes[k] = 0;
+                if (r >> 4 < 5 || r >> 4 > 9) break;
+                const u32 n = r >> 4 == 5 ? 0 : r >> 4 == 6 ? 1 : 2 + 8 * ((r >> 4) - 7) + k;
+                set_format(n, v);
+                if (w.list) w.set |= 1u << n, h == w.head ? void(w.more = true) : void(w.at[n] = h - w.list);
                 break;
             }
             case 2: w.skip = 4 * (be16(h + 1) + 1), cost += w.skip; break;
@@ -129,6 +136,7 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
                 foresee(from, size);
                 const u8 *l = sys.ram(from);
                 List *seen = nullptr;
+                Sets *its = nullptr;
                 u64 ends = 0;
                 if (size >= 128 && mask == 0xFFFFFF) {
                     for (const u8 *q : {l, l + 8, l + size - 16, l + size - 8}) {
@@ -136,22 +144,41 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
                         memcpy(&v, q, 8), ends = (ends ^ v) * 0x9E3779B97F4A7C15ull, ends ^= ends >> 29;
                     }
                     List *const two = lists[place(from)];
-                    seen = two + (two[0].from != from && (two[1].from == from || two[1].used < two[0].used));
-                    if (seen->left && seen->from == from && seen->size == size && seen->ends == ends &&
-                        (!seen->each || (sizes[seen->format] ? sizes[seen->format] : vertex_size(seen->format)) == seen->each)) {
+                    seen = two + (two[0].from != from && (two[1].from == from || two[1].used < two[0].used)), its = &sets[place(from)][seen - two];
+                    const auto so = [&] {
+                        if (!seen->sets) return !seen->each || (sizes[seen->format] ? sizes[seen->format] : vertex_size(seen->format)) == seen->each;
+                        if (sum_of(its->needs) != its->sum) return false;
+                        for (u32 j = 0; j < its->n; j++) if (const u8 *q = l + its->at[j]; q[0] >> 3 != 1 || q[1] != its->which[j] || be32(q + 2) != its->is[j]) return false;
+                        for (u32 j = 0; j < its->n; j++) if (const u32 r = its->which[j]; true) set_format(r >> 4 == 5 ? 0 : r >> 4 == 6 ? 1 : 2 + 8 * ((r >> 4) - 7) + (r & 7), its->is[j]);
+                        return true;
+                    };
+                    if (seen->left && seen->from == from && seen->size == size && seen->ends == ends && so()) {
                         seen->left--, seen->used = sys.frames, cost += seen->cost;
                         break;
                     }
                 }
                 Walk list;
                 const u64 before = cost;
-                const u32 told = tellings;
-                walk(list, l, size, depth + 1);
+                const u32 did = acts;
+                u32 as_came[26];
+                if (seen) for (u32 k = 0; k < 26; k++) as_came[k] = format(k);
+                list.list = l, walk(list, l, size, depth + 1);
                 if (!seen) break;
                 *seen = {};
-                if (list.more || tellings != told || mask != 0xFFFFFF || std::popcount(list.formats) > 1) break;
+                if (list.more || acts != did || mask != 0xFFFFFF || std::popcount(list.set) > 6 || (!list.set && std::popcount(list.formats) > 1)) break;
                 const u32 f = list.formats ? std::countr_zero(list.formats) : 0;
-                *seen = {from, size, ends, (u32)(cost - before), (u16)(list.formats ? sizes[f] : 0), (u8)f, 64, sys.frames};
+                *seen = {from, size, ends, (u32)(cost - before), (u16)(list.formats ? sizes[f] : 0), (u8)f, 64, sys.frames, list.set != 0};
+                if (!list.set) break;
+                *its = {};
+                for (u32 s = list.set; s; s &= s - 1) {
+                    const u32 k = std::countr_zero(s), j = its->n++;
+                    its->which[j] = k == 0 ? 0x50 : k == 1 ? 0x60 : 0x70 + (k - 2) / 8 * 16 + (k - 2) % 8, its->at[j] = list.at[k], its->is[j] = format(k);
+                }
+                // (as they came: now they may be others)
+                u32 now[26];
+                for (u32 k = 0; k < 26; k++) now[k] = std::exchange(format(k), as_came[k]);
+                its->needs = list.needs, its->sum = sum_of(list.needs);
+                for (u32 k = 0; k < 26; k++) format(k) = now[k];
                 break;
             }
             case 12: painting(h); break;

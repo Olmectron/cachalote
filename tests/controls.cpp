@@ -1,5 +1,5 @@
 // What controls.cpp makes of what's held: buttons, the four ways a remote can be, where moving it points, and the settings in a file.
-// g++ -std=c++20 -O1 tests/controls.cpp src/input/controls.cpp && ./a.out
+// g++ -std=c++20 -O1 tests/controls.cpp src/input/controls.cpp src/input/mic.cpp && ./a.out
 #include <cmath>
 #include <cstdio>
 
@@ -10,7 +10,7 @@ extern const bool k_gba = true;
 static int bad, all;
 static void is(bool ok, const char *what) { all++, bad += !ok; if (!ok) printf("BAD: %s\n", what); }
 static bool near(float a, float b, float by = 0.06f) { return std::fabs(a - b) < by; }
-static bool at(const float *v, float x, float y, float z) { return near(v[0], x) && near(v[1], y) && near(v[2], z); }
+static bool at(const float *v, float x, float y, float z, float by = 0.06f) { return near(v[0], x, by) && near(v[1], y, by) && near(v[2], z, by); }
 
 int main() {
     Settings s;
@@ -28,6 +28,14 @@ int main() {
         h = {}, h.here = true, h.trigger[0] = 0.5f, h.trigger[1] = 1, p.gamecube(s, h, to);
         is(to.l == 127 && to.r == 255 && !to.buttons, "a GameCube controller's triggers, half way");
         h.buttons = ZL, p.gamecube(s, h, to), h.trigger[0] = h.trigger[1] = 0;
+        Settings half;
+        Pad part;
+        h.buttons = L, p.gamecube(half, h, part), is(part.r == 135 && !part.l && !(part.buttons & (Pad::R | Pad::L)), "R part of the way, by a button and with no click");
+        half.half = 100, p.gamecube(half, h, part), is(part.r == 180 && !(part.buttons & Pad::R), "and as far as it goes without one");
+        h.buttons = L | ZR, p.gamecube(half, h, part), is(part.r == 255 && part.buttons & Pad::R, "all the way counts, of both");
+        is(read(half, "gamecube.z", "L"), "Z, with L"), h.buttons = L, p.gamecube(half, h, part), is(!part.r && part.buttons & Pad::Z, "L is Z's then, and nothing else's");
+        is(read(half, "gamecube.r-half", "L"), "asked for"), p.gamecube(half, h, part), is(part.r && part.buttons & Pad::Z, "unless that's what's asked for");
+        h.buttons = ZL;
         is(to.l == 255 && to.buttons == Pad::L, "and all the way");
         s.stick[GAMECUBE][1] = NO_STICK, s.map[GAMECUBE][0][8] = RS_UP, h.stick[1][1] = 1, p.gamecube(s, h, to);
         is(to.cy == 128 && to.buttons & Pad::UP, "a stick as buttons");
@@ -95,7 +103,13 @@ int main() {
         h.stick[0][0] = 0, h.buttons = A, w = {}, run(w, SIDEWAYS, to, 1), is(!to.pointing && to.buttons == WiiPad::TWO, "sideways it doesn't point");
         h.stick[1][1] = 1, run(w, SIDEWAYS, to, 50), is(to.pointing && to.point_y > 0.2f && to.buttons == WiiPad::A, "a stick lifts it: it points, and its buttons are the other's");
         h.stick[1][1] = 0, run(w, SIDEWAYS, to, 300), is(to.pointing, "for a while");
-        run(w, SIDEWAYS, to, 200), is(!to.pointing && to.buttons == WiiPad::TWO, "and it's sideways again"), h = {}, h.here = true;
+        run(w, SIDEWAYS, to, 400), is(!to.pointing && to.buttons == WiiPad::TWO, "and it's sideways again");
+        h.buttons = R3, run(w, SIDEWAYS, to, 2), h.buttons = X | ZL, run(w, SIDEWAYS, to, 900);
+        is(to.pointing && near(to.point_x, 0) && near(to.point_y, 0) && to.buttons == (WiiPad::A | WiiPad::B), "a button lifts it, to the middle; its own A and B; and B holds it there");
+        h.buttons = LEFT, run(w, SIDEWAYS, to, 1), is(!to.pointing && to.buttons == WiiPad::UP, "walking, it's sideways at once");
+        h.buttons = 0, h.stick[1][0] = 1, to.blind = true, run(w, SIDEWAYS, to, 1), is(!to.pointing, "nor is it lifted if nobody asks what it sees");
+        h.stick[1][0] = 0, h.buttons = ZR | A, run(w, SIDEWAYS, to, 100), is(!to.pointing && to.buttons == WiiPad::A && at(to.force, 0, -1, 0, 0.1f), "stood up, its front to the ceiling");
+        h.buttons = 0, run(w, SIDEWAYS, to, 1), is(at(to.force, 0, 0, 1) && !to.pointing, "and back, at once"), h = {}, h.here = true;
         // the same swing by a Joy-Con: what its meters feel is what the remote's say, and where down is isn't lost on the way
         Arm hand;
         Player j;
@@ -105,6 +119,24 @@ int main() {
         to.sensing = true, swing(-1, 0, 1), is(!to.pointing, "its front isn't to the screen, if that's asked of it");
         swing(1, 0, 60), swing(0, -1, 100), to.sensing = true, swing(0, -1, 1), is(near(j.low[1], -1 * -1, 0.1f) && !to.pointing, "then down");
         swing(0, 0, 500), to.sensing = true, swing(0, 0, 1), is(to.pointing && at(j.low, 0, 0, -1), "and back");
+    }
+    {  // pushed and pulled: with a stick while B is held, and as it's felt
+        Player p;
+        float back = 0, ahead = 0;
+        h = {}, h.here = true, h.stick[0][1] = -1, run(p, REMOTE, to, 100), is(!to.near && !to.force[1], "the left stick alone is only the cross");
+        h.buttons = ZL;
+        for (int k = 0; k < 100; k++) run(p, REMOTE, to), back = std::max(back, to.force[1]);
+        is(near(to.near, -0.3f, 0.02f) && back > 0.2f && back < 0.5f && near(to.force[1], 0) && to.buttons == (WiiPad::B | WiiPad::DOWN), "with B, back");
+        h.stick[0][1] = 1, run(p, REMOTE, to), h.buttons = 0;
+        for (int k = 0; k < 100; k++) run(p, REMOTE, to), ahead = std::min(ahead, to.force[1]);
+        is(near(to.near, 0.3f, 0.02f) && ahead < -0.2f && ahead > -0.5f, "and forward, with B let go on the way");
+        h.buttons = 0, h.stick[0][1] = 0, run(p, REMOTE, to, 600), is(!to.near && !p.driven, "and it comes back");
+        h.motion.here = h.points = true, h.motion.down[1] = 0, h.motion.down[2] = -1, run(p, REMOTE, to, 50);
+        h.motion.turn[0] = 1e-6f;  // (it has a gyroscope)
+        h.motion.down[1] = 0.4f, run(p, REMOTE, to, 40), h.motion.down[1] = -0.4f, run(p, REMOTE, to, 40);  // (thrown back is felt forwards)
+        is(to.near < -0.1f && to.near > -0.25f, "moved back, a hand's length or so");
+        h.motion.down[1] = 0, run(p, REMOTE, to, 2000), is(near(to.near, 0, 0.02f), "and it's forgotten little by little");
+        s = {}, h = {}, h.here = true;
     }
     {  // a Classic Controller, and two consoles for one player
         Player p;

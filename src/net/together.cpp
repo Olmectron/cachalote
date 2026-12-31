@@ -51,6 +51,7 @@ void write(Put &p, const In &in) {
     for (float v : w.force) put(p, v, FORCE);
     for (float v : w.nunchuk_force) put(p, v, FORCE);
     for (float v : w.turn) put(p, v, TURN);
+    put(p, w.near, FORCE);
 }
 void read(Take &t, In &in) {
     in = {};
@@ -68,6 +69,7 @@ void read(Take &t, In &in) {
     for (float &v : w.force) v = t.get<s16>() * (1 / FORCE);
     for (float &v : w.nunchuk_force) v = t.get<s16>() * (1 / FORCE);
     for (float &v : w.turn) v = t.get<s16>() * (1 / TURN);
+    w.near = t.get<s16>() * (1 / FORCE);
 }
 // Two of the same player, one after the other, as one: what was pressed in the first is still seen
 void merge(In &to, const In &before) {
@@ -126,6 +128,7 @@ struct Real final : Together {
     std::deque<Field> fields;            // a guest's, to run
     Field field_now{};
     std::vector<In> own;                 // what's held here
+    u32 own_first = 0;                   // from which player on
     std::deque<std::vector<In>> own_late;
     double field_took = 0, waited_all = 0;
     u32 waits = 0, left_out = 0;
@@ -429,7 +432,10 @@ struct Real final : Together {
             now = s, state = BUSY, show();
             std::map<std::string, std::vector<u8>> all;
             u32 size = 0;
-            if (is == ALIKE) for (const char *n : k_files) if (auto f = read_file(game.saves + "/" + n); !f.empty()) size += f.size(), all[n] = std::move(f);
+            if (is == ALIKE && game.kept) all = game.kept();
+            else if (is == ALIKE) for (const char *n : k_files) all[n] = read_file(game.saves + "/" + n);
+            std::erase_if(all, [](const auto &f) { return f.second.empty(); });
+            for (const auto &[name, f] : all) size += f.size();
             for (const auto &[n, g] : guests) if (g.in) net.send(n, M_START, (Put{} << s.clock << (u8)s.wide << (u8)s.widen << (u8)s.language << (u8)equal << size).v);
             for (const auto &[name, f] : all) {
                 const u8 turned = name[0] == 'c' ? 0xFF : 0;
@@ -512,7 +518,7 @@ struct Real final : Together {
         if (state == READY) {
             state = PLAYING, own_late.clear();
             for (const Console &c : consoles) if (c.me) {
-                own.assign(c.count, {});
+                own.assign(c.count, {}), own_first = c.first;
                 say(c.count == 1 ? "You are player " + std::to_string(c.first + 1) + "." : "You are players " + std::to_string(c.first + 1) + (c.count == 2 ? " and " : " to ") + std::to_string(c.first + c.count) + ".");
             }
             for (auto &[n, g] : guests) g.last.assign(g.count, {});
@@ -608,6 +614,7 @@ struct Real final : Together {
         return waits = left_out = 0, waited_all = field_took = 0, t;
     }
     u32 delay() const override { return told_delay; }
+    int here(u32 port) const override { return is != ALIKE || state != PLAYING ? (int)port : port >= own_first && port < own_first + own.size() ? (int)(port - own_first) : -1; }
     bool pad(u32 port, Pad &p) override { return state == PLAYING && is == ALIKE && (p = field_now.in[port & 3].pad, true); }
     bool remote(u32 n, WiiPad &p) override {
         if (state == ALONE || is == CABLE) return false;

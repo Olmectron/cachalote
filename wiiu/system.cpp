@@ -6,7 +6,6 @@
 
 #include "cafe.h"
 
-void go_to(Cpu &c, u32 pc);
 Thread *system_thread(const char *name, void (*next)(Cpu &), u32 priority, u32 affinity);
 void gpu_changed(u32 at, u32 size);
 u32 shared_font(u32 kind, u32 &size);
@@ -135,7 +134,7 @@ void alarm_next(Cpu &c) {
 // ---- memory
 void nothing() {}
 void DCZeroRange(u32 a, u32 n) { const u32 from = a & ~31u; memset(g_mem + from, 0, ((a + n + 31) & ~31u) - from); }
-u32 OSBlockMove(u8 *to, const u8 *from, u32 n, u32) { return memmove(to, from, n), ea(to); }
+u32 OSBlockMove(u8 *to, const u8 *from, u32 n, u32 flush) { memmove(to, from, n); if (flush) gpu_changed(ea(to), n); return ea(to); }
 u32 OSBlockSet(u8 *to, u32 v, u32 n) { return memset(to, v, n), ea(to); }
 u32 memcpy_(u8 *to, const u8 *from, u32 n) { if (n) memmove(to, from, n); return ea(to); }
 u32 memset_(u8 *to, u32 v, u32 n) { if (n) memset(to, v, n); return ea(to); }
@@ -171,12 +170,39 @@ u64 OSGetAtomic64(b64 *p) { return be<u64>::turn(__atomic_load_n(&p->raw, __ATOM
 u64 OSSetAtomic64(b64 *p, u64 v) { return changed(p, [&](u64) { return v; }); }
 u64 OSAddAtomic64(b64 *p, u64 v) { return changed(p, [&](u64 o) { return o + v; }); }
 u32 OSCompareAndSwapAtomic64(b64 *p, u64 old, u64 v) { return put_if(p, old, v); }
+u32 OSCompareAndSwapAtomicEx64(b64 *p, u64 old, u64 v, b64 *was) { const bool same = put_if(p, old, v); if (was) *was = old; return same; }
+u64 OSAndAtomic64(b64 *p, u64 v) { return changed(p, [&](u64 o) { return o & v; }); }
+u64 OSOrAtomic64(b64 *p, u64 v) { return changed(p, [&](u64 o) { return o | v; }); }
+u64 OSXorAtomic64(b64 *p, u64 v) { return changed(p, [&](u64 o) { return o ^ v; }); }
+u32 OSTestAndClearAtomic(b32 *p, u32 bit) { return OSAndAtomic(p, ~(1u << (bit & 31))) >> (bit & 31) & 1; }
+u32 OSTestAndSetAtomic(b32 *p, u32 bit) { return OSOrAtomic(p, 1u << (bit & 31)) >> (bit & 31) & 1; }
+u32 OSTestAndClearAtomic64(b64 *p, u32 bit) { return OSAndAtomic64(p, ~(1ull << (bit & 63))) >> (bit & 63) & 1; }
+u32 OSTestAndSetAtomic64(b64 *p, u32 bit) { return OSOrAtomic64(p, 1ull << (bit & 63)) >> (bit & 63) & 1; }
+
+// watches: how long something takes, each time and in all
+struct Watch { b32 lock[4], name, times; b64 all, least, most, from; b32 on, a; };
+static_assert(sizeof(Watch) == 0x40);
+void OSResetStopwatch(Watch *w) { w->times = 0, w->all = 0, w->least = ~0ull, w->most = 0, w->on = 0; }
+void OSInitStopwatch(Watch *w, u32 name) { memset(w, 0, sizeof *w), w->name = name, OSResetStopwatch(w); }
+void OSStartStopwatch(Watch *w) { w->on = 1, w->from = now(); }
+void OSStopStopwatch(Watch *w) {
+    if (!w->on) return;
+    const u64 t = now() - w->from;
+    w->all = w->all + t, w->times += 1, w->on = 0, w->least = std::min<u64>(w->least, t), w->most = std::max<u64>(w->most, t);
+}
+u64 OSCheckStopwatch(Watch *w) { return w->all + (w->on ? now() - w->from : 0); }
 
 // ---- what's printed
 void OSReport(Cpu &c) {
     const std::string s = printed(c, at<char>(c.gpr[3]), 1, 0);
     if (static const char *from = getenv("CALLS"); from && s.find(from) != std::string::npos) g_trace = true;
     LOG("[program] %s", s.c_str());
+}
+void OSReportWarn(Cpu &c) { OSReport(c); }
+void COSVReport(Cpu &c) { if (c.gpr[4] < 2) LOG("[program] %s", printed(c, at<char>(c.gpr[5]), 3, 0).c_str()); }  // (errors and warnings)
+void OSSendFatalError(b32 *e, const char *where, u32 line) {
+    LOG("[program] an error it can't go on from: %u, in %s, line %u\n", (u32)e[1], text(where).c_str(), line);
+    g_cafe.why = "The program stopped: error " + std::to_string((u32)e[1]), g_cafe.exited = true, wait(1);
 }
 void COSWarn(Cpu &c) { LOG("[program] %s", printed(c, at<char>(c.gpr[4]), 2, 0).c_str()); }
 void OSVReport(Cpu &c, const char *f, u32 list) { LOG("[program] %s", printed(c, f, 0, 0, list).c_str()); }
@@ -205,6 +231,16 @@ u32 OSGetSharedData(u32 kind, u32, b32 *where, b32 *size) {  // the system's let
     return *where = a, *size = n, a != 0;
 }
 u32 one() { return 1; }
+template <u32 v> u32 number() { return v; }
+u64 OSGetOSID() { return 0x000500101000400Aull; }
+void OSGetArgcArgv(b32 *n, b32 *v) { *n = 1, *v = g_cafe.argv; }
+void OSGetMapVirtAddrRange(b32 *from, b32 *size) { *from = 0xA0000000, *size = 0x40000000; }
+void OSGetAvailPhysAddrRange(b32 *from, b32 *size) { *from = 0, *size = 0; }  // (no game here has said it wants any)
+void OSGetDataPhysAddrRange(b32 *from, b32 *size) { *from = DATA_BASE, *size = MEM2_END - DATA_BASE; }
+u32 OSQueryVirtAddr(u32 a) { return a >= DATA_BASE && a < MEM2_END ? 2 : 0; }
+void OSWaitMicroseconds(u32 n) { sleep_until(now() + (u64)n * TICKS / 1000000); }
+void OSGetCodegenVirtAddrRange(b32 *from, b32 *size) { if (from) *from = 0; if (size) *size = 0; }
+u32 PMCycles() { return (u32)(now() * 20); }
 u32 zero() { return 0; }
 void title_id(Cpu &c) { const u64 v = strtoull(g_cafe.title_id.c_str(), nullptr, 16); c.gpr[3] = v >> 32, c.gpr[4] = (u32)v; }
 u32 ENVGetEnvironmentVariable(const char *, char *to, u32 room) { if (to && room) *to = 0; return 0; }
@@ -250,24 +286,77 @@ u32 LCAlloc(u32 size) {
 void LCDealloc(u32 a) { if (g_locked && a >= g_locked && a < g_locked + LOCKED * CORES) g_pieces[(a - g_locked) / LOCKED] = 0; }
 u32 LCGetUnallocated(u32 core) { return LOCKED - PIECE * std::popcount(g_pieces[core % CORES]); }
 void LCLoadDMABlocks(u8 *to, const u8 *from, u32 blocks) { memcpy(to, from, 32 * (blocks ? blocks : 128)); }
+void LCStoreDMABlocks(u8 *to, const u8 *from, u32 blocks) { LCLoadDMABlocks(to, from, blocks), gpu_changed(ea(to), 32 * (blocks ? blocks : 128)); }  // (past the caches: there's nothing more to say)
 
-// libraries by name
+// libraries by name: the system's, and the program's own, which begin when they're first asked for
 std::map<u32, std::string> g_acquired;
-u32 OSDynLoad_Acquire(const char *name, b32 *to) {
-    u32 h = 0xDD000001;
-    for (; g_acquired.contains(h) && g_acquired[h] != name; h++) {}
-    g_acquired[h] = name, *to = h;
-    LOG("[program] takes %s\n", name);
-    return 0;
+void next_module(Cpu &c) {  // on the thread that asked: the functions they begin with are called one after another, and then it has its answer
+    std::vector<Thread::Later> &l = ((Thread &)c).later;
+    if (l.back().calls.empty()) { const u32 lr = l.back().lr; return l.pop_back(), c.lr = lr, c.gpr[3] = 0, go_to(c, lr); }
+    const auto [where, handle] = l.back().calls.front();
+    l.back().calls.erase(l.back().calls.begin());
+    c.gpr[3] = handle, c.gpr[4] = 1, c.lr = stub_of(next_module, "a module has begun"), go_to(c, where);
+}
+void acquire(Cpu &c, const char *name, b32 *to) {
+    LOG("[program] takes %s%s\n", name, module_there(name) ? "" : ": it isn't there");
+    if (!module_there(name)) return *to = 0, c.gpr[3] = 0xFFFCFFE9, void();
+    const u32 h = module_handle(name);
+    g_acquired[h] = name, *to = h, c.gpr[3] = 0;
+    if (auto calls = module_begins(name); !calls.empty()) ((Thread &)c).later.push_back({c.lr, 0, std::move(calls)}), next_module(c);
+}
+u32 OSDynLoad_IsModuleLoaded(const char *name, b32 *to) {  // (its handle or nothing: it isn't taken)
+    const u32 h = module_there(name) ? module_handle(name) : 0;
+    return *to = g_acquired.contains(h) ? h : 0, 0;
 }
 u32 OSDynLoad_FindExport(u32 h, u32 data, const char *name, b32 *to) {
     const auto f = g_acquired.find(h);
     if (f == g_acquired.end()) return 0xBAD10001;
-    return *to = import_of(f->second, name, data), 0;
+    return *to = module_gives(f->second, name, data), *to ? 0 : 0xBAD10002;
+}
+u32 OSDynLoad_AcquireContainingModule(u32 a, u32, b32 *to) {
+    u32 from;
+    const std::string name = module_at(a, from);
+    if (name.empty()) return 0xBAD10001;
+    return *to = module_handle(name), g_acquired[*to] = name, 0;
+}
+u32 OSDynLoad_GetModuleName(u32 h, char *to, b32 *room) {
+    const auto f = g_acquired.find(h);
+    if (f == g_acquired.end()) return 0xBAD10001;
+    const u32 n = (u32)f->second.size() + 1, had = *room;
+    if (*room = n; !to || had < n) return 0xBAD10003;
+    return memcpy(to, f->second.c_str(), n), 0;
+}
+// (kept to be told again: what we make for a module isn't of the program's memory)
+u32 g_allocators[2][2] = {};
+template <u32 k> u32 set_allocator(u32 take, u32 give) { return g_allocators[k][0] = take, g_allocators[k][1] = give, 0; }
+template <u32 k> u32 get_allocator(b32 *take, b32 *give) { if (take) *take = g_allocators[k][0]; if (give) *give = g_allocators[k][1]; return 0; }
+u32 OSGetSymbolName(u32 a, char *to, u32 room) {
+    u32 from;
+    const std::string name = module_at(a, from);
+    if (to && room) snprintf(to, room, "%s|", name.empty() ? "unknown" : name.c_str());
+    return from;
 }
 
 template <u32 v> void word_of(u32 a) { *at<b32>(a) = v; }
+void FSTimeToCalendarTime(u64 t, Calendar *c) {  // (a file's: in millionths of a second, since 1980)
+    OSTicksToCalendarTime(t / 1000000 * TICKS + t % 1000000 * TICKS / 1000000 - std::min<u64>(t / 1000000, 631152000) * TICKS, c);
+}
 const Export k_list[] = {
+    OURS(OSCompareAndSwapAtomicEx64), NAMED("OSSwapAtomic64", OSSetAtomic64), OURS(OSAndAtomic64), OURS(OSOrAtomic64), OURS(OSXorAtomic64), OURS(OSTestAndClearAtomic), OURS(OSTestAndSetAtomic),
+    OURS(OSTestAndClearAtomic64), OURS(OSTestAndSetAtomic64), OURS(OSResetStopwatch), OURS(OSInitStopwatch), OURS(OSStartStopwatch), OURS(OSStopStopwatch), OURS(OSCheckStopwatch),
+    NAMED("OSDumpStopwatch", nothing), OURS(OSReportWarn), NAMED("OSReportInfo", OSReport), NAMED("OSReportVerbose", nothing), OURS(COSVReport), NAMED("COSError", COSWarn), NAMED("COSInfo", nothing),
+    NAMED("COSVerbose", nothing), OURS(OSSendFatalError), NAMED("OSSetPanicCallback", nothing), NAMED("OSLogPrintf", nothing), NAMED("__OSConsoleWrite", OSConsoleWrite), OURS(OSGetOSID),
+    NAMED("OSGetUPID", number<15>), NAMED("OSGetPFID", number<15>), NAMED("__OSGetProcessSDKVersion", number<21204>), NAMED("__OSGetTitleVersion", zero), NAMED("OSGetConsoleType", number<3>),
+    NAMED("OSIsNormalBoot", one), NAMED("OSIsColdBoot", one), NAMED("OSIsProdMode", one), NAMED("OSIsECOBoot", zero), NAMED("OSIsECOMode", zero), NAMED("OSIsStandbyBoot", zero),
+    NAMED("OSIsOffBoot", zero), NAMED("OSIsCompatBoot", zero), NAMED("OSIsSchedulerLocked", zero), NAMED("OSReschedule", nothing), OURS(OSGetArgcArgv), OURS(OSGetMapVirtAddrRange),
+    OURS(OSGetAvailPhysAddrRange), OURS(OSGetDataPhysAddrRange), OURS(OSQueryVirtAddr), OURS(OSWaitMicroseconds), OURS(OSGetCodegenVirtAddrRange), NAMED("OSGetCodegenCore", one),
+    NAMED("OSGetCodegenMode", zero), NAMED("__OSPhysicalToEffectiveCached", OSEffectiveToPhysical), NAMED("__OSPhysicalToEffectiveUncached", OSEffectiveToPhysical), OURS(PMCycles),
+    NAMED("PMBegin", nothing), NAMED("PMEnd", nothing), NAMED("OSSetPerformanceMonitor", nothing), NAMED("PPCSync", nothing), NAMED("PPCIsync", nothing), NAMED("PPCEieio", nothing),
+    NAMED("PPCMfmsr", number<MSR_FP | MSR_EE | MSR_PR>), NAMED("PPCMfpvr", number<0x70010201>), NAMED("PPCSetFpIEEEMode", nothing), NAMED("PPCSetFpNonIEEEMode", nothing),
+    NAMED("DCBlockFlush", nothing), NAMED("DCCoreFlushAll", nothing), NAMED("ICBlockInvalidate", nothing), NAMED("OSSetAlarmEx", OSSetAlarm), NAMED("OSSetPeriodicAlarmEx", OSSetPeriodicAlarm),
+    NAMED("LCHardwareIsAvailable", one), NAMED("LCGetMaxSize", number<LOCKED>), NAMED("OSGetSystemMode", zero), NAMED("OSSetScreenCapturePermissionEx", one), NAMED("OSGetScreenCapturePermission", one),
+    NAMED("UCDeleteSysConfig", zero), NAMED("MCP_GetTitleId", zero), NAMED("OSSetSwitchThreadCallback", zero), NAMED("OSReleaseForeground", nothing), OURS(FSTimeToCalendarTime),
+    NAMED("OSGetLastError", zero), NAMED("OSGetHardwareVersion", number<0x26100028>),
     OURS(OSGetTime), OURS(OSGetSystemTime), OURS(OSGetTick), OURS(OSGetSystemTick), OURS(OSTicksToCalendarTime), OURS(OSCalendarTimeToTicks), OURS(OSCreateAlarm),
     OURS(OSCreateAlarmEx), OURS(OSSetAlarm), OURS(OSSetPeriodicAlarm), OURS(OSCancelAlarm), OURS(OSCancelAlarms), OURS(OSSetAlarmTag), OURS(OSSetAlarmUserData),
     OURS(OSGetAlarmUserData), OURS(OSWaitAlarm), NAMED("DCFlushRange", gpu_changed), NAMED("DCFlushRangeNoSync", gpu_changed), NAMED("DCInvalidateRange", nothing),
@@ -280,14 +369,16 @@ const Export k_list[] = {
     NAMED("OSIsDebuggerPresent", zero), NAMED("OSIsDebuggerInitialized", zero), NAMED("OSSetExceptionCallback", zero), NAMED("OSSetExceptionCallbackEx", zero),
     NAMED("OSEnableHomeButtonMenu", one), NAMED("OSBlockThreadsOnExit", nothing), NAMED("OSSavesDone_ReadyToRelease", nothing), NAMED("OSGetTitleID", title_id),
     NAMED("OSGetSecurityLevel", zero), NAMED("OSGetBootPMFlags", zero), OURS(ENVGetEnvironmentVariable), NAMED("UCOpen", one), NAMED("UCClose", zero), OURS(UCReadSysConfig),
-    NAMED("UCWriteSysConfig", zero), OURS(OSDynLoad_Acquire), OURS(OSDynLoad_FindExport), NAMED("OSDynLoad_Release", zero), NAMED("OSDynLoad_SetAllocator", zero),
-    NAMED("OSDynLoad_SetTLSAllocator", zero), NAMED("IMDisableDim", zero), NAMED("IMEnableDim", zero), NAMED("IMIsDimEnabled", zero), NAMED("IMDisableAPD", zero), NAMED("IMEnableAPD", zero),
+    NAMED("UCWriteSysConfig", zero), NAMED("OSDynLoad_Acquire", acquire), OURS(OSDynLoad_FindExport), NAMED("OSDynLoad_Release", zero), OURS(OSDynLoad_IsModuleLoaded),
+    OURS(OSDynLoad_AcquireContainingModule), OURS(OSDynLoad_GetModuleName), OURS(OSGetSymbolName), NAMED("OSDynLoad_AddNotifyCallback", zero), NAMED("OSDynLoad_AddNofifyCallback", zero),
+    NAMED("OSDynLoad_DelNotifyCallback", nothing), NAMED("OSDynLoad_GetNumberOfRPLs", zero), NAMED("OSDynLoad_GetRPLInfo", zero),
+    NAMED("OSDynLoad_SetAllocator", set_allocator<0>), NAMED("OSDynLoad_GetAllocator", get_allocator<0>), NAMED("OSDynLoad_SetTLSAllocator", set_allocator<1>), NAMED("OSDynLoad_GetTLSAllocator", get_allocator<1>), NAMED("IMDisableDim", zero), NAMED("IMEnableDim", zero), NAMED("IMIsDimEnabled", zero), NAMED("IMDisableAPD", zero), NAMED("IMEnableAPD", zero),
     NAMED("IMIsAPDEnabled", zero), NAMED("OSIsHomeButtonMenuEnabled", one),
     NAMED("IMGetTimeBeforeAPD", nothing_there), NAMED("IMIsAPDEnabledBySysSettings", nothing_there), NAMED("MCP_Open", one), OURS(MCP_GetSysProdSettings), NAMED("MCP_Close", zero),
     OURS(bspGetHardwareVersion), NAMED("OSReadRegister16", zero), NAMED("OSWriteRegister16", nothing), NAMED("__OSReadRegister32Ex", zero), NAMED("__OSWriteRegister32Ex", nothing),
     NAMED("OSEnforceInorderIO", nothing), NAMED("OSDriver_Register", zero), NAMED("OSDynLoad_GetLoaderHeapStatistics", heap_figures), NAMED("OSSetScreenCapturePermission", one),
     NAMED("__PPCExit", leave), OURS(LCAlloc), OURS(LCDealloc), OURS(LCGetUnallocated), NAMED("LCEnableDMA", one), NAMED("LCDisableDMA", nothing), NAMED("LCIsDMAEnabled", one),
-    OURS(LCLoadDMABlocks), NAMED("LCStoreDMABlocks", LCLoadDMABlocks), NAMED("LCWaitDMAQueue", nothing), NAMED("LCGetDMAQueueLength", zero),
+    OURS(LCLoadDMABlocks), OURS(LCStoreDMABlocks), NAMED("LCWaitDMAQueue", nothing), NAMED("LCGetDMAQueueLength", zero),
     {"environ", nullptr, 16}, {"_iob", nullptr, 0x1000}, {"__gh_FOPEN_MAX", nullptr, 4, word_of<100>}, {"__stdio_cleanup", nullptr, 4}, {"__atexit_cleanup", nullptr, 4},
     {"__cpp_exception_init_ptr", nullptr, 4}, {"__cpp_exception_cleanup_ptr", nullptr, 4},
 };

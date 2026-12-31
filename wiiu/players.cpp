@@ -1,4 +1,5 @@
 #include "players.h"
+#include "../src/input/mic.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,6 +64,7 @@ void Players::gamepad(const Settings &s, u32 k) {
     stick_of(s, GAMEPAD, 0, n, h.left), stick_of(s, GAMEPAD, 1, n, h.right);
     // the finger: with its button held, the right stick moves it, and another touches with it. That button, pressed and let go alone, is the game's too
     const u32 by = b & m[P_POINT];
+    if (b & m[P_BLOW]) mic::blow();
     if (screens[k].quiet) alone = 0, used = true;
     if (by) {
         alone |= by, used |= std::hypot(h.right[0], h.right[1]) > .3f || b & m[P_TOUCH];

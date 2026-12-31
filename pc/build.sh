@@ -18,7 +18,7 @@ if [ -n "$GBA" ]; then
 fi
 echo "extern const char k_build[]; const char k_build[] = \"$(cat src/common.h src/disc/* src/gx/* src/hw/* src/net/* src/ppc/* | cksum | tr ' ' -)\";" > $OUT/build_id.cpp
 $CXX $FLAGS -c $OUT/build_id.cpp -o $OUT/build_id.o
-ALL="$(ls src/*/*.cpp pc/main.cpp wiiu/about.cpp wiiu/zar.cpp wiiu/disc.cpp | grep -v $SKIP)"
+ALL="$(ls src/*/*.cpp pc/main.cpp pc/dsp_real.cpp wiiu/about.cpp wiiu/zar.cpp wiiu/disc.cpp | grep -v $SKIP)"
 for f in $ALL; do
     o=$OUT/$(echo ${f%.cpp} | tr / _).o; L+=($o)
     if [ ! -e $o ] || [ -n "$(find src wiiu/*.h $f -newer $o \( -name '*.h' -o -path $f \))" ]; then echo "$CXX $FLAGS -c $f -o $o"; fi

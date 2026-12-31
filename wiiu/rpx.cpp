@@ -4,6 +4,7 @@
 #include <atomic>
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <unordered_map>
 
@@ -25,14 +26,14 @@ u32 g_called;
 void missing(Cpu &c) {
     Stub &s = stubs[g_called];
     if (!s.told) LOG("[missing] %s(%x, %x, %x, %x) from %08x\n", s.name.c_str(), c.gpr[3], c.gpr[4], c.gpr[5], c.gpr[6], c.lr), s.told = true;
-    c.gpr[3] = 0;
-}
-bool same_library(std::string a, std::string b) {
-    const auto bare = [](std::string &s) { if (s.size() > 4 && !s.compare(s.size() - 4, 4, ".rpl")) s.resize(s.size() - 4); };
-    return bare(a), bare(b), a == b;
+    // (a constructor gives the place of what it made, and makes the room for it if it's told none)
+    if (s.name.find("/__ct__") != std::string::npos) { if (!c.gpr[3]) c.gpr[3] = heap_alloc(0x1000, 8); return; }
+    // (one that would answer later never will: it says it couldn't. And there's nobody at the other end of a socket)
+    const bool later = s.name.find("Async") != std::string::npos, nn = s.name.find("__Q") != std::string::npos;
+    c.gpr[3] = later && nn ? 0xA0B3D200 : later || s.name.starts_with("nsysnet/") ? -1 : 0;
 }
 const Export *find(const std::string &lib, const std::string &name) {
-    for (const Library *l = g_libraries; l; l = l->next) if (same_library(l->name, lib)) for (u32 k = 0; k < l->count; k++) if (name == l->list[k].name) return &l->list[k];
+    for (const Library *l = g_libraries; l; l = l->next) if (lib == l->name) for (u32 k = 0; k < l->count; k++) if (name == l->list[k].name) return &l->list[k];
     return nullptr;
 }
 }  // namespace
@@ -153,75 +154,120 @@ void watch_all() {
     }
 }
 
-bool load_program(const std::vector<u8> &f, std::string &why) {
-    g_code_direct = direct;
-    struct Section { u32 name, type, flags, addr, off, size, link, info, align, each; std::vector<u8> bytes; };
-    if (f.size() < 52 || be32(&f[0]) != 0x7F454C46 || be16(&f[7]) != 0xCAFE) return why = "It isn't a Wii U program.", false;
-    const u32 at0 = be32(&f[32]), count = be16(&f[48]), names = be16(&f[50]);
-    if ((u64)at0 + 40 * count > f.size() || names >= count) return why = "The program is damaged.", false;
-    std::vector<Section> s(count);
+// ---- the program, and the modules some bring beside it (.rpl): each made for the same places, so all but the program itself go somewhere else
+namespace {
+struct Section { u32 name, type, flags, addr, off, size, link, info, align, each; std::vector<u8> bytes; u32 at = 0; };  // addr: where its file says; at: where it is
+struct Module {
+    std::string name;  // without what comes after its dot
+    std::vector<Section> s;
+    u32 names = 0, entry = 0, sda = 0, sda2 = 0, stack = 0;
+    std::map<std::string, u32> gives[2];  // what others may take: functions, and data
+    std::vector<Module *> needs;
+    u32 thread_from = 0, thread_size = 0, thread_there = 0;  // what each thread has a copy of (thread_local): where it is, all of it, and how much of it isn't zeros
+    bool begun = false;
+    std::string name_of(const Section &x) const { return x.name < s[names].size ? std::string((const char *)&s[names].bytes[x.name]) : std::string(); }
+    u32 moved(u32 v) const {  // an address its file says
+        for (const Section &x : s) if (x.at && v - x.addr < std::max(x.size, 1u)) return x.at + (v - x.addr);
+        for (const Section &x : s) if (x.at && v == x.addr + x.size) return x.at + x.size;  // (an end)
+        return v;
+    }
+};
+std::vector<std::unique_ptr<Module>> modules;  // the program is the first
+std::string bare(std::string n) {
+    n = n.substr(n.find_last_of("/\\") + 1);
+    if (n.size() > 4 && (n.ends_with(".rpl") || n.ends_with(".rpx"))) n.resize(n.size() - 4);
+    return n;
+}
+Module *module_of(const std::string &name) {
+    for (auto &m : modules) if (m->name == name) return m.get();
+    return nullptr;
+}
+
+bool read_module(const std::vector<u8> &f, Module &m) {
+    if (f.size() < 52 || be32(&f[0]) != 0x7F454C46 || be16(&f[7]) != 0xCAFE) return false;
+    const u32 at0 = be32(&f[32]), count = be16(&f[48]);
+    m.names = be16(&f[50]), m.entry = be32(&f[24]);
+    if ((u64)at0 + 40 * count > f.size() || m.names >= count) return false;
+    m.s.resize(count);
     for (u32 k = 0; k < count; k++) {
         const u8 *p = &f[at0 + 40 * k];
-        Section &x = s[k];
+        Section &x = m.s[k];
         u32 *const to[10] = {&x.name, &x.type, &x.flags, &x.addr, &x.off, &x.size, &x.link, &x.info, &x.align, &x.each};
         for (u32 j = 0; j < 10; j++) *to[j] = be32(p + 4 * j);
         if (x.type == 8 || !x.off) continue;
-        if ((u64)x.off + x.size > f.size()) return why = "The program is damaged.", false;
+        if ((u64)x.off + x.size > f.size()) return false;
         if (x.flags & 0x08000000) {
             x.bytes.resize(be32(&f[x.off]));
-            if (!inflate_zlib(&f[x.off + 4], x.size - 4, x.bytes.data(), x.bytes.size())) return why = "The program is damaged.", false;
+            if (!inflate_zlib(&f[x.off + 4], x.size - 4, x.bytes.data(), x.bytes.size())) return false;
             x.size = (u32)x.bytes.size();
         } else x.bytes.assign(f.begin() + x.off, f.begin() + x.off + x.size);
     }
-    const auto name = [&](const Section &x) { return x.name < s[names].size ? std::string((const char *)&s[names].bytes[x.name]) : std::string(); };
-    u32 code_end = CODE_BASE, data_end = DATA_BASE;
-    for (const Section &x : s) if (x.flags & 2 && (x.type == 1 || x.type == 8)) {
-        if (x.addr >= CODE_BASE && x.addr < DATA_BASE) code_end = std::max(code_end, x.addr + x.size);
-        else if (x.addr >= DATA_BASE && x.addr + (u64)x.size < MEM2_END) data_end = std::max(data_end, x.addr + x.size);
-        else return why = "The program has a part where there can be none.", false;
-        if (!x.bytes.empty()) memcpy(g_mem + x.addr, x.bytes.data(), x.size);
-        else memset(g_mem + x.addr, 0, x.size);
+    for (const Section &x : m.s) if (x.type == 0x80000004 && x.size >= 0x60) m.sda = be32(&x.bytes[0x24]), m.sda2 = be32(&x.bytes[0x28]), m.stack = be32(&x.bytes[0x2C]);
+    return true;
+}
+// Its parts go to the memory: code and data after what there is already, or where the file says
+constexpr u32 LOADER_BASE = 0xC0000000;
+bool place_module(Module &m, bool program, u32 &code_end, u32 &data_end, std::string &why) {
+    u32 from[2] = {~0u, ~0u}, to[2] = {};
+    const auto its = [](const Section &x) { return x.flags & 2 && (x.type == 1 || x.type == 8) && x.addr < LOADER_BASE; };  // (from there on is what only the loader reads)
+    const auto loaded = [&](const Section &x) { return its(x) && (x.type == 1 || !(x.flags & 0x400)) && x.size; };
+    const auto is_data = [](const Section &x) { return x.addr >= DATA_BASE; };
+    for (const Section &x : m.s) if (loaded(x)) from[is_data(x)] = std::min(from[is_data(x)], x.addr), to[is_data(x)] = std::max(to[is_data(x)], x.addr + x.size);
+    const u32 room = 0x1000 - 1, base[2] = {(code_end + room) & ~room, (data_end + room) & ~room};
+    for (Section &x : m.s) if (its(x)) {
+        const bool d = is_data(x);
+        x.at = program ? x.addr : from[d] == ~0u ? 0 : base[d] + (x.addr - (from[d] & ~room));
+        if (!x.size) continue;
+        if (x.at < CODE_BASE || (u64)x.at + x.size >= (d ? MEM2_END : DATA_BASE)) return why = "The program has a part where there can be none.", false;
+        const bool thread = x.flags & 0x400;  // (what's all zeros of a thread's own may have another part's place)
+        if (!thread || x.type == 1) (d ? data_end : code_end) = std::max(d ? data_end : code_end, x.at + x.size);
+        if (!x.bytes.empty()) memcpy(g_mem + x.at, x.bytes.data(), x.size);
+        else if (!thread) memset(g_mem + x.at, 0, x.size);
+        if (thread) {  // (one after another: first those with something in them)
+            if (!m.thread_size) m.thread_from = x.at;
+            m.thread_size = x.at + x.size - m.thread_from;
+            if (x.type == 1) m.thread_there = m.thread_size;
+        }
     }
-    stubs_at = stubs_next = (code_end + 0xFFF) & ~0xFFFu, stubs_end = stubs_at + 0x10000;
-    g_cafe.data_end = (data_end + 0xFFF) & ~0xFFFu;
-    for (const Section &x : s) if (x.type == 0x80000004 && x.size >= 0x60) {
-        g_cafe.sda = be32(&x.bytes[0x24]), g_cafe.sda2 = be32(&x.bytes[0x28]), g_cafe.stack = std::max<u32>(be32(&x.bytes[0x2C]), 0x10000);
+    for (const Section &x : m.s) if (x.type == 0x80000001 && x.size >= 8) for (u32 k = 0, n = std::min(be32(&x.bytes[0]), (x.size - 8) / 8); k < n; k++) {
+        const u32 v = be32(&x.bytes[8 + 8 * k]), called = be32(&x.bytes[12 + 8 * k]);
+        const u32 text = called & 0x7FFFFFFF;  // (the highest bit: a thread's own, a place in what each has)
+        if (text >= x.size) continue;
+        m.gives[!(x.flags & 4)][std::string((const char *)&x.bytes[text], strnlen((const char *)&x.bytes[text], x.size - text))] = called >> 31 ? v : m.moved(v);
     }
-    g_cafe.entry = be32(&f[24]);
-    // (what it gives to others: only the system asks, for one name)
-    g_cafe.before = 0;
-    for (const Section &x : s) if (x.type == 0x80000001 && x.size >= 8) for (u32 k = 0, n = std::min(be32(&x.bytes[0]), (x.size - 8) / 8); k < n; k++) {
-        const u32 to = be32(&x.bytes[8 + 8 * k]), called = be32(&x.bytes[12 + 8 * k]) & 0x7FFFFFFF;
-        const std::string is = called < x.size ? std::string((const char *)&x.bytes[called], strnlen((const char *)&x.bytes[called], x.size - called)) : "";
-        LOG("[program] gives %s at %08x\n", is.c_str(), to);
-        if (is == "__preinit_user" && to >= CODE_BASE && to < code_end) g_cafe.before = to;
-    }
-    // our own memory comes after its data
-    extern void system_memory(u32 from, u32 size);
-    system_memory(SHARED_BASE + 0x800000, 0x800000);  // (not of the program's: it counts on having it all)
-
-    u32 imports = 0, done = 0;
+    return true;
+}
+struct Counted { u32 imports = 0, places = 0; };
+bool join_module(Module &m, u32 number, Counted &n, std::string &why) {
+    std::vector<Section> &s = m.s;
+    const u32 count = (u32)s.size();
     for (const Section &x : s) {
-        if (x.type != 4 || x.link >= count || x.info >= count || !(s[x.info].flags & 2) || s[x.info].type == 0x80000001) continue;
-        const Section &symbols = s[x.link], &strings = s[symbols.link], &to = s[x.info];
-        std::vector<u32> value(symbols.size / 16, 0);
-        std::vector<bool> known(value.size());
-        for (u32 r = 0; r + 12 <= x.size; r += 12, done++) {
-            const u32 place = be32(&x.bytes[r]), info = be32(&x.bytes[r + 4]), n = info >> 8, type = info & 255;
+        if (x.type != 4 || x.link >= count || x.info >= count || !s[x.info].at) continue;
+        const Section &symbols = s[x.link], &to = s[x.info];
+        if (symbols.link >= count) continue;
+        const Section &strings = s[symbols.link];
+        struct Is { u32 v; bool known; };
+        std::vector<Is> value(symbols.size / 16, Is{});
+        for (u32 r = 0; r + 12 <= x.size; r += 12, n.places++) {
+            const u32 said = be32(&x.bytes[r]), info = be32(&x.bytes[r + 4]), k = info >> 8, type = info & 255, place = said - to.addr + to.at;
             const s32 add = be32(&x.bytes[r + 8]);
-            if (!type || n >= value.size() || place - to.addr >= to.size) continue;
-            if (!known[n]) {
-                const u8 *p = &symbols.bytes[16 * n];
-                const u32 where = be16(p + 14);
-                value[n] = be32(p + 4);
+            if (!type || k >= value.size() || said - to.addr >= to.size) continue;
+            const u8 *const p = &symbols.bytes[16 * k];
+            const u32 where = be16(p + 14), v0 = be32(p + 4);
+            if (!value[k].known) {
+                value[k] = {v0, true};
                 if (where < count && s[where].type == 0x80000002) {
-                    std::string lib = name(s[where]);
+                    std::string lib = m.name_of(s[where]);
                     const bool data = !lib.compare(0, 9, ".dimport_");
-                    value[n] = import_of(lib.substr(9), (const char *)&strings.bytes[be32(p)], data), imports++;
-                }
-                known[n] = true;
+                    const std::string name = (const char *)&strings.bytes[be32(p)];
+                    Module *const own = module_of(bare(lib.substr(9)));
+                    if (own && own->gives[data].contains(name)) value[k].v = own->gives[data][name];
+                    else value[k].v = import_of(bare(lib.substr(9)), name, data);
+                    if (own && own != &m && std::find(m.needs.begin(), m.needs.end(), own) == m.needs.end()) m.needs.push_back(own);
+                    n.imports++;
+                } else if ((p[12] & 15) != 6 && where < count && s[where].at) value[k].v = v0 - s[where].addr + s[where].at;  // (but a thread's own: a place in what each has)
             }
-            const u32 v = value[n] + add;
+            const u32 v = value[k].v + add;
             const auto half = [&](u32 h) { *at<b16>(place) = (u16)h; };
             const auto small = [&](u32 base, u32 reg) {  // an address by a register that has what's in the middle of the small data
                 *at<b32>(place) = (*at<b32>(place) & ~0x1FFFFFu) | reg << 16 | ((v - base) & 0xFFFF);
@@ -239,11 +285,12 @@ bool load_program(const std::vector<u8> &f, std::string &why) {
                     break;
                 }
                 case 11: *at<b32>(place) = (*at<b32>(place) & ~0xFFFCu) | ((v - place) & 0xFFFC); break;
-                case 68: *at<b32>(place) = 1; break;             // (a thread's own data: ours is the only module)
+                case 26: *at<b32>(place) = v - place; break;
+                case 68: *at<b32>(place) = number + 1; break;    // (a thread's own data: whose, and where in it)
                 case 78: *at<b32>(place) = v; break;
                 case 109:
-                    if (v - g_cafe.sda + 0x8000 < 0x10000) small(g_cafe.sda, 13);
-                    else if (v - g_cafe.sda2 + 0x8000 < 0x10000) small(g_cafe.sda2, 2);
+                    if (v - m.sda + 0x8000 < 0x10000) small(m.sda, 13);
+                    else if (v - m.sda2 + 0x8000 < 0x10000) small(m.sda2, 2);
                     else if (v + 0x8000 < 0x10000) small(0, 0);
                     else return why = "The program has an address too far.", false;
                     break;
@@ -254,9 +301,113 @@ bool load_program(const std::vector<u8> &f, std::string &why) {
             }
         }
     }
-    watch_all();
-    LOG("[program] code to %08x, data to %08x, begins at %08x; %u imports, %u places changed\n", code_end, data_end, g_cafe.entry, imports, done);
     return true;
+}
+// Those that have to begin before this one does, and it, in order
+void in_order(Module &m, std::vector<Module *> &to) {
+    if (std::exchange(m.begun, true)) return;
+    for (Module *x : m.needs) in_order(*x, to);
+    to.push_back(&m);
+}
+}  // namespace
+
+bool load_program(const std::string &name, const std::vector<u8> &file, const std::vector<std::pair<std::string, std::vector<u8>>> &beside, std::string &why) {
+    g_code_direct = direct;
+    modules.clear(), modules.push_back(std::make_unique<Module>());
+    Module &program = *modules[0];
+    program.name = bare(name);
+    if (file.size() < 52 || be32(&file[0]) != 0x7F454C46 || be16(&file[7]) != 0xCAFE) return why = "It isn't a Wii U program.", false;
+    if (!read_module(file, program)) return why = "The program is damaged.", false;
+    for (const auto &[n, f] : beside) {  // (one of the system's own that comes with it isn't wanted: ours is there)
+        auto m = std::make_unique<Module>();
+        m->name = bare(n);
+        bool ours = false;
+        for (const Library *l = g_libraries; l; l = l->next) ours |= m->name == l->name && m->name != "zlib125";
+        if (ours) LOG("[program] %s comes with it: ours is used\n", n.c_str());
+        else if (read_module(f, *m)) modules.push_back(std::move(m));
+        else LOG("[program] %s can't be read\n", n.c_str());
+    }
+    u32 code_end = CODE_BASE, data_end = DATA_BASE;
+    for (auto &m : modules) {
+        const u32 code = code_end, data = data_end;
+        if (!place_module(*m, m.get() == &program, code_end, data_end, why)) return false;
+        if (m.get() != &program) LOG("[program] %s: code at %08x, data at %08x, gives %zu functions\n", m->name.c_str(), (code + 0xFFF) & ~0xFFFu, (data + 0xFFF) & ~0xFFFu, m->gives[0].size());
+    }
+    stubs_at = stubs_next = (code_end + 0xFFF) & ~0xFFFu, stubs_end = stubs_at + 0x10000;
+    g_cafe.data_end = (data_end + 0xFFF) & ~0xFFFu;
+    g_cafe.sda = program.sda, g_cafe.sda2 = program.sda2, g_cafe.stack = std::max<u32>(program.stack, 0x10000), g_cafe.entry = program.entry;
+    // (what it gives to others: only the system asks, for one name)
+    g_cafe.before = 0;
+    for (const auto &[n, to] : program.gives[0]) {
+        LOG("[program] gives %s at %08x\n", n.c_str(), to);
+        if (n == "__preinit_user" && to >= CODE_BASE && to < code_end) g_cafe.before = to;
+    }
+    // our own memory comes after its data
+    extern void system_memory(u32 from, u32 size);
+    system_memory(SHARED_BASE + 0x800000, 0x800000);  // (not of the program's: it counts on having it all)
+
+    Counted n;
+    for (u32 k = 0; k < modules.size(); k++) if (!join_module(*modules[k], k, n, why)) return false;
+    for (auto &m : modules) for (Section &x : m->s) if (m.get() == &program || x.type != 3) std::vector<u8>().swap(x.bytes);
+    // those it can't be without begin before it
+    std::vector<Module *> first;
+    program.begun = true;
+    for (Module *m : program.needs) in_order(*m, first);
+    g_cafe.first.clear();
+    for (Module *m : first) if (m->entry) g_cafe.first.push_back({m->moved(m->entry), module_handle(m->name)});
+    watch_all();
+    LOG("[program] code to %08x, data to %08x, begins at %08x; %u imports, %u places changed\n", code_end, data_end, g_cafe.entry, n.imports, n.places);
+    return true;
+}
+
+// ---- modules by name, while the program runs (OSDynLoad_...)
+constexpr u32 HANDLES = 0xDD000001;
+u32 module_handle(const std::string &name) {
+    const std::string is = bare(name);
+    static std::vector<std::string> taken;
+    auto f = std::find(taken.begin(), taken.end(), is);
+    if (f == taken.end()) taken.push_back(is), f = taken.end() - 1;
+    return HANDLES + (u32)(f - taken.begin());
+}
+std::vector<std::pair<u32, u32>> module_begins(const std::string &name) {
+    std::vector<Module *> l;
+    std::vector<std::pair<u32, u32>> v;
+    if (Module *m = module_of(bare(name))) in_order(*m, l);
+    for (Module *m : l) if (m->entry) v.push_back({m->moved(m->entry), module_handle(m->name)});
+    return v;
+}
+u32 module_gives(const std::string &name, const std::string &what, bool data) {
+    if (Module *m = module_of(bare(name))) {
+        const auto f = m->gives[data].find(what);
+        return f == m->gives[data].end() ? 0 : f->second;
+    }
+    return import_of(bare(name), what, data);
+}
+bool module_there(const std::string &name) {  // here, or at least in the console (that there's nobody to do it is said when it's called)
+    static const std::set<std::string> k_theirs{"avm", "camera", "dc", "dmae", "drmapp", "lzma920", "nfc", "nio_prof", "nlibcurl", "nlibnss", "nlibnss2", "nn_acp", "nn_aoc", "nn_ccr", "nn_cmpt",
+        "nn_dlp", "nn_ec", "nn_hai", "nn_hpad", "nn_idbe", "nn_nets2", "nn_nim", "nn_pdm", "nn_sl", "nn_spm", "nn_temp", "nn_uds", "nn_vctl", "nsysccr", "nsyshid", "nsyskbd", "nsysuhs",
+        "nsysuvd", "ntag", "tcl", "tve", "uac", "uac_rpl", "usb_mic", "uvc", "uvd"};
+    const std::string is = bare(name);
+    if (module_of(is) || k_theirs.contains(is)) return true;
+    for (const Library *l = g_libraries; l; l = l->next) if (is == l->name) return true;
+    return false;
+}
+std::string module_at(u32 a, u32 &from) {  // whose that address is
+    for (auto &m : modules) for (const Section &x : m->s) if (x.at && a - x.at < x.size) return from = x.at, m->name;
+    return from = 0, "";
+}
+u32 thread_copy(u32 module, u32 to) {  // what each thread has of its own, as it is at first; to: one that nobody has any more, or 0
+    if (!module || module > modules.size()) return 0;
+    const Module &m = *modules[module - 1];
+    if (!to) to = system_alloc(std::max(m.thread_size, 4u), 32);
+    memset(g_mem + to, 0, m.thread_size);
+    return memcpy(g_mem + to, g_mem + m.thread_from, m.thread_there), to;
+}
+void module_places(std::vector<u32> &to) {  // where they may be called
+    for (auto &m : modules) {
+        if (m->entry) to.push_back(m->moved(m->entry));
+        for (const auto &[n, at0] : m->gives[0]) if (at0 >= CODE_BASE && at0 < DATA_BASE && !(at0 & 3)) to.push_back(at0);
+    }
 }
 
 u32 program_calls_end() { return stubs_next; }  // of those there are so far

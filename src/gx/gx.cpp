@@ -1,6 +1,7 @@
 #include "gx.h"
 
 #include <algorithm>
+#include <array>
 
 #include "../hw/system.h"
 #include "render.h"
@@ -29,7 +30,17 @@ void Gx::record(const char *path) {
     if (!recording) return;
     fwrite((u8 *)this + STATE_FROM, 1, STATE_SIZE, recording), fwrite(sys.mem, 1, 0x01800000, recording);
     if (sys.wii) fwrite(sys.mem + 0x10000000, 1, 0x04000000, recording);
-    fwrite(carry.data(), 1, carry.size(), recording);
+    recorded.assign(sys.mem, sys.mem + 0x01800000);
+    if (sys.wii) recorded.insert(recorded.end(), sys.mem + 0x10000000, sys.mem + 0x14000000);
+}
+void Gx::record_changes() {
+    constexpr u32 PAGE = 4096;
+    for (u32 at = 0; at < recorded.size(); at += PAGE) {
+        const u32 from = at < 0x01800000 ? at : at - 0x01800000 + 0x10000000, n = PAGE;
+        if (!memcmp(&recorded[at], sys.mem + from, PAGE)) continue;
+        memcpy(&recorded[at], sys.mem + from, PAGE);
+        fputc(NOW_THERE, recording), fwrite(&from, 4, 1, recording), fwrite(&n, 4, 1, recording), fwrite(&recorded[at], 1, PAGE, recording);
+    }
 }
 bool Gx::play(const char *path) {
     std::vector<u8> all;
@@ -46,11 +57,11 @@ bool Gx::play(const std::vector<u8> &all) {
     const auto take = [&](void *to, u32 n) { memcpy(to, p, n), p += n; };
     take((u8 *)this + STATE_FROM, STATE_SIZE), take(sys.mem, 0x01800000);
     if (sys.wii) take(sys.mem + 0x10000000, 0x04000000);
-    dirty_xf = dirty_bp = dirty_reg = true, xf_new = ~0ull, texture_time++;
+    dirty_xf = true, fresh = OF_ALL, xf_new = ~0ull, texture_time++;
     for (const Plan *&p : plans) p = nullptr;
-    bases_known = false;
+    bases_known = false, playing = true, carry.clear();
     for (; p < end; p += std::min<size_t>(end - p, 1 << 16)) feed(p, std::min<size_t>(end - p, 1 << 16));
-    flush();
+    flush(), playing = false;
     return true;
 }
 
@@ -59,7 +70,7 @@ void Gx::feed(const u8 *p, u32 n) {
     memcpy(b, p, n), feed_own(b, n);
 }
 void Gx::feed_own(u8 *p, u32 n) {
-    if (recording) fwrite(p, 1, n, recording);
+    if (recording) record_changes();
     if (!carry.empty()) {  // the rest of a command comes first
         const u32 before = carry.size();
         u8 *b = (u8 *)malloc(before + n);
@@ -67,6 +78,7 @@ void Gx::feed_own(u8 *p, u32 n) {
         p = b, n += before;
     }
     const u32 told = tellings, done = parse(p, n, 0);
+    if (recording) fwrite(p, 1, done, recording);
     carry.assign(p + done, p + n);
     if (tellings != told) share.all();  // (the program may change what they're read from when it's told)
     keep(p);
@@ -80,12 +92,22 @@ u32 Gx::parse(const u8 *start, u32 size, u32 depth) {  // how many bytes were wh
             if (left < 3) break;
             const u32 count = be16(p + 1), each = (plans[c & 7] ? *plans[c & 7] : plan(c & 7)).size;
             if ((u64)left < 3 + (u64)count * each) break;
+            __builtin_prefetch(p + 3 + count * each), __builtin_prefetch(p + 67 + count * each);  // (the next command: nothing has read there yet)
             if (count) primitive(c, p + 3, count);
             p += 3 + count * each;
             continue;
         }
         switch (c >> 3) {
-            case 0: p++; break;
+            case 0:
+                if (playing && c == NOW_THERE) {
+                    u32 at[2];
+                    if (left < 9 || (memcpy(at, p + 1, 8), left < 9 + at[1])) return p - start;
+                    if (sys.is_ram(at[0], at[1])) share.all(), memcpy(sys.mem + at[0], p + 9, at[1]);
+                    p += 9 + at[1];
+                    break;
+                }
+                do p++; while (p < end && !*p);  // (they fill a list to its end)
+                break;
             case 1:  // 0x08
                 if (left < 6) return p - start;
                 load_cp(p[1], be32(p + 2)), p += 6;
@@ -138,13 +160,31 @@ void Gx::load_cp(u32 r, u32 v) {
     switch (r >> 4) {
         case 3: if (mtx_a != v) flush(), mtx_a = v; break;
         case 4: if (mtx_b != v) flush(), mtx_b = v; break;
-        case 5: set(vcd_lo); break;
+        case 5: if ((vcd_lo ^ v) & 0x1FF) flush(), fresh |= OF_KEY;  // (whose matrices are its own: divisors)
+            set(vcd_lo); break;
         case 6: set(vcd_hi); break;
         case 7: case 8: case 9: if (u32 &x = vat[(r >> 4) - 7][k & 7]; x != v) x = v, plans[k & 7] = nullptr; break;
         case 10: if (array_base[k] != sys.bus(v)) array_base[k] = sys.bus(v), bases_known = false; break;
         case 11: v &= 255, set(array_stride[k]); break;
     }
 }
+
+// What comes of each register. (Those with nothing here are read where they're used: the scissor, the depth's, the textures' places, the copies')
+static constexpr auto k_of_bp = [] {
+    std::array<u16, 256> of{};
+    const auto are = [&](u32 from, u32 to, u32 what) { for (u32 r = from; r <= to; r++) of[r] |= what; };
+    are(0x00, 0x00, Gx::OF_KEY), are(0x06, 0x0E, Gx::OF_IND), are(0x10, 0x1F, Gx::OF_KEY), are(0x25, 0x2F, Gx::OF_KEY), are(0x30, 0x3F, Gx::OF_TEX), are(0x40, 0x43, Gx::OF_KEY), are(0x42, 0x42, Gx::OF_ALPHA);
+    are(0x88, 0x8B, Gx::OF_TEX), are(0xA8, 0xAB, Gx::OF_TEX), are(0xC0, 0xDF, Gx::OF_KEY), are(0xE0, 0xE7, Gx::OF_TEV), are(0xEE, 0xF2, Gx::OF_FOG), are(0xF1, 0xF1, Gx::OF_KEY);
+    are(0xF3, 0xF3, Gx::OF_KEY | Gx::OF_ALPHA), are(0xF4, 0xF4, Gx::OF_ALPHA), are(0xF5, 0xFD, Gx::OF_KEY);
+    return of;
+}();
+static constexpr auto k_of_xf = [] {
+    std::array<u16, 0x60> of{};
+    const auto are = [&](u32 from, u32 to, u32 what) { for (u32 r = from; r <= to; r++) of[r] |= what; };
+    are(0x09, 0x09, Gx::OF_KEY), are(0x0A, 0x0D, Gx::OF_LIGHT), are(0x0E, 0x12, Gx::OF_KEY), are(0x18, 0x19, Gx::OF_INDEX), are(0x1A, 0x1F, Gx::OF_VIEW), are(0x20, 0x26, Gx::OF_PROJ), are(0x26, 0x26, Gx::OF_KEY);
+    are(0x3F, 0x57, Gx::OF_KEY);
+    return of;
+}();
 
 void Gx::load_xf(u32 r, u32 n, const u8 *p) {
     for (u32 k = 0; k < n; k++, r++, p += 4) {
@@ -155,10 +195,10 @@ void Gx::load_xf(u32 r, u32 n, const u8 *p) {
             if (r >= 0x600 && (r & 15) == 3) {
                 u32 &c = light_color[(r - 0x600) >> 4 & 7];
                 if (c != v) flush(), c = v, dirty_xf = true, xf_new |= 1ull << (r >> 5);
-            } else if (std::bit_cast<u32>(xf[r]) != v) flush(), xf[r] = f, dirty_xf = true, xf_new |= 1ull << (r >> 5), dirty_reg |= r >= 0x5F4 && r < 0x600;  // (shader_key looks at that one)
+            } else if (std::bit_cast<u32>(xf[r]) != v) flush(), xf[r] = f, dirty_xf = true, xf_new |= 1ull << (r >> 5), fresh |= r >= 0x5F4 && r < 0x600 ? OF_KEY : 0;  // (shader_key looks at that one)
         } else if (r >= 0x1000 && r < 0x1060) {
             u32 &x = xf_reg[r - 0x1000];
-            if (x != v) flush(), x = v, dirty_reg = true;
+            if (x != v) flush(), x = v, fresh |= k_of_xf[r - 0x1000];
         }
     }
 }
@@ -171,15 +211,13 @@ void Gx::load_bp(u32 w) {
     bp_mask = 0xFFFFFF;
     const bool same = bp[r] == v;
     if (r >= 0xE0 && r < 0xE8) {  // the combiner's colors: two registers each, two sets behind one address
-        flush();
         const u32 k = (r - 0xE0) >> 1;
         auto s11 = [](u32 x) { return (s16)((s32)(x << 21) >> 21); };
         bp[r] = v;
         s16 *c = v >> 23 & 1 ? tev_const[k] : tev_color[k];
         const s16 lo = v >> 23 & 1 ? (s16)(v & 0xFF) : s11(v), hi = v >> 23 & 1 ? (s16)(v >> 12 & 0xFF) : s11(v >> 12);
-        if (r & 1) c[2] = lo, c[1] = hi;
-        else c[0] = lo, c[3] = hi;
-        dirty_bp = true;
+        s16 &low = c[r & 1 ? 2 : 0], &high = c[r & 1 ? 1 : 3];
+        if (low != lo || high != hi) flush(), low = lo, high = hi, fresh |= OF_TEV;
         return;
     }
     switch (r) {
@@ -207,7 +245,8 @@ void Gx::load_bp(u32 w) {
     }
     if (same) return;
     flush();
-    bp[r] = v, dirty_bp = true;
+    fresh |= r == 0x40 && !((bp[r] ^ v) & 0x11) ? 0 : k_of_bp[r];  // (of the depth's, the program is told only whether it's tested and written)
+    bp[r] = v;
 }
 
 // ---- vertices
@@ -371,7 +410,7 @@ void Gx::primitive(u32 cmd, const u8 *p, u32 count) {
     if (!render) return;
     if (layout.mask != r.mask || mode != want || waiting + count > 65535 || ib.size() - ib_from > 200000) {
         flush();
-        if (layout.mask != r.mask) layout = layout_of(r.mask), dirty_reg = true;
+        if (layout.mask != r.mask) layout = layout_of(r.mask), fresh |= OF_KEY;
         mode = want;
     }
     if (!bases_known) {
@@ -390,6 +429,7 @@ void Gx::read_vertices(const Vertices &w) {
     const u32 count = w.count, first = w.first, size = r.out, kind = w.kind, mtx_a = w.mtx_a, mtx_b = w.mtx_b;
     const u8 *const p = w.from;
     u8 *const out = w.out;
+    will_write(out, count * size);
     if (r.mask & V_MTX) {
         const u8 m[12] = {(u8)(mtx_a & 63), (u8)(mtx_a >> 6 & 63), (u8)(mtx_a >> 12 & 63), (u8)(mtx_a >> 18 & 63), (u8)(mtx_a >> 24 & 63),
                           (u8)(mtx_b & 63), (u8)(mtx_b >> 6 & 63), (u8)(mtx_b >> 12 & 63), (u8)(mtx_b >> 18 & 63)};

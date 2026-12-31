@@ -15,6 +15,7 @@
 
 Tree *g_tree;
 void gpu_changed(u32 at, u32 size);
+bool send_message(u32 queue, u32 a, u32 b, u32 c, u32 d);
 Thread *system_thread(const char *name, void (*next)(Cpu &), u32 priority, u32 affinity);
 
 namespace {
@@ -38,7 +39,7 @@ std::string g_folder = "/vol/content/";
 s32 last_error;
 
 // Where a path is: in the game's tree (`content/...`), or in the save's folder on this console
-bool place(const std::string &asked, std::string &to, bool &saved) {
+[[gnu::noinline]] bool place(const std::string &asked, std::string &to, bool &saved) {
     std::string p = asked, clean;
     if (p.empty() || p[0] != '/') p = !p.compare(0, 4, "vol/") ? "/" + p : g_folder + p;  // (vol/content/...: from the top too)
     for (size_t k = 0; k < p.size();) {  // (. and .. and doubled slashes)
@@ -56,6 +57,16 @@ bool place(const std::string &asked, std::string &to, bool &saved) {
     if (!clean.compare(0, 9, "/vol/code")) return to = "code" + clean.substr(9), saved = false, true;
     if (!clean.compare(0, 9, "/vol/meta")) return to = "meta" + clean.substr(9), saved = false, true;
     return false;
+}
+// Whether it's of what all programs share, whose folders are made as they're asked for, and not the program's own save (either may be in the other)
+bool of_all(const std::string &p) {
+    const std::string &all = g_cafe.shared_folder, &own = g_cafe.save_folder;
+    return !p.compare(0, all.size(), all) && (p.compare(0, own.size(), own) || all.size() > own.size());
+}
+// What was brought from a console is only read, but for what the games keep, which is in it as it was there (usr)
+bool of_console(const std::string &p) {
+    const auto in = [&](const std::string &folder) { return !p.compare(0, folder.size(), folder) && (p.size() == folder.size() || p[folder.size()] == '/'); };
+    return in(g_cafe.console_folder) && !in(g_cafe.shared_folder) && !in(g_cafe.save_folder);
 }
 void fill(Stat *s, const Tree::Entry &e, bool saved) {
     memset(s, 0, sizeof *s);
@@ -85,7 +96,7 @@ struct NoParts : Tree::File {
 bool of_miis(const std::string &path) { const size_t k = path.find_last_of('/'); return path.find("/10056000/content/") != std::string::npos && !path.compare(k + 1, 6, "FFLRes"); }
 void make_folders(const std::string &p) { for (size_t k = 1; (k = p.find('/', k)) != std::string::npos; k++) mkdir(p.substr(0, k).c_str(), 0777); }
 
-s32 open_file(const std::string &asked, const std::string &how, b32 *handle) {
+[[gnu::noinline]] s32 open_file(const std::string &asked, const std::string &how, b32 *handle) {
     std::string p;
     bool saved;
     if (!place(asked, p, saved)) return failed(NOT_FOUND, "open", asked);
@@ -97,14 +108,14 @@ s32 open_file(const std::string &asked, const std::string &how, b32 *handle) {
     } else {
         struct stat s;
         const bool there = !stat(p.c_str(), &s);
-        if (o->writes && !p.compare(0, g_cafe.console_folder.size(), g_cafe.console_folder)) return failed(NO_ACCESS, "open to write", asked);
+        if (o->writes && of_console(p)) return failed(NO_ACCESS, "open to write", asked);
         if (there && S_ISDIR(s.st_mode)) return failed(NOT_FILE, "open", asked);
         if (!there && how[0] == 'r' && of_miis(p)) {
             LOG("[files] %s: not brought from a console; an empty one, and Miis aren't seen\n", asked.c_str());
             return o->theirs = std::make_unique<NoParts>(), *handle = next_handle, g_open[next_handle++] = std::move(o), OK;
         }
         if (!there && how[0] == 'r') return failed(NOT_FOUND, "open", asked);
-        if (how[0] == 'w' && !p.compare(0, g_cafe.shared_folder.size(), g_cafe.shared_folder)) make_folders(p);
+        if (how[0] == 'w' && of_all(p)) make_folders(p);
         o->ours = fopen(p.c_str(), how[0] == 'w' ? "w+b" : how[0] == 'a' ? "a+b" : o->writes ? "r+b" : "rb");
         if (!o->ours) return failed(NOT_FOUND, "open", asked);
     }
@@ -139,7 +150,7 @@ s32 write_file(u32 h, const u8 *from, u32 size, u32 count, u64 at, bool here) {
     if (fseek(o->ours, at, SEEK_SET) || fwrite(from, size, count, o->ours) != count) return failed(FULL, "write", o->path);
     return o->at = at + (u64)size * count, count;
 }
-s32 open_folder(const std::string &asked, b32 *handle) {
+[[gnu::noinline]] s32 open_folder(const std::string &asked, b32 *handle) {
     std::string p;
     bool saved;
     Tree::Entry e;
@@ -171,7 +182,6 @@ s32 stat_of(const std::string &asked, Stat *to) {
     if (!look(asked, e, saved)) return failed(NOT_FOUND, "look at", asked);
     return fill(to, e, saved), OK;
 }
-bool of_console(const std::string &p) { return !p.compare(0, g_cafe.console_folder.size(), g_cafe.console_folder); }  // (what was brought from one is only read)
 s32 make_folder(const std::string &asked) {
     std::string p;
     bool saved;
@@ -205,16 +215,16 @@ void later_next(Cpu &c) {
     g_later.pop_front();
     c.gpr[0] = l.callback, c.gpr[3] = l.client, c.gpr[4] = l.block, c.gpr[5] = (u32)l.status, c.gpr[6] = l.param;
 }
+u32 answer_in(u32 block) { return (block + 63 & ~63u) + 0x96C; }  // (0x28 bytes; what the program keeps with it goes after)
 s32 answer(const Async *a, u32 client, u32 block, s32 status) {
     static bool started;
     if (!started) started = true, system_thread("files", later_next, 0, 2);
     if (a->callback) g_later.push_back({a->callback, client, block, a->param, status}), wake(LATER);
-    else if (a->queue) {
-        // (what a message of theirs has: its own address, and that it's of the files)
-        const u32 r = system_alloc(0x28);
+    else if (a->queue) {  // (a message that has where the answer is, in the call's own block: the asked, the message itself, who asked and how it went)
+        const u32 r = answer_in(block);
         b32 *const p = at<b32>(r);
-        p[0] = a->callback, p[1] = a->param, p[2] = a->queue, p[3] = client, p[4] = block, p[5] = (u32)status;
-        LOG("[files] an answer by message: not done yet\n");
+        p[0] = a->callback, p[1] = a->param, p[2] = a->queue, p[3] = r, p[4] = p[5] = 0, p[6] = 8, p[7] = client, p[8] = block, p[9] = (u32)status;
+        if (!send_message(a->queue, r, 0, 0, 8)) LOG("[files] no room for an answer's message\n");
     }
     return OK;
 }
@@ -257,12 +267,57 @@ WITH_LATER(FSGetCwd, (char *to, u32 room), , get_folder(to, room))
 WITH_LATER(FSGetFreeSpaceSize, (const char *, b64 *to), , room_left(to))
 WITH_LATER(FSFlushQuota, (const char *), , OK)
 
+s32 append(u32 h, u32 size, u32 count) {  // room at the end, and there it stays
+    Open *o = opened(h);
+    if (!o || !o->ours || !o->writes) return NO_ACCESS;
+    const u64 was = size_of(*o);
+    return fflush(o->ours), ftruncate(fileno(o->ours), was + (u64)size * count) ? (s32)FULL : (s32)count;
+}
+[[gnu::noinline]] s32 count_in(const std::string &path, b32 *to) { b32 h; const s32 e = open_folder(path, &h); if (e) return e; return *to = opened(h, true)->entries.size(), close(h); }
+[[gnu::noinline]] u64 bytes_in(const std::string &path) {
+    b32 h;
+    if (open_folder(path, &h)) return 0;
+    const auto all = opened(h, true)->entries;
+    u64 n = 0;
+    close(h);
+    for (const auto &e : all) n += e.folder ? bytes_in(path + "/" + e.name) : e.size;
+    return n;
+}
+s32 told(u8 *to, u32 n) { return memset(to, 0, n), OK; }
+WITH_LATER(FSOpenFileEx, (const char *path, const char *how, u32, u32, u32, b32 *handle), , open_file(text(path), text(how), handle))
+WITH_LATER(FSAppendFile, (u32 size, u32 count, u32 handle), , append(handle, size, count))
+WITH_LATER(FSAppendFileEx, (u32 size, u32 count, u32 handle, u32), , append(handle, size, count))
+WITH_LATER(FSChangeMode, (const char *, u32, u32), , OK)
+WITH_LATER(FSGetEntryNum, (const char *path, b32 *to), , count_in(text(path), to))
+WITH_LATER(FSGetDirSize, (const char *path, b64 *to), , (*to = bytes_in(text(path)), OK))
+WITH_LATER(FSGetVolumeInfo, (const char *, u8 *to), , told(to, 0x1BC))
+WITH_LATER(FSGetFileSystemInfo, (const char *, u8 *to), , told(to, 0x1C))
+WITH_LATER(FSFlushMultiQuota, (const char *), , OK)
+WITH_LATER(FSRollbackQuota, (const char *), , OK)
+WITH_LATER(FSRegisterFlushQuota, (const char *), , OK)
+WITH_LATER(FSMakeQuota, (const char *path, u32, u64), , make_folder(text(path)))
+WITH_LATER(FSRemoveQuota, (const char *path), , remove_it(text(path)))
+WITH_LATER(FSGetMountSource, (u32, u8 *), , (s32)END)  // (no card nor drive is in)
+WITH_LATER(FSGetMountSourceNext, (u8 *), , (s32)END)
+WITH_LATER(FSMount, (const u8 *, const char *, u32), , (s32)NOT_FOUND)
+WITH_LATER(FSUnmount, (const char *), , OK)
+WITH_LATER(FSBindMount, (const char *, const char *), , OK)
+WITH_LATER(FSBindUnmount, (const char *), , OK)
 s32 fine() { return OK; }
+b32 *FSGetAsyncResult(const b32 *message) { return at<b32>(message[0]); }
+void FSSetUserData(u32 block, u32 v) { *at<b32>(answer_in(block) + 0x28) = v; }
+u32 FSGetUserData(u32 block) { return *at<b32>(answer_in(block) + 0x28); }
 u32 one() { return 1; }
 s32 FSGetLastError() { return last_error; }
 
 // ---- what's saved, of each user or of all
-std::string saved(u32 slot, const char *path) { return std::string("/vol/save/") + ((slot & 255) == 255 ? "common/" : "80000001/") + text(path); }
+[[gnu::noinline]] std::string saved(u32 slot, const char *path) { return std::string("/vol/save/") + ((slot & 255) == 255 ? "common/" : "80000001/") + text(path); }
+// What another title keeps: by its whole number, or by the part of it that's the game's alone
+[[gnu::noinline]] std::string of_title(u64 title, u32 slot, const char *path) {
+    char p[64];
+    return snprintf(p, sizeof p, "/vol/storage_mlc01/usr/save/%08x/%08x/user/%s", (u32)(title >> 32), (u32)title, (slot & 255) == 255 ? "common/" : "80000001/"), p + text(path);
+}
+u64 title_of(u32 high, u32 game, u32 kind) { return (u64)high << 32 | 0x10000000 | (game & 0xFFFFF) << 8 | (kind & 255); }
 s32 SAVEInitSaveDir(u32 slot) { std::string p; bool s; if (place(saved(slot, ""), p, s)) make_folders(p + "/"); return OK; }
 // (another title's files: the console's own, that aren't here)
 s32 SAVEGetSharedDataTitlePath(u64 title, const char *path, char *to, u32 room) {
@@ -281,6 +336,55 @@ WITH_LATER(SAVERename, (u32 slot, const char *from, const char *to), , rename_it
 WITH_LATER(SAVEFlushQuota, (u32), , OK)
 WITH_LATER(SAVEGetFreeSpaceSize, (u32, b64 *to), , room_left(to))
 
+#define ANOTHERS(whose, who, title)                                                                                                                                    \
+    WITH_LATER(SAVEOpenFile##whose, (UNPACK who, u32 slot, const char *path, const char *how, b32 *handle), , open_file(of_title(title, slot, path), text(how), handle)) \
+    WITH_LATER(SAVEOpenDir##whose, (UNPACK who, u32 slot, const char *path, b32 *handle), , open_folder(of_title(title, slot, path), handle))                           \
+    WITH_LATER(SAVEGetStat##whose, (UNPACK who, u32 slot, const char *path, Stat *to), , stat_of(of_title(title, slot, path), to))
+ANOTHERS(OtherApplication, (u64 title), title)
+ANOTHERS(OtherNormalApplication, (u32 game), title_of(0x00050000, game, 0))
+ANOTHERS(OtherNormalApplicationVariation, (u32 game, u32 kind), title_of(0x00050000, game, kind))
+ANOTHERS(OtherDemoApplication, (u32 game), title_of(0x00050002, game, 0))
+ANOTHERS(OtherDemoApplicationVariation, (u32 game, u32 kind), title_of(0x00050002, game, kind))
+WITH_LATER(SAVEChangeDir, (u32 slot, const char *path), , set_folder(saved(slot, path).c_str()))
+WITH_LATER(SAVEChangeGroupMode, (u32, const char *, u32), , OK)
+WITH_LATER(SAVEChangeGroupAndOthersMode, (u32, const char *, u32), , OK)
+WITH_LATER(SAVERollbackQuota, (u32), , OK)
+
+// ---- folders for a while: gone the next time one's asked for
+[[gnu::noinline]] std::string temporary(u64 id, const char *path) { char p[48]; return snprintf(p, sizeof p, "/vol/storage_mlc01/usr/tmp/app_%08x/", (u32)id), p + text(path); }
+[[gnu::noinline]] void empty(const std::string &path) {
+    b32 h;
+    if (open_folder(path, &h)) return;
+    const auto all = opened(h, true)->entries;
+    close(h);
+    for (const auto &e : all) { if (e.folder) empty(path + "/" + e.name); remove_it(path + "/" + e.name); }
+}
+s32 TEMPCreateAndInitTempDir(u32, u32, b64 *id) {
+    static u32 last;
+    std::string p;
+    bool s;
+    *id = ++last;
+    if (place(temporary(last, ""), p, s)) empty(temporary(last, "")), make_folders(p + "/");
+    return OK;
+}
+s32 TEMPShutdownTempDir(u64 id) { return empty(temporary(id, "")), OK; }
+s32 TEMPGetDirPath(u64 id, char *to, u32 room) { return snprintf(to, room, "%s", temporary(id, "").c_str()), OK; }
+WITH_LATER(TEMPOpenFile, (u64 id, const char *path, const char *how, b32 *handle), , open_file(temporary(id, path), text(how), handle))
+WITH_LATER(TEMPOpenDir, (u64 id, const char *path, b32 *handle), , open_folder(temporary(id, path), handle))
+WITH_LATER(TEMPGetStat, (u64 id, const char *path, Stat *to), , stat_of(temporary(id, path), to))
+WITH_LATER(TEMPMakeDir, (u64 id, const char *path), , make_folder(temporary(id, path)))
+WITH_LATER(TEMPRemove, (u64 id, const char *path), , remove_it(temporary(id, path)))
+WITH_LATER(TEMPRename, (u64 id, const char *from, const char *to), , rename_it(temporary(id, from), temporary(id, to)))
+WITH_LATER(TEMPChangeDir, (u64 id, const char *path), , set_folder(temporary(id, path).c_str()))
+WITH_LATER(TEMPChangeOthersMode, (u64, const char *, u32), , OK)
+WITH_LATER(TEMPGetFreeSpaceSize, (u64, b64 *to), , room_left(to))
+
+// ---- what's added to a game after it's bought: none here, as with a console that has bought none
+u32 AOC_CalculateWorkBufferSize(u32 most) { return 0x80 + 0x61 * std::min(most, 256u); }
+s32 AOC_ListTitle(b32 *n) { return *n = 0, OK; }
+s32 AOC_OpenTitle(char *path) { if (path) *path = 0; return NOT_FOUND; }
+s32 AOC_GetPurchaseInfo(b32 *has) { if (has) *has = 0; return OK; }
+
 #define BOTH(f) OURS(f), OURS(f##Async)
 const Export k_files[] = {
     BOTH(FSOpenFile), BOTH(FSCloseFile), BOTH(FSReadFile), BOTH(FSReadFileWithPos), BOTH(FSWriteFile), BOTH(FSWriteFileWithPos), BOTH(FSOpenDir), BOTH(FSReadDir), BOTH(FSCloseDir), BOTH(FSRewindDir),
@@ -288,10 +392,25 @@ const Export k_files[] = {
     BOTH(FSTruncateFile), BOTH(FSChangeDir), BOTH(FSGetCwd), BOTH(FSGetFreeSpaceSize), BOTH(FSFlushQuota), OURS(FSGetLastError), NAMED("FSInit", fine), NAMED("FSShutdown", fine),
     NAMED("FSAddClient", fine), NAMED("FSAddClientEx", fine), NAMED("FSDelClient", fine), NAMED("FSInitCmdBlock", fine), NAMED("FSSetCmdPriority", fine),
     NAMED("FSSetStateChangeNotification", fine), NAMED("FSGetVolumeState", one), NAMED("FSGetLastErrorCodeForViewer", fine), NAMED("FSGetErrorCodeForViewer", fine),
+    BOTH(FSOpenFileEx), BOTH(FSAppendFile), BOTH(FSAppendFileEx), BOTH(FSChangeMode), BOTH(FSGetEntryNum), BOTH(FSGetDirSize), BOTH(FSGetVolumeInfo), BOTH(FSGetFileSystemInfo), BOTH(FSFlushMultiQuota), BOTH(FSRollbackQuota),
+    BOTH(FSRegisterFlushQuota), BOTH(FSMakeQuota), BOTH(FSRemoveQuota), BOTH(FSGetMountSource), BOTH(FSGetMountSourceNext), BOTH(FSMount), BOTH(FSUnmount), BOTH(FSBindMount), BOTH(FSBindUnmount),
+    OURS(FSGetAsyncResult), OURS(FSSetUserData), OURS(FSGetUserData), NAMED("FSCancelCommand", fine), NAMED("FSCancelAllCommands", fine), NAMED("FSGetClientNum", one),
 };
 const Export k_saves[] = {
     BOTH(SAVEOpenFile), BOTH(SAVEOpenDir), BOTH(SAVEGetStat), BOTH(SAVEMakeDir), BOTH(SAVERemove), BOTH(SAVERename), BOTH(SAVEFlushQuota), BOTH(SAVEGetFreeSpaceSize),
-    OURS(SAVEGetSharedDataTitlePath), OURS(SAVEGetSharedSaveDataPath), OURS(SAVEInit), NAMED("SAVEShutdown", fine), OURS(SAVEInitSaveDir),
+    OURS(SAVEGetSharedDataTitlePath), OURS(SAVEGetSharedSaveDataPath), OURS(SAVEInit), NAMED("SAVEShutdown", fine), OURS(SAVEInitSaveDir), NAMED("SAVEInitAccountSaveDir", SAVEInitSaveDir), NAMED("SAVEInitSaveDirByAppMeta", SAVEInitSaveDir),
+    NAMED("SAVEInitCommonSaveDir", fine), NAMED("SAVEInitNoDeleteGroupSaveDir", fine), NAMED("SAVEUpdateSaveDir", fine), NAMED("SAVECheckSaveDirRequiredUpdate", fine), BOTH(SAVEChangeDir), BOTH(SAVEChangeGroupMode),
+    BOTH(SAVEChangeGroupAndOthersMode), BOTH(SAVERollbackQuota),
+#define ANOTHER(whose) BOTH(SAVEOpenFile##whose), BOTH(SAVEOpenDir##whose), BOTH(SAVEGetStat##whose)
+    ANOTHER(OtherApplication), ANOTHER(OtherNormalApplication), ANOTHER(OtherNormalApplicationVariation), ANOTHER(OtherDemoApplication), ANOTHER(OtherDemoApplicationVariation),
 };
-const Joins a("coreinit", k_files), b("nn_save", k_saves);
+const Export k_temporary[] = {
+    NAMED("TEMPInit", fine), NAMED("TEMPShutdown", fine), OURS(TEMPCreateAndInitTempDir), OURS(TEMPShutdownTempDir), OURS(TEMPGetDirPath), NAMED("TEMPGetDirGlobalPath", TEMPGetDirPath), NAMED("TEMPMountTempDir", fine),
+    NAMED("TEMPUnmountTempDir", fine), BOTH(TEMPOpenFile), BOTH(TEMPOpenDir), BOTH(TEMPGetStat), BOTH(TEMPMakeDir), BOTH(TEMPRemove), BOTH(TEMPRename), BOTH(TEMPChangeDir), BOTH(TEMPChangeOthersMode), BOTH(TEMPGetFreeSpaceSize),
+};
+const Export k_added[] = {
+    NAMED("AOC_Initialize", fine), NAMED("AOC_Finalize", fine), OURS(AOC_CalculateWorkBufferSize), OURS(AOC_ListTitle), OURS(AOC_OpenTitle), NAMED("AOC_CloseTitle", fine), NAMED("AOC_DeleteContent", fine), OURS(AOC_GetPurchaseInfo),
+    NAMED("AOC_GetErrorCode", fine),
+};
+const Joins a("coreinit", k_files), b("nn_save", k_saves), c("nn_temp", k_temporary), d("nn_aoc", k_added);
 }  // namespace

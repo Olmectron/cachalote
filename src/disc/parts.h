@@ -1,5 +1,6 @@
 // What the disc readers share.
 #pragma once
+#include <array>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -50,22 +51,10 @@ struct Image {
     }
 };
 
-// The common key's file: its sixteen bytes, or those written as text, 32 digits
-inline bool read_key(const std::string &path, u8 (&key)[16]) {
-    Image f;
-    if (!f.open(path) || f.size < 16 || f.size > 64) return false;
-    if (f.size == 16) return f.read(0, key, 16);
-    char t[65]{};
-    if (!f.read(0, t, f.size)) return false;
-    u32 n = 0;
-    for (const char *p = t; *p; p++) {
-        const int c = *p | 32, d = *p >= '0' && *p <= '9' ? *p - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-        if (d < 0 && (*p == ' ' || *p == '\r' || *p == '\n')) continue;
-        if (d < 0 || n == 32) return false;
-        key[n / 2] = key[n / 2] << 4 | d, n++;
-    }
-    return n == 32;
-}
+// The keys there are that may be the Wii's common one, to be tried: in `common_key` (HOME/common.key) and in the files other programs make of it,
+// in that folder, the card's own one, or beside the image
+typedef std::array<u8, 16> Key;
+std::vector<Key> wii_keys(const std::string &common_key, const std::string &image);
 
 struct Packed : Disc {  // an image that has the partitions' data as it is
     virtual int part_at(u64 at) = 0;  // the one whose data starts there; -1: none

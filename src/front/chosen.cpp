@@ -2,6 +2,7 @@
 #include "../version.h"
 #include "canvas.h"
 #include "cartridges.h"
+#include "guide.h"
 #include "host.h"
 #include "settings.h"
 
@@ -20,17 +21,21 @@ Options options_of(const FrontHost &host, const std::string &path, bool cafe) {
     if (!o.load(settings_file(host, path))) o.load(for_all(host, cafe));
     return o;
 }
-int show_settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *)> &show, const std::function<bool(bool)> &home, bool cafe, const Began &began) {
+int show_settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *)> &show, const std::function<bool(bool)> &home, bool cafe, const Began &began, Cheats *cheats) {
+    g_font = host.font;
+    if (bool ends; playing && host.holder.player >= 0 && !show_guide(host, o, wii, cafe, title, show, ends)) return ends ? Menu::LEAVE : Menu::CLOSE;
     std::vector<u32> px(1280 * 720);
     Canvas c{px.data()};
     Input in;
     const bool docked = host.docked();
     Menu m(o, wii, playing, docked, cafe, began);
-    m.alike = host.alike, m.effects = host.effects, m.home = home ? 1 + home(false) : 0;
+    // (over a game it opens where it was left: what's looked for in its memory takes several times, and an option being tried is changed back)
+    static Menu::Place left_at;
+    m.alike = host.alike, m.effects = host.effects, m.home = home ? 1 + home(false) : 0, m.cheats = cheats;
+    if (playing) m.go(left_at);
     std::vector<std::string> folders = {host.home + "/gba", host.home + "/roms/gba", host.home + "/roms", host.root + "/roms/gba", host.root + "/roms", host.root + "/gba", host.root + "/3ds-nx/roms/gba", host.root + "/3ds-nx/roms"};
     if (!wii && k_gba) cartridges::open(folders);
     int left = Menu::STAY;
-    g_font = host.font;
     for (bool first = true;; first = false) {
         if (m.changed) {
             m.changed = false;
@@ -50,6 +55,11 @@ int show_settings(const FrontHost &host, Options &o, const std::string &path, bo
         if (asked == Menu::HOME) {
             m.home = 1 + home(true), m.changed = true, in.held = ~0u;
         }
+        if (asked == Menu::TYPE) {
+            std::string t = m.text;
+            if (host.type) host.type(t, m.ask);
+            m.typed(t), in.held = ~0u;
+        }
         if (asked == Menu::FOR_ALL) {
             Options all = o;
             for (std::string &c : all.cartridge) c.clear();
@@ -58,6 +68,7 @@ int show_settings(const FrontHost &host, Options &o, const std::string &path, bo
         if (const float ms = host.filter_cost ? host.filter_cost() : 0; ms != m.cost) m.cost = ms, m.changed = true;
         if (asked == Menu::CLOSE || asked == Menu::LEAVE || asked == Menu::START || asked == Menu::AGAIN) { left = asked; break; }
     }
+    if (playing) left_at = m.place();
     o.save(settings_file(host, path));
     return left;
 }

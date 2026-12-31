@@ -1,7 +1,7 @@
 # The Wii Remote: setting it up for each game
 
 Wii games were made for a remote that's pointed, swung, turned and held in three ways. Here any controller does all of that, and this page says how to have it as each game likes it. All of it is
-in a game's settings (**+ and − together**), is seen at once, and is kept for that game.
+in a game's settings (**+ and − together**, then **+**), is seen at once, and is kept for that game.
 
 - [In a minute](#in-a-minute)
 - [What a game asks for, and what to choose](#what-a-game-asks-for-and-what-to-choose)
@@ -9,14 +9,17 @@ in a game's settings (**+ and − together**), is seen at once, and is kept for 
 - [Swinging and turning](#swinging-and-turning)
 - [Held sideways](#held-sideways)
 - [With a Nunchuk](#with-a-nunchuk)
+- [Its speaker](#its-speaker)
 - [Setups that work well](#setups-that-work-well)
 - [When something isn't right](#when-something-isnt-right)
 
 ## In a minute
 
 1. Start the game, and look at the first pictures: they show the remote as the game wants it, upright, lying across, or with something plugged in.
-2. **+ and −**, *Controls*, *Player 1*: left and right change what the game sees. Choose the same as in that picture.
+2. **+ and −**, then **+**, *Controls*, *Player 1*: left and right change what the game sees. Choose the same as in that picture.
 3. If you have to point, use the **right stick** or **touch the screen**. If you have to shake it, press **R**. If you have to swing it, move a Joy-Con, or hold **L** and flick the right stick.
+
+**+ and −** at any time [draw the remote](Controls.md#what-am-i-to-press) with your button for each of its own, and how you make each movement as you have it set.
 
 That's enough for most games. The rest of this page is for having it to your liking.
 
@@ -74,16 +77,27 @@ or goes too far; raise it if you have to turn your wrist too much.
 
 It comes with **L** for the remote alone. For the one with a Nunchuk, and for the one lying across, it has no button at first: give it one there (or press **X** on that row to leave it with none). *Swings the remote*, further down, chooses the stick.
 
+**Back and forth.** Some games look at how far the remote is from the screen: a cue's stroke, a stamp, a door that's pushed. With the remote that points, hold its **B** (**ZL**, **ZR** or **B**) and move the **left stick**: down takes the remote
+away from the screen, up pushes it forward, and the quicker, the harder. A controller that feels its own movement does it too, moved toward the screen. *Buttons*, *Push and pull it with the stick*, chooses which button it is, and *Pushes and pulls it*, further
+down, the stick.
+
 **Just a shake**: **R**, for one. For a remote and a Nunchuk it shakes both, which is what most games mean by it; give each its own button if yours wants them apart.
 
 ## Held sideways
 
 - The left stick and the cross are both the remote's cross, turned as you see it
-- **A** is 2 and **B** or **Y** is 1: jumping and running, as in your hands with the real one. **X** is A, **ZL** and **ZR** are the B behind
+- **A** is 2 and **B** or **Y** is 1: jumping and running, as in your hands with the real one. **X** is A, **ZL** is the B behind
 - **L** and **R** shake it
 - To lean it as a wheel or a scale, lean your controller. For the stick to do it: *Buttons*, *Tilts the remote*, and choose one
 - The **right stick, pressed**, says "this is level": for whoever doesn't hold it flat
-- Some games ask you for a moment to point at the screen. Move the right stick or touch the screen: the remote is lifted, with the buttons of the one that points, until two seconds after
+
+Some games go from one way of holding it to the other all the time: sideways to run and jump, and then pointing at the screen to look around or to aim. There's nothing to change in the settings for that:
+
+- **To point**: move the right stick, press it, or touch the screen. The remote is lifted, with the buttons of the one that points (**A** is A, **B** is B; **X** and **ZL** still are A and B too). With *Moving points* on, your
+  controller moves it from there
+- **To go back**: just walk. It's sideways again as soon as you use the left stick or the cross, or three seconds after you stopped pointing. While B is held it stays where it is, as many games turn the view with it
+- **Its front to the ceiling**, as some ask for to rest or to reload: hold **ZR**, and press the button the game wants
+- If the game doesn't ask for the pointer at that moment, none of this gets in the way: the remote stays as it is
 
 ## With a Nunchuk
 
@@ -93,6 +107,11 @@ one*, turns them around for whoever is left-handed, buttons and sticks too.
 With a Pro Controller, or the console in your hands, there's one motion for both: it's the remote's. Shake the Nunchuk with its button.
 
 A **single Joy-Con** can do it for a game that uses few buttons, with the pointer given by touch or by moving: its list is another one (*Buttons*, *Held as: A single Joy-Con*).
+
+## Its speaker
+
+A Wii Remote has a small speaker, where games play a voice, a blow, a string. Here it's **heard** with the rest of the game and **felt**: the controller hums it in the hand of whoever that remote is. *Controls*, **Sound of the Wii Remotes**, has one,
+the other, both or neither: [more](Sound-and-vibration.md#the-wii-remotes-speaker-heard-and-felt). Its motor is **Vibration**, just below.
 
 ## Setups that work well
 

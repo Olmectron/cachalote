@@ -1,6 +1,6 @@
 # The picture: size, shape, filters, and what's around it
 
-All of it is in a game's settings (**+ and − together**), in *Graphics* and *Screens*. It's seen at once behind the menu, and kept for that game.
+All of it is in a game's settings (**+ and − together**, then **+**), in *Graphics* and *Screens*. It's seen at once behind the menu, and kept for that game.
 
 > [!NOTE]
 > This is for GameCube and Wii games. A Wii U's is drawn at its own size, with none of these but *Show FPS*: what it has to choose is [where its two screens go](Wii-U.md#the-two-screens).
@@ -14,16 +14,22 @@ All of it is in a game's settings (**+ and − together**), in *Graphics* and *S
 
 ## How large it's drawn
 
-A GameCube and a Wii drew 640x480 points. Here a scene can be drawn at two, three or four times that, each way, and its edges are as much finer. Texts and pictures that the game has as drawings don't get finer.
+A GameCube and a Wii drew 640x480 points. Here a scene can be drawn at up to four times that, each way, and its edges are as much finer. Texts and pictures that the game has as drawings don't get finer.
 
 | *Resolution* | Points | |
 |---|---|---|
-| 1x | 640x480 | As the console did. What *Auto* is in the hands |
-| 2x | 1280x960 | Nearly all there is to see on the console's own screen, of 720 lines. What *Auto* is in the dock |
+| 1x | 640x480 | As the console did. The lightest |
+| 1.5x | 960x720 | One point for each of the 720 lines of the console's own screen: the sharp one that costs least in the hands. What *Auto* is there |
+| 1.75x | 1120x840 | Between both, with softer edges |
+| 2x | 1280x960 | The best there is to see in the hands. What *Auto* is in the dock |
+| 2.25x | 1440x1080 | One point for each of the 1080 lines of a television |
+| 2.5x | 1600x1200 | The same with softer edges |
 | 3x | 1920x1440 | For a television |
 | 4x | 2560x1920 | For a television, with a game that leaves room |
 
 There's one for the hands and another one for the dock, so it changes by itself when you put it in. [Which one a Switch can do](Speed-and-response.md#when-its-the-graphics-chip).
+
+What a scene takes grows with its points: 1.5x has little more than half of those of 2x, and 2.25x little more than half of those of 3x.
 
 **Dynamic resolution** is what to turn on before going down one: only the scenes that don't fit are drawn smaller, and only as much as they need.
 
@@ -85,13 +91,14 @@ vec3 filter_at(vec2 p) {
 
 ## Smoother movement
 
-**Frames in between** is for the games that draw 30 pictures a second: another one is made between each two, from both. It moves as one of 60, and:
+**Frames in between**, in *Graphics*, is experimental: it makes pictures between the game's own, so that a game of 30 moves as one of 60, and one of 60 is filled in where it doesn't reach them. It's off until you turn it on.
 
-- it's seen one picture later: not for fights or races
-- what can't be known isn't: a hand that crosses quickly, or a number that changes, may flicker or be out of its place for that moment
-- there are none while the console is late, so it doesn't make a slow game slower
+| | |
+|---|---|
+| **To 60** | For any screen |
+| **Up to 120** | For a screen that has them, as a Switch 2's own. On a Switch it does what *To 60* does |
 
-A game that draws 60 already doesn't change.
+It's seen a little later, some made pictures have faults, and each one is as much work as one of the game's. When to use it and when not, and how to know if there's time for them: [Frames in between](Frames-in-between.md).
 
 ## A picture of yours around it
 

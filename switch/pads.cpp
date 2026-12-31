@@ -3,6 +3,7 @@
 #include <switch.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <utility>
 
@@ -14,6 +15,7 @@ static constexpr u32 OWN = 4;  // the console's own, after the four players'
 static PadState g_pads[5];
 static HidSixAxisSensorHandle g_full[5], g_pair[4][2], g_left[4], g_right[4];
 static bool g_sensors;
+static u32 g_leaves;  // of g_pads, who held + and - last
 // A mouse: a Joy-Con 2 of a player's, laid on its side on a table (the Switch 2's), or a USB one, which is of whoever has the console's own controls
 struct Mouse {
     Laid laid;
@@ -29,7 +31,8 @@ static bool g_sees;
 
 void start() {
     padConfigureInput(4, HidNpadStyleSet_NpadStandard | HidNpadStyleTag_NpadGc);
-    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);  // (a single Joy-Con: how the console's own screen shows it. Its stick and buttons are never turned by it: `of` does)
+    // (a single Joy-Con's stick and buttons are asked for as they are on it, and `of` turns them. Told that it's held sideways, the console may turn one itself: twice is the other way round)
+    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Vertical);
     for (u32 k = 0; k < 4; k++) padInitializeWithMask(&g_pads[k], BITL(HidNpadIdType_No1 + k));
     padInitializeWithMask(&g_pads[OWN], BITL(HidNpadIdType_Handheld));
     hidInitializeTouchScreen(), hidInitializeMouse();
@@ -130,6 +133,9 @@ static Hand of(u32 k, bool upright, bool left_remote = false, bool mouse = false
         const float x = h.stick[!left][0], y = h.stick[!left][1];  // (as it's seen upright, whatever the hold type)
         h.stick[0][0] = upright ? x : left ? -y : y, h.stick[0][1] = upright ? y : left ? x : -x, h.stick[1][0] = h.stick[1][1] = 0;
         h.single = !upright, h.points = upright, h.motion = felt((left ? g_left : g_right)[k]);
+        static u32 told;
+        if (const u32 bit = 1u << (2 * k + left); std::max(std::abs(x), std::abs(y)) > .8f && !(told & bit))
+            told |= bit, LOG("[pads] a %s Joy-Con alone, held %s: its stick at %.1f %.1f, what's down for it %.1f %.1f %.1f\n", left ? "left" : "right", upright ? "upright" : "sideways", x, y, h.motion.down[0], h.motion.down[1], h.motion.down[2]);
         if (upright) h.buttons = left ? as(k_left_up, b) : as(k_right_up, b);
         else h.buttons = left ? as(k_left, b) : as(k_right, b), turned(h.motion, left);
         if (m) h.lay(), slides(h, m->moved);
@@ -172,6 +178,11 @@ Hand hand(u32 player, const Settings &s, Kind is) {
     return h;
 }
 bool here(u32 k) { return padIsConnected(&g_pads[k]); }
+u32 sides(u32 k, const Settings &s, Kind is) {
+    constexpr u32 both = HidNpadAttribute_IsLeftConnected | HidNpadAttribute_IsRightConnected;
+    if ((is != NUNCHUK && is != REMOTE) || !(padGetStyleSet(&g_pads[k]) & HidNpadStyleTag_NpadJoyDual) || (padGetAttributes(&g_pads[k]) & both) != both) return 3;
+    return (s.mouse_points && g_mouse[k].laid.on ? g_mouse[k].left : s.left_remote) ? 1 : 2;
+}
 u32 anybody() {
     u32 b = 0;
     Hand o;
@@ -189,13 +200,37 @@ bool touched(int &x, int &y) {
 bool leaving() {
     // (a Joy-Con by itself has one of the two: with it, SL and SR)
     constexpr u64 ways[] = {HidNpadButton_Plus | HidNpadButton_Minus, HidNpadButton_LeftSL | HidNpadButton_LeftSR | HidNpadButton_Minus, HidNpadButton_RightSL | HidNpadButton_RightSR | HidNpadButton_Plus};
-    for (const PadState &p : g_pads) for (const u64 w : ways) if ((padGetButtons(&p) & w) == w) return true;
+    for (const PadState &p : g_pads) for (const u64 w : ways) if ((padGetButtons(&p) & w) == w) return g_leaves = &p - g_pads, true;
     return false;
+}
+Holder who(const Settings &s, bool wii, bool cafe, int nobody) {
+    Holder h;
+    const bool some = leaving();
+    h.player = some ? g_leaves == OWN ? s.own : g_leaves : nobody;
+    if (h.player < 0) return h;
+    if (!some) return h.has = Holder::LINKED, h.moves = h.points = s.link_motion, h.touches = s.link_touch, h;
+    const PadState &p = g_pads[g_leaves];
+    const u32 style = padGetStyleSet(&p);
+    const Kind is = cafe ? s.of_cafe(h.player) : s.of(h.player, wii);
+    h.moves = !(style & HidNpadStyleTag_NpadGc), h.points = s.motion_points;
+    if (g_leaves == OWN) h.has = Holder::OWN, h.touches = s.touch_points && appletGetOperationMode() == AppletOperationMode_Handheld;
+    else if (style & HidNpadStyleTag_NpadFullKey || !(style & (HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight))) h.has = Holder::FULL;
+    else if (style & HidNpadStyleTag_NpadJoyDual) h.has = Holder::PAIR;
+    else h.has = style & HidNpadStyleTag_NpadJoyLeft ? s.stands(is) ? Holder::LEFT_UP : Holder::LEFT_SIDE : s.stands(is) ? Holder::RIGHT_UP : Holder::RIGHT_SIDE;
+    return h;
+}
+u32 holding(const Holder &h, const Settings &s, Kind is) {
+    Hand o = hand(h.player, s, is);
+    Player p;
+    o.motion.here = false;
+    return o.here ? p.held(o, 0) : 0;
 }
 void arrange() {
     HidLaControllerSupportArg a;
     hidLaCreateControllerSupportArg(&a);
     a.hdr.player_count_min = 0, a.hdr.player_count_max = 4, a.hdr.enable_take_over_connection = 1, a.hdr.enable_left_justify = 0, a.hdr.enable_permit_joy_dual = 1;
+    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);  // (how that screen shows a single one)
     if (const Result rc = hidLaShowControllerSupport(nullptr, &a); R_FAILED(rc)) LOG("[pads] the system's controllers screen: %x\n", rc);
+    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Vertical);
 }
 }  // namespace pads

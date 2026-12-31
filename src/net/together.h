@@ -31,6 +31,7 @@ struct Together : Same, Wire {
         u64 key = 0;          // of its disc: the same one is in all of them
         std::string saves;    // its folder
         bool wii = false;
+        std::function<std::map<std::string, std::vector<u8>>()> kept;  // what's saved, as a file or two; none: those of its folder
     };
     struct Setup { s64 clock = 0; bool wide = true, widen = false; u32 language = language::ENGLISH; };  // what the program can see of a console
     struct Found { std::string name, game; u32 players = 0; bool fits = false, busy = false; What what = ALIKE; };  // fits: the same game
@@ -64,6 +65,7 @@ struct Together : Same, Wire {
     std::function<bool(const std::string &)> waiting;  // called while it waits for others: what for. False: the player leaves
     virtual bool pad(u32 port, Pad &p) = 0;       // false: this console is alone, and its own controllers are
     virtual bool remote(u32 n, WiiPad &p) = 0;    // the same; a hundred times a second
+    virtual int here(u32 port) const = 0;         // which of this console's players has that one; -1: none
     double waited = 0;                     // seconds, all in all, for the others
     virtual void stopped(bool on) = 0;     // this console's player opened a menu
     virtual bool hurry() = 0;              // this field needn't be shown: this console is too far behind the room's

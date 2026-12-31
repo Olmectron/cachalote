@@ -4,20 +4,22 @@
 
 ## Which can do what
 
-| | Buttons and two sticks | Motion | Points | Half-pressed triggers | Good for |
-|---|---|---|---|---|---|
-| **Two Joy-Cons**, one in each hand | Yes | One for each hand | Moving, stick | | The remote with its Nunchuk |
-| **One Joy-Con, upright** | One stick | Yes | Moving | | The remote alone |
-| **One Joy-Con, sideways** | One stick, few buttons | Yes | Moving | | The remote lying across; a second or third player |
-| **Pro Controller** | Yes | One | Moving, stick | | GameCube, Classic, and nearly all |
-| **GameCube controller**, by its adapter | Yes, but for −, L3 and R3 | | Stick | **Yes** | GameCube games, above all those that look at how far down L and R are |
-| **The console in your hands** | Yes | The console's | Touching, stick, moving | | Everything, and what's touched |
-| **Joy-Con 2 on the table** (Switch 2) | As a Joy-Con | | **As a mouse** | | Shooting and pointing |
-| **USB mouse** | Two buttons | | **As a mouse** | | The same, with the dock |
-| **Another console**, with [Toronja Link](Toronja-Link.md) | Yes | Its own | Touching its screen | | A second player; a Wii U's GamePad |
+| | Buttons and two sticks | Motion | Points | Vibrates | Half-pressed triggers | Good for |
+|---|---|---|---|---|---|---|
+| **Two Joy-Cons**, one in each hand | Yes | One for each hand | Moving, stick | Yes, each its own | | The remote with its Nunchuk |
+| **One Joy-Con, upright** | One stick | Yes | Moving | Yes | | The remote alone |
+| **One Joy-Con, sideways** | One stick, few buttons | Yes | Moving | Yes | | The remote lying across; a second or third player |
+| **Pro Controller** | Yes | One | Moving, stick | Yes | | GameCube, Classic, and nearly all |
+| **GameCube controller**, by its adapter | Yes, but for −, L3 and R3 | | Stick | Yes, all or nothing | **Yes** | GameCube games, above all those that look at how far down L and R are |
+| **The console in your hands** | Yes | The console's | Touching, stick, moving | Yes, with the Joy-Cons attached | | Everything, and what's touched |
+| **Joy-Con 2 on the table** (Switch 2) | As a Joy-Con | | **As a mouse** | Yes | | Shooting and pointing |
+| **USB mouse** | Two buttons | | **As a mouse** | | | The same, with the dock |
+| **Another console**, with [Toronja Link](Toronja-Link.md) | Yes | Its own | Touching its screen | | | A second player; a Wii U's GamePad |
 
-**The triggers of a GameCube controller** go down little by little, and have a click at the end. A Switch's are only pressed or not: here they go all the way and click. A game that waters with more or less strength, or
-raises a shield halfway, does it whole. With a GameCube controller by its adapter it's as it was.
+**The triggers of a GameCube controller** go down little by little, and have a click at the end. A Switch's are only pressed or not: here they go all the way and click. For a game that waters with more or less strength, or
+raises a shield halfway, [another button](Controls.md#triggers-part-of-the-way) presses them only part of the way: **L**, for R. With a GameCube controller by its adapter it's as it was.
+
+**Vibrating** is for what the game shakes, and for what a [Wii Remote's speaker](Sound-and-vibration.md#the-wii-remotes-speaker-heard-and-felt) plays, which is hummed in the hand.
 
 ## Several players
 
@@ -49,7 +51,7 @@ The sticks are at the end of the list: each of the console's can be your left on
 
 *Every button back to its own* undoes that list, and *Restore default options*, in *General*, everything.
 
-**+ and − together** always open the settings, and held for a second and a half they leave the game. They can't be given to anything else.
+**+ and − together** always draw [your controls](Controls.md#what-am-i-to-press), as you've left them, and held for a second and a half they leave the game. They can't be given to anything else.
 
 ### Changes that many make
 
@@ -62,7 +64,6 @@ The sticks are at the end of the list: each of the console's can be your left on
 
 ## What isn't there
 
-- Rumble, in GameCube and Wii games. In those of the Wii U, yes
-- Guitars, drums, the Balance Board, bongos, dance mats, the keyboard and the microphone of the GameCube
+- Guitars, drums, the Balance Board, bongos, dance mats, the keyboard of the GameCube
 - Real Wii Remotes and real Wii U controllers: the Switch doesn't connect them by itself
-- Half-pressed triggers without a GameCube controller
+- Triggers that go down little by little without a GameCube controller: a button gives [one place on the way](Controls.md#triggers-part-of-the-way), not all of them

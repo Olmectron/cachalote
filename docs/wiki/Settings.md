@@ -1,9 +1,11 @@
 # Settings
 
-Each game has its own. **X** in the list, **Y** in the game's window, or **+ and − together** while it plays: all of it can be changed there and seen at once, but for what says otherwise. Under
+Each game has its own. **X** in the list, **Y** in the game's window, or **+ and − together** while it plays, and then **+**: all of it can be changed there and seen at once, but for what says otherwise. Under
 the options is what the chosen one does; the right stick moves that text when it's long.
 
-They're kept in `/cachalote/settings`, a file for each game. A Wii U game has fewer: its *Screens* and *Controls* are [its own](Wii-U.md), and it has no *Graphics* nor *Advanced options*.
+They're kept in `/cachalote/settings`, a file for each game. A Wii U game has fewer: its *Screens* and *Controls* are [its own](Wii-U.md), and it has no *Graphics* and no *Cheats*, and in *Advanced options* only the vertical sync.
+
+Over a game, **+ and −** together show first [your controls](Controls.md#what-am-i-to-press), and either of the two goes on to the settings, which open where you left them. **+ and −** together, or B, close both.
 
 ## General
 
@@ -11,6 +13,7 @@ They're kept in `/cachalote/settings`, a file for each game. A Wii U game has fe
 |---|---|
 | Show FPS | How many pictures a second. Many games draw 30 and that's all of them; if the game itself goes slower than it should, its speed is beside |
 | Show resolution, Show clocks and load | Under it: the size it's drawn at, and how busy the processor, the graphics chip and the memory are |
+| **Volume** | 100% is the game's own, and some are low beside a Switch's. 150, 200 and 300% make them louder without breaking what already was. [More](Sound-and-vibration.md#volume) |
 | **Language** | The one the game finds its console in. *Auto* is this console's: [Language](#language) |
 | Icon in the HOME menu | [Switch only](HOME-menu-icon.md) |
 | Use these for every game | This game's options are those of every game that has none of its own. Wii U games have theirs apart |
@@ -44,11 +47,12 @@ What each one does, seen from nearer: [The picture](Picture.md).
 
 | | | What it costs the graphics chip |
 |---|---|---|
-| **Resolution (handheld)**, **(docked)** | 1x to 4x of the console's 640x480, one for each. *Auto* is 1x in the hands and 2x in the dock | The most of all. On a Switch: 1x or 2x in the hands, 2x or 3x in the dock |
+| **Resolution (handheld)**, **(docked)** | 1x to 4x of the console's 640x480, with [some in between](Picture.md#how-large-its-drawn), one for each. *Auto* is 1.5x in the hands and 2x in the dock | The most of all. On a Switch: 1.5x or 2x in the hands, 2x to 3x in the dock |
 | **Dynamic resolution** | When the chip can't keep up, scenes are drawn smaller, down to 75% or 50%, and the game keeps its speed | Nothing |
 | **Picture filter** | A television's tube, scanlines, a portable's screen, a sharper picture... [All of them](Picture.md#filters) | From half a millisecond to 12, of the 16.7 there are |
-| **Frames in between** | For games that draw 30: another one is made between each two. Smoother, seen a little later, and some made ones have glitches | As much as the game's own |
+| **Frames in between** (experimental) | *Off*, *To 60* or *Up to 120*: [pictures made between the game's own](Frames-in-between.md), and in place of the ones it loses. Smoother, seen a little later, and some made ones have glitches | As much as the game's own, for each |
 | **Anisotropic filter** | Floors and roads stay sharp further away | 1 ms |
+| **Texture pack** | Others in place of the game's textures, larger ones as a rule: [how](Cheats-and-textures.md#other-textures) | Little; memory, and reading them |
 
 ## Screens
 
@@ -60,7 +64,19 @@ What each one does, seen from nearer: [The picture](Picture.md).
 
 ## Controls, Buttons, Motion
 
-[Controls](Controls.md) tells of the three.
+[Controls](Controls.md) tells of the three, and [The Wii Remote](Wii-Remote.md) of pointing and moving.
+
+Three more are in *Controls*, with a page of their own, [Sound, vibration and the microphone](Sound-and-vibration.md):
+
+| | |
+|---|---|
+| **Sound of the Wii Remotes** | *Heard and felt*, *Heard*, *Felt* or *Off*: what a remote's speaker plays, with the game's sound, in the hand, or both |
+| **Vibration** | Controllers vibrate when the game's do |
+| **Microphone** | *Auto*, *A USB one*, *The headset's*, *The console's own* or *None*, for the games that listen |
+
+## Cheats
+
+Those there are for the game, one by one, and a search of its memory to make another: [Cheats, patches and other textures](Cheats-and-textures.md).
 
 ## Multiplayer
 
@@ -75,6 +91,8 @@ To play with others in one game: [**X, Together**](Multiplayer.md#one-game-on-se
 
 | | |
 |---|---|
+| **Vertical sync** | On: each picture gets its turn on the screen, and the game keeps in step with it. Off: the screen shows the last one there is, without waiting for turns. The answer to the buttons can be a little quicker, and the motion less even. *Frames in between* needs it on. For Wii U games too |
+| **Save the game's textures** | For who [makes a pack](Cheats-and-textures.md#make-a-pack): each one that's seen goes to the card |
 | **Leave pictures out when late** | When the console can't keep up, a picture isn't drawn now and then, and the game doesn't slow down |
 | **Wait for new effects** | An effect takes a moment to be made the first time it's seen. Off, the game goes on and it's missing for that moment; on, the game stops until it's there |
 | **Exact colors** | Colours are rounded at each step, as the console's chip does, and not only where it could be seen. Much more work. It counts from the game's next start |

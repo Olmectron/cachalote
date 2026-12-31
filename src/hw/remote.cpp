@@ -122,7 +122,7 @@ void Ipc::remote_hears(System &s, Remote &r, const u8 *p, u32 n) {
         case 0x11: r.lights = p[1] >> 4; if (p[1] & 2) heard(); return;
         case 0x12: r.often = p[1] & 4, r.mode = n > 2 ? p[2] : 0x30, r.changed = true; if (p[1] & 2) heard(); return;
         case 0x13: case 0x1A: r.camera_on = p[1] & 4; if (p[1] & 2) heard(); return;
-        case 0x14: r.speaks = p[1] & 4; if (!r.speaks) r.sound.clear(), r.level = 0, r.step = 127; if (p[1] & 2) heard(); return;
+        case 0x14: r.speaks = p[1] & 4; if (!r.speaks) r.sound.clear(), r.to_feel.clear(), r.level = 0, r.step = 127; if (p[1] & 2) heard(); return;
         case 0x19: r.silent = p[1] & 4; if (p[1] & 2) heard(); return;
         case 0x15: r.tell_state = true; return;
         case 0x16: {
@@ -154,28 +154,43 @@ void Ipc::remote_hears(System &s, Remote &r, const u8 *p, u32 n) {
             if (r.preparing && p[2] == 0xA4 && p[4] <= 0xF7 && p[4] + (p[5] << 8 | p[6]) > 0xF8) r.preparing = 1;  // (it has been seen: no need to keep it waiting)
             return;
         }
-        case 0x18: if (n > 2) remote_speaks(r, p + 2, std::min<u32>({(u32)p[1] >> 3, 20, n - 2})); return;
+        case 0x18: if (n > 2) remote_speaks(r, p + 2, std::min<u32>({(u32)p[1] >> 3, 20, n - 2}), s.remotes_loud > 0, s.remotes_felt && s.host.feel); return;
     }
 }
 // Its speaker's sound comes twenty bytes at a time: four bits a sample, each a step up or down from the one before, long or short as the last ones were;
 // or eight bits, as they are. How fast and how loud is in its registers, from the second on
-void Ipc::remote_speaks(Remote &r, const u8 *p, u32 n) {
-    if (!r.speaks || r.silent || r.sound.size() > 4096) return;
-    if (r.speaker[2] == 0x40) { for (u32 k = 0; k < n; k++) r.sound.push_back((s8)p[k] * 256); return; }
+void Ipc::remote_speaks(Remote &r, const u8 *p, u32 n, bool to_hear, bool to_feel) {
+    if (!r.speaks || r.silent) return;
+    to_hear &= r.sound.size() <= 4096, to_feel &= r.to_feel.size() <= 4096;
+    const auto comes = [&](s16 v) { if (to_hear) r.sound.push_back(v); if (to_feel) r.to_feel.push_back(v); };
+    if (r.speaker[2] == 0x40) { for (u32 k = 0; k < n; k++) comes((s8)p[k] * 256); return; }
     static constexpr u16 k_next[8] = {230, 230, 230, 230, 307, 409, 512, 614};
     for (u32 k = 0; k < 2 * n; k++) {
         const u32 v = p[k / 2] >> (k & 1 ? 0 : 4) & 15;
         const s32 by = r.step * (s32)(2 * (v & 7) + 1) / 8;
         r.level = std::clamp(r.level + (v & 8 ? -by : by), -32768, 32767), r.step = std::clamp(r.step * k_next[v & 7] >> 8, 127, 24576);
-        r.sound.push_back(r.level);
+        comes(r.level);
     }
+}
+// Two hundred times a second, what the hand that holds one feels: its motor, and its speaker's sound (input/feel.h)
+void Ipc::remote_feels(System &s, u32 k) {
+    Remote &r = bt.remotes[k];
+    Feel f;
+    if (s.remotes_felt && (r.humming |= r.to_feel.size() >= 120)) {  // (as in speakers)
+        s16 now[60];
+        const u32 n = std::min<size_t>(r.to_feel.size(), r.pace() / 200);
+        for (u32 j = 0; j < n; j++) now[j] = r.to_feel.front(), r.to_feel.pop_front();
+        if ((r.humming = n)) r.hum.hear(now, n, r.pace()), f = r.hum.feel(r.loud()); else r.hum = {};
+    }
+    if (r.rumble && s.motors) f.motor(k_motor);
+    if (f.any() || r.felt) r.felt = f.any(), s.host.feel(k, f);
 }
 void Ipc::speakers(s16 *out, u32 n, u32 rate, float gain) {
     for (Remote &r : bt.remotes) {
         if (r.sound.empty() && !r.going) continue;
         if (!r.going && r.sound.size() < 120) continue;  // (three reports: they don't come evenly)
-        const u32 every = r.speaker[3] | r.speaker[4] << 8, pace = std::clamp(every ? 12000000 / every : 6000, 2000u, 12000u), step = ((u64)pace << 16) / rate;
-        const float loud = gain * std::min(1.0f, r.speaker[5] / (r.speaker[2] == 0x40 ? 255.0f : 64.0f));
+        const u32 step = ((u64)r.pace() << 16) / rate;
+        const float loud = gain * r.loud();
         r.going = true;
         for (u32 k = 0; k < n; k++) {
             for (r.part += step; r.part >= 0x10000; r.part -= 0x10000) {
@@ -220,11 +235,12 @@ void Ipc::remote_says(System &s, Remote &r, const WiiPad &now) {
         v[1] |= (x & 3) << 5, v[2] |= (y >> 1 & 1) << 5 | (z >> 1 & 1) << 6;
         v.push_back(x >> 2), v.push_back(y >> 2), v.push_back(z >> 2);
     }
-    if (part[1]) {  // the two ends of the sensor bar, as its camera sees them: 1024 by 768. (The bar is over the screen: 105 is that)
+    if (part[1]) {  // the two ends of the sensor bar, as its camera sees them: 1024 by 768. (The bar is over the screen: 105 is that; and 210 points
+        // from end to end are its twenty centimetres seen from 1.65 metres)
         u32 px[4], py[4];
         for (u32 k = 0; k < 4; k++) {
             // (turned around the middle as the remote is)
-            const float right = (k ? 1 : -1) * 105.0f - now.point_x * 252, up = 105 - now.point_y * 250;
+            const float right = (k ? 1 : -1) * 105.0f * 1.65f / std::max(0.5f, 1.65f - now.near) - now.point_x * 252, up = 105 - now.point_y * 250;
             const float x = 512 + right * now.lean_z - up * now.lean_x, y = 384 + right * now.lean_x + up * now.lean_z;
             const bool seen = k < 2 && now.pointing && x >= 0 && x < 1024 && y >= 0 && y < 768;
             px[k] = seen ? (u32)x : 1023, py[k] = seen ? (u32)y : 1023;

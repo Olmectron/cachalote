@@ -21,7 +21,7 @@ static Uniforms at(float x, float turn = 0) {
     m[0][0] = m[1][1] = std::cos(turn), m[0][1] = -std::sin(turn), m[1][0] = std::sin(turn), m[2][2] = 1, m[0][3] = x, m[2][3] = -100;
     return u;
 }
-struct Thing { float x, turn; u32 texture; };
+struct Thing { float x, turn; u32 texture; bool flat = false; };
 static std::unique_ptr<Packet> picture(u32 to, const std::vector<Thing> &things, bool cleared = true) {
     auto p = std::make_unique<Packet>();
     p->keys.push_back({1, {7}});
@@ -30,7 +30,7 @@ static std::unique_ptr<Packet> picture(u32 to, const std::vector<Thing> &things,
         Draw d{};
         d.mask = V_POS, d.vb = p->vb.size(), d.ib = p->ib.size(), d.vb_size = 36, d.ib_count = 3, d.key[0] = p->draws.empty() ? 0 : -1, d.key[1] = -1, d.uniforms = p->uniforms.size();
         memset(p->vb.add(36), 0, 36), memset(p->ib.add(3), 0, 6);
-        p->uniforms.push_back(at(t.x, t.turn)), p->ops.push_back({Op::DRAW, (u32)p->draws.size()}), p->draws.push_back(d);
+        p->uniforms.push_back(at(t.x, t.turn)), p->uniforms.back().proj[3][3] = t.flat, p->ops.push_back({Op::DRAW, (u32)p->draws.size()}), p->draws.push_back(d);
     }
     Copied c{};
     c.to = to, c.clear = c.clear_depth = cleared, c.shown = true;
@@ -101,6 +101,14 @@ int main() {
         is(r.painted.empty(), "nor after it");
         r.draw(picture(A, {{0, 0, 9}, {0, 0, 8}}));
         is(r.painted.empty(), "none when all is new");
+    }
+    {   // a clock: its digits take each other's places, and don't go there; what does move over the picture is halfway
+        Run r;
+        r.b.always = true;
+        r.draw(picture(A, {{0, 0, 1}, {100, 0, 7, true}, {120, 0, 8, true}, {140, 0, 4, true}, {300, 0, 5, true}}));
+        r.draw(picture(B, {{0, 0.4f, 1}, {100, 0, 8, true}, {120, 0, 9, true}, {140, 0, 9, true}, {310, 0, 5, true}}));
+        is(r.painted.size() == 5 && r.painted[1] == 100 && r.painted[2] == 120 && r.painted[3] == 140, "a clock's digits stay in their places");
+        is(r.painted.size() == 5 && r.painted[4] == 305, "and what's flat and moves is halfway");
     }
     printf("%d of %d right\n", right, right + wrong);
     return wrong != 0;

@@ -8,6 +8,14 @@
 #include "input.h"
 
 namespace icon { struct Shortcut; struct Net; struct Shot; }
+// Who asked for what's shown over a game, and what they have in their hands (guide.h)
+struct Holder {
+    enum Has { FULL, PAIR, OWN, LINKED, LEFT_SIDE, RIGHT_SIDE, LEFT_UP, RIGHT_UP } has = FULL;  // OWN: the console's own; LINKED: another console, by Toronja Link; the others, a Joy-Con by itself
+    int player = -1;      // -1: nobody did
+    bool moves = false;   // what they hold feels its moving
+    bool points = false;  // and that moves where it points
+    bool touches = false; // there's a screen to touch, and it points, or is the GamePad's
+};
 struct FrontHost {
     std::string home, root;                                  // the program's folder, and where going through the folders begins
     std::string other_theme;                                 // a theme.txt to begin with, when there's none in home
@@ -26,12 +34,18 @@ struct FrontHost {
     std::function<bool(const icon::Shortcut &s, const std::vector<u32> &picture, std::string &why)> put_icon;
     std::function<bool(u64 id, std::string &why)> take_icon;
     std::function<void(std::string &name, const char *what)> type;  // the console's keyboard
+    // Takes a drive on USB, usb:/ from then on: what it's called, or why there's none. None: this isn't a console
+    std::function<bool(std::string &name, std::string &why)> drive;
+    bool network = false;                                    // net:/, the places of places/places.h
     std::function<void()> miis;                              // the console's own editor of Miis
     std::function<std::unique_ptr<icon::Net>()> net;         // null: it isn't on the internet
+    Holder holder;
+    std::function<u32()> holding;                            // what that player holds, as the controls have it (input/controls.h). None: as `read` has it
     std::function<float()> filter_cost;                      // ms the graphics chip took to show the last picture; 0: not measured since something changed
 };
 
 struct Options;
+struct Cheats;
 // Which languages the game's console could be put in (input/language.h); and what a game that's playing found as it started: -1, there's nothing to look at again
 struct Began { u32 languages = 0; int language = -1, wide = -1, exact = -1; };
 std::string short_name(const std::string &path);  // Game::file
@@ -40,4 +54,4 @@ Options options_of(const FrontHost &host, const std::string &path, bool cafe = f
 // The settings of a game, in the menus' design; Menu::Asked. playing: over its picture, which `show` draws with what it's given over it, once for each time it's called
 // home: of its icon in the HOME menu, whether it's there; true: once it has been put or taken out, if the player still wants. cafe: it's a Wii U's
 int show_settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *over)> &show,
-                  const std::function<bool(bool)> &home = {}, bool cafe = false, const Began &began = {});
+                  const std::function<bool(bool)> &home = {}, bool cafe = false, const Began &began = {}, Cheats *cheats = nullptr);

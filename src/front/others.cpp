@@ -39,6 +39,7 @@ bool Front::others(const Game &g) {
         const auto d = open_disc(g.path, host.home + "/common.key", why);
         if (!d) return ask(g.name, "It can't be opened.\n\n" + why, "A  Back"), false;
         game.key = disc_sum(*d), game.saves += d->id;
+        game.kept = System::kept(host.home, *d);
     }
     mkdir((host.home + "/saves").c_str(), 0777), mkdir(game.saves.c_str(), 0777);
     std::unique_ptr<Together> t(new_together(game));

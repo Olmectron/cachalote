@@ -39,20 +39,23 @@ struct Wad : Disc {
     Image f;
     u8 key[16]{};
     bool opens = false;  // there's a key
+    bool locked = true;  // the contents need it
     struct Content { u32 id = 0, size = 0; u16 index = 0; u64 at = 0; u8 sum[20]{}; std::vector<u8> bytes; bool tried = false; };
     std::vector<Content> all;
     std::vector<u8> head, table;
 
+    void unlock(const Content &c, u8 *b, u32 n) const {
+        u8 iv[16]{};
+        iv[0] = c.index >> 8, iv[1] = c.index;
+        aes_decrypt(key, iv, b, b, n);
+    }
     const std::vector<u8> *take(Content &c) {
         if (!std::exchange(c.tried, true)) {
             std::vector<u8> b((c.size + 15) & ~15u);
             const auto right = [&] { return !memcmp(sha1(b.data(), c.size).data(), c.sum, 20); };
             if (f.read(c.at, b.data(), b.size())) {
-                if (!right() && opens) {
-                    u8 iv[16]{};
-                    iv[0] = c.index >> 8, iv[1] = c.index;
-                    aes_decrypt(key, iv, b.data(), b.data(), b.size());
-                }
+                locked = !right();
+                if (locked && opens) unlock(c, b.data(), b.size());
                 if (right()) b.resize(c.size), c.bytes = std::move(b);
             }
         }
@@ -71,6 +74,12 @@ struct Wad : Disc {
         put(0, head), put(TABLE, table);
         const u64 k = at / STEP;
         if (!k || k > all.size()) return true;
+        if (Content &c = all[k - 1]; at == k * STEP && n <= 0x400 && n <= c.size && !c.tried) {  // (what each is, is asked of all of them: their beginnings tell)
+            u8 b[0x400];
+            if (!f.read(c.at, b, (n + 15) & ~15u)) return false;
+            if (locked) unlock(c, b, (n + 15) & ~15u);
+            return memcpy(to, b, n), true;
+        }
         const auto *b = take(all[k - 1]);
         if (b) put(k * STEP, *b);
         return b;
@@ -103,18 +112,20 @@ std::unique_ptr<Disc> open_wad(const std::string &path, const std::string &commo
         if (be32(e + 8) || c.size > Wad::STEP || at + c.size > d->f.size) return damaged();
         at = round(at + ((c.size + 15) & ~15u)), d->all.push_back(std::move(c));
     }
-    u8 common[16];
-    if (read_key(common_key, common)) {
-        u8 iv[16]{};
-        memcpy(iv, &k[0x1DC], 8);  // the title's number
-        aes_decrypt(common, iv, &k[0x1BF], d->key, 16), d->opens = true;
-    }
+    const std::vector<Key> keys = wii_keys(common_key, path);
     d->installed->high = be32(&t[0x18C]);
     memcpy(d->id, &t[0x190], 4), memcpy(d->id + 4, &t[0x198], 2);
     for (char &c : d->id) if (&c < d->id + 6 && (c < '0' || c > 'z')) c = '_';  // (it names folders)
     u32 program = n;
     for (u32 j = 0; j < n; j++) if (d->all[j].index == first) program = j;
     if (program == n) return damaged();
+    Wad::Content &least = *std::min_element(d->all.begin(), d->all.end(), [](const auto &a, const auto &b) { return a.size < b.size; });  // (the quickest to know by)
+    for (const Key &common : keys) {
+        u8 iv[16]{};
+        memcpy(iv, &k[0x1DC], 8);  // the title's number
+        aes_decrypt(common.data(), iv, &k[0x1BF], d->key, 16), d->opens = true;
+        if (least.tried = false, d->take(least)) break;
+    }
     if (!d->take(d->all[program]))
         return why = d->opens ? "The common key given doesn't open this one." : "What the Wii's shop sold is encrypted: a 16-byte file with your console's common key is needed (" + common_key + ").", nullptr;
     // the made up disc

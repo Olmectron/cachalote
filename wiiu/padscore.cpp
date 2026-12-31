@@ -36,6 +36,7 @@ struct Channel {
     u8 type = T_NONE;
     u32 format = 0;
     u32 connect[2]{}, plug[2]{}, sample[2]{};   // the program's functions: WPAD's, KPAD's
+    Repeat repeat, repeat_more;
 } g_channel[4];
 bool g_pros, g_remotes = true;                  // the program knows Pro Controllers: it says so. That it doesn't want remotes, too
 u8 type_of(u32 k) {
@@ -82,11 +83,11 @@ void fill(u32 k, const Other::Moment &m, KStatus &s) {
     s.type = type, s.format = c.format;
     const auto size_of = [](const float *v, float &was, bf &size, bf &change) { const float n = std::hypot(v[0], v[1], v[2]); size = n, change = std::fabs(n - was), was = n; };
     if (type == T_PRO) {
-        change_of(&s.pro.held, with_sticks(m, true), c.more);
+        change_of(&s.pro.held, with_sticks(m, true), c.more), s.pro.held = s.pro.held | c.repeat_more.bit(s.pro.held, s.pro.pressed);
         for (u32 j = 0; j < 2; j++) s.pro.left[j] = m.left[j], s.pro.right[j] = m.right[j];
         return;
     }
-    change_of(&s.held, m.core, c.held);
+    change_of(&s.held, m.core, c.held), s.held = s.held | c.repeat.bit(s.held, s.pressed);
     for (u32 j = 0; j < 3; j++) s.accel[j] = m.accel[j];
     size_of(m.accel, c.size, s.size, s.change), s.down[0] = std::hypot(m.accel[0], m.accel[1]), s.down[1] = -m.accel[2];
     s.angle[0] = s.angle[1] = 0, s.angle[0] = 1.f, s.far = 1.5f;
@@ -103,7 +104,7 @@ void fill(u32 k, const Other::Moment &m, KStatus &s) {
         size_of(m.second, c.second, s.nunchuk.size, s.nunchuk.change);
     }
     if (type == T_CLASSIC || type == T_PLUS_CLASSIC) {
-        change_of(&s.classic.held, with_sticks(m, false), c.more);
+        change_of(&s.classic.held, with_sticks(m, false), c.more), s.classic.held = s.classic.held | c.repeat_more.bit(s.classic.held, s.classic.pressed);
         for (u32 j = 0; j < 2; j++) s.classic.left[j] = m.left[j], s.classic.right[j] = m.right[j];
         s.classic.triggers[0] = m.more & Other::P_L ? 1.f : 0.f, s.classic.triggers[1] = m.more & Other::P_R ? 1.f : 0.f;
     }
@@ -164,6 +165,16 @@ u32 WPADIsMplsAttached(u32 k) { return k < 4 && g_remotes && g_others[k].is && g
 u8 KPADGetMplsStatus(u32 k) { return k < 4 && g_others[k].sensing ? 5 : 0; }
 void KPADSetMplsDirection(u32 k, const bf *is) { if (k < 4) for (u32 j = 0; j < 9; j++) g_facing[1 + k].is[j] = is[j]; }
 void KPADSetMplsAngle(u32 k, float x, float y, float z) { if (k < 4) g_facing[1 + k].angle[0] = x, g_facing[1 + k].angle[1] = y, g_facing[1 + k].angle[2] = z; }
+void KPADSetBtnRepeat(u32 k, float delay, float pulse) { if (k < 4) g_channel[k].repeat.every(delay, pulse), g_channel[k].repeat_more.every(delay, pulse); }
+u32 g_most = 4;
+u32 KPADSetMaxControllers(u32 n) { return g_most = n, 0; }
+u32 KPADGetMaxControllers() { return g_most; }
+void WPADGetAccGravityUnit(u32, u32, bs16 *to) { to[0] = to[1] = to[2] = 100; }  // (what WPADRead says for 1 g)
+u32 WPADIsDpdEnabled(u32 k) { return k < 4 && g_channel[k].pointer; }
+s32 WPADControlLed(u32 k, u32, u32 then) { if (k > 3 || type_of(k) == T_NONE) return -1; return call(then, k, 0), 0; }
+s32 WPADSaveConfig(u32 then) { return call(then, 1), 0; }
+// Something of its own memory, or of what's plugged into it: it isn't there to be read or written, and who asks is told so
+s32 its_memory(u32 k, u32, u32, u32, u32 then) { return call(then, k, (u32)-1), -1; }
 u32 WPADGetBatteryLevel(u32 k) { return k < 4 && type_of(k) != T_NONE ? 4 : 0; }
 u32 zero() { return 0; }
 u32 one() { return 1; }
@@ -174,7 +185,9 @@ void drift_mode(u32, b32 *mode) { if (mode) *mode = 0; }
 const Export k_list[] = {
     OURS(KPADReadEx), OURS(KPADRead), OURS(WPADProbe), OURS(WPADRead), OURS(WPADGetInfo), OURS(WPADGetInfoAsync), OURS(WPADControlDpd), OURS(WPADControlSpeaker), OURS(WPADSetDataFormat), OURS(WPADGetDataFormat),
     OURS(WPADControlMotor), OURS(KPADEnableDPD), OURS(KPADDisableDPD), OURS(WPADEnableURCC), OURS(WPADEnableWiiRemote), OURS(KPADEnableMpls), OURS(KPADDisableMpls), OURS(WPADIsMplsAttached), OURS(KPADGetMplsStatus),
-    OURS(KPADSetMplsDirection), OURS(KPADSetMplsAngle), OURS(WPADGetBatteryLevel),
+    OURS(KPADSetMplsDirection), OURS(KPADSetMplsAngle), OURS(WPADGetBatteryLevel), OURS(KPADSetBtnRepeat), OURS(KPADSetMaxControllers), OURS(KPADGetMaxControllers), NAMED("KPADGetGameMaxControllers", KPADGetMaxControllers),
+    OURS(WPADGetAccGravityUnit), OURS(WPADIsDpdEnabled), OURS(WPADControlLed), OURS(WPADSaveConfig), NAMED("WPADReadMemoryAsync", its_memory), NAMED("WPADWriteMemoryAsync", its_memory), NAMED("WPADReadExtReg", its_memory),
+    NAMED("WPADWriteExtReg", its_memory), NAMED("WPADIsMotorEnabled", one), NAMED("WPADGetSensorBarPosition", one), NAMED("KPADGetButtonProcMode", one), NAMED("WPADGetDpdSensitivity", three),
     {"WPADSetConnectCallback", ours<tell<&Channel::connect, 0>>, 0, nullptr, false}, {"KPADSetConnectCallback", ours<tell<&Channel::connect, 1>>, 0, nullptr, false},
     {"WPADSetExtensionCallback", ours<tell<&Channel::plug, 0>>, 0, nullptr, false}, {"KPADSetExtensionCallback", ours<tell<&Channel::plug, 1>>, 0, nullptr, false},
     {"WPADSetSamplingCallback", ours<tell<&Channel::sample, 0>>, 0, nullptr, false}, {"KPADSetSamplingCallback", ours<tell<&Channel::sample, 1>>, 0, nullptr, false},

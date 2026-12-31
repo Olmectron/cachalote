@@ -6,6 +6,7 @@
 #include <functional>
 #include <vector>
 
+#include "../mods/textures.h"
 #include "render.h"
 #include "sizer.h"
 
@@ -16,6 +17,7 @@ struct Draw {
     u32 vb, vb_size, ib, ib_count;  // bytes, bytes, indexes, indexes: none, and only the state it brings counts
     s32 key[2], uniforms;           // -1: as the draw before; uniforms: which of `changes`
     bool constant;                  // a constant alpha is written by a second pass, its own is for the blending
+    bool at_once;                   // or with the color: its alpha is written as it is, whatever the color's blending
     u32 used;                       // the texture units it reads, a bit each
     bool fills;                     // what's drawn goes all over the picture, not a part of it
     u32 thick;                      // of lines and points, in sixths of the console's pixel
@@ -23,7 +25,9 @@ struct Draw {
 };
 constexpr float LINES_UP = 1 / 12.0f;  // how far to the left and above lines and points go, in its pixels: it looks at 7/12 of each, not at its middle, and theirs end there
 
-struct Upload { u32 id, width, height, format, levels, tlut_format, raw, tlut; };  // raw, tlut: places in Packet::raw
+struct Upload { u32 id, width, height, format, levels, tlut_format, raw, tlut; bool over; };  // raw, tlut: places in Packet::raw; over: it's painted over in part (Inlay)
+struct Inlay { u32 id, from, x, y, w, h; float across, down; };  // the copy at `from`, that much of its texture, painted at x, y of the texture `id`, w by h of its points
+struct Replaced { u32 id; std::shared_ptr<const Textures::Image> image; };  // a texture that's another one from now on (mods/textures.h)
 struct Bind { u32 unit, id, mode0, mode1; bool copy, mips; u32 w = 0, h = 0; };    // id: a texture's, 0 for black, or a copy's address; w, h: the size that one's texture has from now on (0: as it was)
 struct Copied {
     u32 to, x, y, w, h, cols, rows, format, mode;  // rows: the texture's
@@ -31,6 +35,7 @@ struct Copied {
     float color[4], z;
     u32 wide, tall;  // the texture's whole size: it may be only a corner of it
     bool kept = false;  // the texture has it already: only what's cleared after it is left
+    bool from_itself = false;  // it's what it was and something more, each of its points taken as it is: it has no more of them than the console's, however large the picture
 };
 struct Shown {
     u32 addr, raw, stride, width, height, w, h, x, y;
@@ -39,6 +44,7 @@ struct Shown {
     float part[4] = {0, 0, 1, 1};  // what's seen of the copy: x, y from above, w, h. A program may leave out its borders
     u32 number = 0;                // of the pictures shown, and when the field it was made in began, in ticks (0: nobody asks): for who watches (Painter::done)
     u64 began = 0;
+    u32 items = 0;                 // with pictures in between: how many are given to the screen at once, on their first one; or 0
     bool cut() const { return part[2] < 1 || part[3] < 1; }
     Place all() const {            // where all of it would be
         const float aw = w / part[2], ah = h / part[3];
@@ -46,24 +52,36 @@ struct Shown {
     }
 };  // y: from below; bare: narrower than its place, dark beside
 struct Surround { u32 raw, w, h; int inside[4]; bool solid; };  // w and h the screen's, 0: none any more; inside: in its pixels, from below  // height 0: nothing
-struct Peek { u32 x, y; bool depth; u32 *to; };
+// Points of the frame buffer read back, a tile of them at once: w by h from x, y as the console has them, of the depth or of the color. Each goes to its
+// place in a picture that the painter keeps, PEEK_ACROSS tiles in a row, and from there to one of two places in memory: `Painter::peeked`
+struct Peek { u32 x, y, w, h; bool depth; u32 slot; };
+struct Peeks { u32 from, n, to; bool wait; struct Across *across; };  // some of them, to `peeked[to]`. wait: they're there once this is painted; or else once `peeks_done` says so
+constexpr u32 PEEK_TILE = 32, PEEK_ACROSS = 32, PEEK_MOST = 256, PEEK_W = PEEK_TILE * PEEK_ACROSS, PEEK_H = PEEK_TILE * (PEEK_MOST / PEEK_ACROSS);
+// Copies of the frame buffer for the program itself, without waiting for them: each to its place in a picture that the painter keeps, GLANCE_W by GLANCE_H, as
+// large as the console has it, and from there to one of two places in memory. across, down: the part of its texture that it fills; rows: those with something
+struct Glance { u32 addr, x, y, cols, rows; float across, down; };
+struct Glances { u32 from, n, to, rows; };
+constexpr u32 GLANCE_W = 512, GLANCE_H = 512;
+struct Moved { u32 from, to; };  // a copy's address is another one from now on, and what was there takes its place
 struct Look { u32 addr; std::vector<u8> *to; u32 *w, *h; float across = 1, down = 1; };  // w, h: how large it's wanted (0: as it is), and what it came to be; across, down: the part of its texture that it fills
 
 struct Note { u32 raw, w, h; bool whole; u32 corner; };  // w 0: no more; corner: below at the left, above at the left, above at the right
 struct Tiles { u32 n; Place at[4]; };             // the Advances' places, y from below
 struct Tile { u32 which, raw; };
-struct Op { enum Kind : u32 { UPLOAD, DROP, BIND, DRAW, COPY, DROP_COPY, SHOW, PEEK, REMEMBER, KEEP, NOTE, LOOK, FILTER, AROUND, TILES, TILE } kind; u32 at; };  // at: in its list, or what's dropped or kept
+struct Op { enum Kind : u32 { UPLOAD, DROP, BIND, DRAW, COPY, DROP_COPY, SHOW, PEEK, REMEMBER, KEEP, NOTE, LOOK, GLANCE, FILTER, AROUND, TILES, TILE, INLAY, REPLACE, MOVE } kind; u32 at; };  // at: in its list, or what's dropped or kept
 // The programs' uniforms as they change from draw to draw. They're 4 KB, of which a draw has some hundreds of bytes that are new: the first of a packet is whole, and
 // each other only what's new in it. (Written whole by one core and read by another, those of 1500 draws were a third of the painter's time)
 struct Changes {
     struct Part { u32 at, n, pad[2]; };  // bytes of the block, that follow it; n: 0 at the end
     Pile<u8> bytes;
     std::vector<u32> from;
-    void put(const Uniforms &u, u32 at, u32 n) {
+    void piece(u32 at, u32 n, const void *what) {
         const Part p = {at, n, {}};
         u8 *const to = bytes.add(sizeof p + n);
-        memcpy(to, &p, sizeof p), memcpy(to + sizeof p, (const u8 *)&u + at, n);
+        memcpy(to, &p, sizeof p);
+        if (n) memcpy(to + sizeof p, what, n);
     }
+    void put(const Uniforms &u, u32 at, u32 n) { piece(at, n, (const u8 *)&u + at); }
     static constexpr u32 STEP = 16;
     static_assert(sizeof(Uniforms) % STEP == 0);
     template <class F> static void differ(const Uniforms &u, const Uniforms &last, u32 at, u32 to, F f) {  // f(from, bytes): the pieces of it that do
@@ -80,15 +98,21 @@ struct Changes {
             f(at, end - at), at = next;
         }
     }
-    // What's in `u` and not in `last`, which will have it. matrices: which may have changed (Gx::xf_new)
-    void add(const Uniforms &u, Uniforms &last, u64 matrices, bool registers) {
+    // What's in `u` and not in `last`, which will have it. matrices, registers: which may have changed (Gx::xf_new, Gx::fresh)
+    void add(const Uniforms &u, Uniforms &last, u64 matrices, u32 registers) {
         const bool first = from.empty();
         from.push_back(bytes.size());
         const auto one = [&](u32 at, u32 n) { put(u, at, n), memcpy((u8 *)&last + at, (const u8 *)&u + at, n); };
         if (first) one(0, sizeof u);
         else {
             for (u64 left = matrices & 0xFFFFFFFFFFFFFull; left; left &= left - 1) { const Reach r = reach_of(std::countr_zero(left)); differ(u, last, r.from, r.to, one); }
-            if (registers) differ(u, last, offsetof(Uniforms, amb), sizeof u, one);
+            static constexpr u32 places[] = {offsetof(Uniforms, amb), offsetof(Uniforms, proj), offsetof(Uniforms, view), offsetof(Uniforms, tex_scale), offsetof(Uniforms, color), offsetof(Uniforms, ind),
+                                             offsetof(Uniforms, alpha_ref), offsetof(Uniforms, index), offsetof(Uniforms, fog), sizeof(Uniforms)};  // (as Gx::OF_LIGHT and on)
+            static_assert(1u << (std::size(places) - 1) == Gx::OF_UNIFORMS + 1);
+            for (u32 left = registers; left;) {  // (those that are together, at once)
+                const u32 k = std::countr_zero(left), n = std::countr_one(left >> k);
+                differ(u, last, places[k], places[k + n], one), left &= ~0u << (k + n);
+            }
         }
         put(u, 0, 0);
     }
@@ -100,6 +124,12 @@ struct Changes {
             f(x.at, x.n, p), p += x.n;
         }
     }
+    template <class F> void each(u32 k, F f) { std::as_const(*this).each(k, [&](u32 at, u32 n, const u8 *x) { f(at, n, const_cast<u8 *>(x)); }); }
+    u32 size(u32 k) const {  // its pieces', in bytes, without the end
+        u32 all = 0;
+        each(k, [&](u32, u32 n, const u8 *) { all += sizeof(Part) + n; });
+        return all;
+    }
     void clear() { bytes.clear(), from.clear(); }
 };
 struct Packet {
@@ -108,14 +138,20 @@ struct Packet {
     std::vector<Upload> uploads;
     std::vector<Bind> binds;
     std::vector<Copied> copies;
+    std::vector<Inlay> inlays;
+    std::vector<Replaced> replaced;
     std::vector<Shown> shown;
     std::vector<Peek> peeks;
+    std::vector<Peeks> looked;
     std::vector<Look> looks;
+    std::vector<Glance> glances;
+    std::vector<Glances> glanced;
     std::vector<Note> notes;
     std::vector<std::string> texts;
     std::vector<Surround> arounds;
     std::vector<Tiles> tiles;
     std::vector<Tile> tile;
+    std::vector<Moved> moves;
     std::vector<ShaderKey> keys;
     Changes changes;
     std::vector<Uniforms> uniforms;  // the same, each whole, for who wants them so: after whole()
@@ -129,32 +165,40 @@ struct Packet {
     Pile<u8> vb, raw;
     Pile<u16> ib;
     void clear() {
-        ops.clear(), draws.clear(), uploads.clear(), binds.clear(), copies.clear(), shown.clear(), peeks.clear(), looks.clear(), notes.clear(), texts.clear(), arounds.clear(), tiles.clear(), tile.clear(), keys.clear(), uniforms.clear();
+        ops.clear(), draws.clear(), uploads.clear(), binds.clear(), copies.clear(), inlays.clear(), replaced.clear(), shown.clear(), peeks.clear(), looked.clear(), looks.clear(), moves.clear(), glances.clear(), glanced.clear(), notes.clear(), texts.clear(), arounds.clear(), tiles.clear(), tile.clear(), keys.clear(), uniforms.clear();
         vb.clear(), raw.clear(), ib.clear(), changes.clear();
     }
 };
 constexpr u32 TILE_W = 240, TILE_H = 160;
 constexpr u32 Sharing_H = 480;
 // A picture's on its way to the screen: when it began, was sent and will be done by the chip, and when it would be had the chip nothing else; how long that
-// takes for one; what was waited for the screen in between, in ticks; and how many others the screen has yet to take before it
-struct Sent { u32 number; u64 began, sent, ready, alone, chip, blocked; u32 before; };
+// takes for one; what was waited for the screen in between, in ticks; how many others the screen has yet to take before it; and whether the last ones took
+// the chip about the same. own: how long one of its kind takes the chip, where chip is the mean of all: a program that draws thirty a second shows each
+// again, and that's next to nothing. items: Shown's
+struct Sent { u32 number; u64 began, sent, ready, alone, chip, blocked; u32 before; bool even = true; u64 own = 0; u32 items = 0; };
 struct Painter {
     virtual ~Painter() = default;
     virtual void paint(const Packet &p) = 0;
     bool by_changes = false;  // it takes the uniforms so, if they aren't whole
     std::atomic<u32> programs = 0, missing = 0;
     std::atomic<u64> gpu_ns = 0;  // that the chip worked, where it says
+    std::atomic<u64> stood = 0;       // ticks waiting for the screen, for who takes them from here
     std::atomic<u32> showing_ns = 0;  // the last picture shown, from its place in memory to the screen, without what's written over it
     Sizer size;  // of the scene
     std::atomic<u32> slanted = 1;  // samples of a texture seen at a slant, at most: 1, as the program asks
     std::atomic<bool> patient = false;  // pictures wait for programs that are new; otherwise what's drawn with them is left out until they're made
     Store *stores[2]{};  // for the vertices and the indexes, if the chip can read them where they're made
+    // The tiles read back (`Peek`), PEEK_W by PEEK_H, four bytes each: red, green, blue and alpha, or the depth's three from the highest
+    const u8 *peeked[2]{};
+    virtual void peeks_done(u32 to) { (void)to; }  // waits for the chip to have them there. By the program's thread, once they're painted
+    // Where the `Glances` that went `to` one place are, four bytes a point, once they're painted; null: the chip isn't done with them yet
+    virtual const u8 *glances_done(u32 to, u32 rows) { return (void)to, (void)rows, nullptr; }
     struct Sharing *sharing = nullptr;  // who else wants the pictures shown (input/link.h)
     std::function<void(const Sent &)> done;
 };
-Painter *new_painter(u32 scale, const std::function<void()> &shown);  // shown: called after each picture
+Painter *new_painter(u32 quarters, const std::function<void()> &shown);  // the frame buffer's size, as `Sizer` has it; shown: called after each picture
 // Null if deko3d doesn't start. before, after: called around the wait for the screen
-Painter *new_dk_painter(u32 scale, void *window, const std::function<void()> &before, const std::function<void()> &after);
+Painter *new_dk_painter(u32 quarters, void *window, const std::function<void()> &before, const std::function<void()> &after);
 
 // ---- what both painters use (shaders.cpp)
 std::string filter_shader(const std::string &text);  // with `map` and `old` (the picture and the one before), shape (its size and how much larger it's shown), number and uv declared before it

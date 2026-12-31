@@ -26,6 +26,7 @@
 #include <thread>
 #include <tuple>
 
+#include "../src/places/places.h"
 #include "../src/front/banner.h"
 #include "../src/front/around.h"
 #include "../src/front/filters.h"
@@ -36,13 +37,17 @@
 #include "../src/front/stage.h"
 #include "../src/icon/cover.h"
 #include "../src/icon/package.h"
+#include "../src/input/feel.h"
 #include "../src/input/jpeg_enc.h"
+#include "../src/input/mic.h"
 #include "../src/gx/feeder.h"
 #include "../src/gx/gx.h"
 #include "../src/gx/render.h"
 #include "../src/hw/joy.h"
 #include "../src/hw/platform.h"
 #include "../src/hw/system.h"
+#include "../src/mods/codes.h"
+#include "../src/mods/textures.h"
 #include "../src/input/link.h"
 #include "../src/net/together.h"
 
@@ -95,6 +100,7 @@ u8 *plat_memory() {
 }
 void code_flush(Code &k, u32 from, u32 size) { __builtin___clear_cache((char *)k.rx + from, (char *)k.rx + from + size); }
 void plat_worker_starts() {}
+void plat_slow_starts() {}
 void plat_reader_starts() {}
 void plat_joy_starts() {}
 void plat_share_starts() {}
@@ -128,8 +134,13 @@ static bool start_gl() {
     return s && x && eglMakeCurrent(d, s, s, x);
 }
 static u8 *g_rgb;  // where the next picture goes
-static Renderer *start_renderer(u32 scale, bool apart) {
-    Renderer *r = new_gl_renderer(scale, [] { glPixelStorei(GL_PACK_ALIGNMENT, 1), glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, g_rgb); });
+static std::function<void()> g_seen;  // told of each one that's shown (--film)
+static Renderer *start_renderer(u32 size, bool apart) {
+    Renderer *r = new_gl_renderer(size, [] {
+        if (!g_rgb) return;
+        glPixelStorei(GL_PACK_ALIGNMENT, 1), glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, g_rgb);
+        if (g_seen) g_seen();
+    });
     if (!apart) return r;
     const EGLDisplay d = eglGetCurrentDisplay();
     const EGLSurface s = eglGetCurrentSurface(EGL_DRAW);
@@ -179,7 +190,7 @@ static void write_wav(const std::string &path, const s16 *p, u32 frames, u32 rat
     memcpy(h + 36, "data", 4), le(40, 4 * frames, 4), fwrite(h, 1, 44, f), fwrite(p, 4, frames, f), fclose(f);
 }
 #ifndef NO_GL
-static int show_banner(const std::string &file, const std::string &key, const std::set<u32> &shots, const std::string &out, const std::string &wav, u32 scale, bool icon) {
+static int show_banner(const std::string &file, const std::string &key, const std::set<u32> &shots, const std::string &out, const std::string &wav, u32 size, bool icon) {
     Banner b;
     if (file.ends_with(".bnr")) {
         std::ifstream in(file, std::ios::binary);
@@ -201,7 +212,7 @@ static int show_banner(const std::string &file, const std::string &key, const st
     W = 1280, H = 720;
     if (!start_gl()) return puts("no OpenGL here"), 1;
     System &s = *new System(false);
-    s.gx->render = start_renderer(scale, false);
+    s.gx->render = start_renderer(size, false);
     WiiLayout l;
     if (!l.load(icon ? b.icon : b.channel)) return puts("no layout in it"), 1;
     const Stage stage{s, W, H};
@@ -276,7 +287,12 @@ static void pretend_home(FrontHost &h, const std::string &out) {
         printf("[icon] %016llx %s, %s: %s\n", (unsigned long long)s.id, s.name.c_str(), s.author.c_str(), i.args.c_str());
         return there.insert(s.id).second;
     };
-    h.type = [](std::string &name, const char *) { name += ", mine"; };
+    h.type = [](std::string &name, const char *) {  // (TYPE=this|then this)
+        static std::string all = getenv("TYPE") ? getenv("TYPE") : "";
+        if (all.empty()) { name += ", mine"; return; }
+        const size_t e = std::min(all.find('|'), all.size());
+        name = all.substr(0, e), all.erase(0, e + 1);
+    };
     h.net = [=]() -> std::unique_ptr<icon::Net> {
         if (access((home + "/net").c_str(), R_OK)) return nullptr;
         auto n = std::make_unique<NetFolder>();
@@ -285,16 +301,18 @@ static void pretend_home(FrontHost &h, const std::string &out) {
     };
 }
 // All that comes before a game, as the console has it
-static int show_front(const std::string &home, const std::string &font, const std::string &keys, const std::set<u32> &shots, const std::string &out, const std::string &wav, u32 scale) {
+static int show_front(const std::string &home, const std::string &font, const std::string &keys, const std::set<u32> &shots, const std::string &out, const std::string &wav, u32 size) {
     W = 1280, H = 720;
     if (!start_gl()) return puts("no OpenGL here"), 1;
     System &s = *new System(false);
-    s.gx->render = start_renderer(scale, false);
+    s.gx->render = start_renderer(size, false);
     std::vector<u8> rgb(W * H * 3);
     g_rgb = rgb.data();
     const Stage stage{s, W, H};
     Scripted h(home, font, keys, shots, out, g_rgb);
     h.r = s.gx->render, pretend_home(h, out);
+    h.network = true, places::open_book(home + "/places.txt");
+    h.drive = [](std::string &, std::string &why) { return why = "no drive answered: is it plugged in?", false; };
     filters::open({home + "/filters"}), around::open(home + "/pictures");
     Front front(stage, h);
     const std::string path = front.choose();
@@ -307,7 +325,6 @@ static int show_front(const std::string &home, const std::string &font, const st
     return 0;
 }
 #endif
-extern std::map<u32, u64> slow_places;
 static System *g_system;
 static double seconds() { timeval t; gettimeofday(&t, nullptr); return t.tv_sec + t.tv_usec * 1e-6; }
 
@@ -318,11 +335,15 @@ static int usage() {
          "  --out PREFIX       (shot)\n"
          "  --keys LIST        buttons held: FROM-TO:NAME,... NAME: a b x y z start up down left right l r, and the stick's su sd sl sr\n"
          "                     a Wii Remote's ra rb r1 r2 plus home, pl pr pd pu: where it points (and up down left right; needs --remote)\n"
-         "  --between          pictures in between for programs that draw thirty a second (BETWEEN=1: for any)\n"
+         "  --between          pictures in between, so that there are sixty a second (BETWEEN=1: always one, whatever the program's pace)\n"
+         "  --screen N         the screen has N times in each field (1): 2 is one of a hundred and twenty, 1.2 a console that's too slow\n"
+         "  --film FROM-TO,... all that's shown in those fields, also in between: PREFIX-FIELD-N.png\n"
          "  --hurry            as if always late: every other picture is left out\n"
          "  --wide             a GameCube's scenes drawn wider, on a screen of 16:9; --stretch: that screen, and the picture as it is\n"
          "  --language N       the console's, as src/input/language.h numbers them: 5 is Spanish\n"
          "  --shape F:S,...    from field F on a GameCube's picture is 0: 4:3, 1: 16:9 as it is, 2: 16:9 with more at the sides\n"
+         "  --hears HZ         the microphone hears this note; --unplug FROM-TO: a Wii's are away between these fields\n"
+         "  --felt FILE        what the controllers do in the hands: seconds, player, how strong and at what pace, twice\n"
          "  --link             the picture and the controller to Toronja Link, on UDP port 28300\n"
          "  --remote           a Wii Remote with a Nunchuk instead of the controller\n"
          "  --kind K           nunchuk, remote, sideways or classic, held as the console's full controller holds it: a b x y, l r (its ZL ZR), z (its R), swing (its L),\n"
@@ -332,7 +353,7 @@ static int usage() {
          "  --saves FOLDER     memory cards\n"
          "  --then FILE        the disc there is when a program asks for another\n"
          "  --wav FILE         the sound\n"
-         "  --scale N          the frame buffer's size (1)\n"
+         "  --scale N          the frame buffer's size (1); 1.5, 2.25 and other quarters too\n"
          "  --seconds N        stop then, whatever it's doing\n"
          "  --clock N          the time it starts at, in seconds since 1970: programs take their chance from it\n"
          "  --reference        no translation: instructions one by one\n"
@@ -366,12 +387,17 @@ static int usage() {
 }
 
 int main(int argc, char **argv) {
-    std::string file, out = "shot", disc_file, then, key = "common-key.bin", wav;
+    std::string file, out = "shot", disc_file, then, key = "common-key.bin", wav, home;
+    bool dump = false;
+    double times = 1;
+    std::vector<std::pair<u32, u32>> film;
+    const auto filmed = [&](u32 at, u32 more) { return std::any_of(film.begin(), film.end(), [&](auto &f) { return at + more >= f.first && at < f.second + more; }); };
     std::set<u32> shots;
     struct Press { u32 from, to; u32 b; };
     std::vector<Press> keys;
-    FILE *work = nullptr;
-    u32 frames = 300, scale = 1, hash = 0, quarters = 0, slanted = 1;
+    FILE *work = nullptr, *feels = nullptr;
+    std::string unplug;
+    u32 frames = 300, size = 4, hash = 0, quarters = 0, slanted = 1;
     u32 record_at = 0, trace_at = 0, gba = 0, own = 0, layout = 0;
     bool mirror = false;
     std::string cartridge, letters;
@@ -422,11 +448,18 @@ int main(int argc, char **argv) {
         else if (a == "--then") then = next();  // the disc there is when a program asks for another
         else if (a == "--key") key = next();
         else if (a == "--saves") host.saves = next();
+        else if (a == "--dump") dump = true;
+        else if (a == "--home") home = next();  // where its cheats and its textures are, in Dolphin's folders
         else if (a == "--wav") wav = next();
-        else if (a == "--scale") scale = std::stoul(next());
+        else if (a == "--scale") size = std::clamp((u32)(std::stod(next()) * 4 + 0.5), 4u, 16u);
         else if (a == "--quarters") quarters = std::stoul(next());
         else if (a == "--slanted") slanted = std::stoul(next());
         else if (a == "--seconds") alarm(std::stoul(next()));
+        else if (a == "--hears") {
+            static double pace, at;
+            pace = std::stod(next()), mic::g_hear = [](s16 *to, u32 n, u32 rate) { while (n--) *to++ = std::lrint(12000 * std::sin(at)), at = std::fmod(at + 2 * M_PI * pace / rate, 2 * M_PI); };
+        } else if (a == "--unplug") unplug = next();
+        else if (a == "--felt") { if ((feels = fopen(next().c_str(), "w"))) setvbuf(feels, nullptr, _IOLBF, BUFSIZ); }
         else if (a == "--clock") host.clock = std::stoul(next());
         else if (a == "--reference") reference = true;
         else if (a == "--hash") hash = std::stoul(next());
@@ -443,6 +476,8 @@ int main(int argc, char **argv) {
         else if (a == "--remote") remote = true;
         else if (a == "--link") linked = true;
         else if (a == "--between") between = true;
+        else if (a == "--screen") times = std::stod(next());
+        else if (a == "--film") { const std::string v = next(); for (size_t i = 0; i < v.size(); i = v.find(',', i) + 1 ? v.find(',', i) + 1 : v.size()) film.push_back({(u32)std::stoul(v.substr(i)), (u32)std::stoul(v.substr(v.find('-', i) + 1))}); }
         else if (a == "--hurry") hurry = true;
         else if (a == "--quick") g_quick_colors = true;
         else if (a == "--wide") widen = true, W = 1280, H = 720;
@@ -490,7 +525,7 @@ int main(int argc, char **argv) {
         if (!beside.empty()) W = 1920, H = 1080;
         if (!start_gl()) return puts("no OpenGL here"), 1;
         System &s = *new System(wii);
-        s.gx->render = start_renderer(scale, apart); s.gx->render->between = between, s.gx->render->widen = widen, s.gx->render->sized(0, quarters), s.gx->render->slanted(slanted);
+        s.gx->render = start_renderer(size, apart); s.gx->render->between = between, s.gx->render->widen = widen, s.gx->render->sized(0, quarters), s.gx->render->slanted(slanted);
 #ifndef NO_GL
         filters::open({"filters"});
         if (const Filter *f = filters::find(filter)) s.gx->render->filter(f->text);
@@ -514,6 +549,10 @@ int main(int argc, char **argv) {
             h.r = s.gx->render;
             theme::load("/tmp/theme.txt");
             Options o;
+            if (const char *g = getenv("GUIDE")) {  // PLAYER'S KIND,WHAT THEY HOLD: as input/controls.h and front/host.h number them
+                h.holder.player = 0, h.holder.has = (Holder::Has)atoi(strchr(g, ',') + 1), h.holder.moves = true, h.holder.touches = h.holder.has == Holder::OWN;
+                o.controls.kind[0] = atoi(g);
+            }
             const int asked = Front::settings(h, o, "play.iso", wii, true, "The game's name", [&](const u32 *over) { if (over) h.r->note((const u8 *)over, 1280, 720, true); picture(s, p, rgb.data()); }, {}, false,
                 {language::offered(wii ? language::WII : language::GAMECUBE, 'P'), (int)language::nearest(language::console, ~0u), wii ? 1 : -1});
             return printf("asked: %d\n", asked), h.tell(), fflush(stdout), _exit(0), 0;
@@ -525,8 +564,8 @@ int main(int argc, char **argv) {
     }
     if (file.empty()) return usage();
 #ifndef NO_GL
-    if (!front.empty()) { const int r = show_front(file, front, front_keys, shots, out, wav, scale); return fflush(stdout), _exit(r), r; }
-    if (banner) { const int r = show_banner(file, key, shots, out, wav, scale, icon); return fflush(stdout), _exit(r), r; }
+    if (!front.empty()) { const int r = show_front(file, front, front_keys, shots, out, wav, size); return fflush(stdout), _exit(r), r; }
+    if (banner) { const int r = show_banner(file, key, shots, out, wav, size, icon); return fflush(stdout), _exit(r), r; }
 #endif
     std::ifstream in(file, std::ios::binary);
     char magic[4]{};
@@ -545,20 +584,23 @@ int main(int argc, char **argv) {
         Together::Game game{file, 1, host.saves, wii};
         for (char c : disc ? std::string(disc->id) : file.substr(file.rfind('/') + 1)) game.key = game.key * 31 + c;
         if (disc) game.key = disc_sum(*disc);
+        if (disc && !home.empty()) game.kept = System::kept(home, *disc);
         together.reset(new_together(game, "Console " + std::string(getenv("GBX_ADDR") ? getenv("GBX_ADDR") : "1")));
         if (!together) return puts("this build has no link"), 1;
         together->fair(fair);
         if (!together_by_itself(*together, others, wireless ? Together::WIRELESS : Together::NETWORK, {host.clock, true, widen, language::nearest(language::console, disc ? languages_of(*disc) : 0)}, [](const std::string &w) { if (!w.empty()) printf("%s\n", w.c_str()); return true; }, cable ? Together::CABLE : Together::ALIKE)) return 1;
+        if (together->saves() != host.saves) home.clear();
         host.clock = together->setup().clock, host.saves = together->saves(), widen = together->setup().widen;
     }
     if (gl && !start_gl()) return puts("no OpenGL here"), 1;
     System &s = *new System(wii);
+    if (getenv("SLOW")) s.count_slow();
     if (!then.empty()) s.other_disc = [&](const Disc &) { std::string why; auto d = open_disc(then, key, why); if (!d) printf("%s: %s\n", then.c_str(), why.c_str()); return d; };
     g_system = &s, s.same = cable ? nullptr : together.get();
     if (cable && together) s.lan_on(*together);
     signal(SIGALRM, [](int) { g_system->quit = true; });
     s.reference = reference, s.disc = disc.get(), s.widen = widen, s.speak(together && !cable ? together->setup().language : language::nearest(language::console, s.languages()));
-    if (gl) s.gx->render = start_renderer(scale, apart);
+    if (gl) s.gx->render = start_renderer(size, apart);
     s.feeder->reader.background = s.mixer.background = apart, s.gx->share.helper(apart), s.chip_waits = !apart;
     auto plan = [&] {
         JoyPlan p;
@@ -573,7 +615,12 @@ int main(int argc, char **argv) {
     std::vector<u16> font(256 * 16);
     if (!letters.empty()) { if (FILE *f = fopen(letters.c_str(), "rb")) ui::g_font = fread(font.data(), 2, font.size(), f) == font.size() ? font.data() : nullptr, fclose(f); }
     std::unique_ptr<Link> other(linked ? new_link(false) : nullptr);
-    if (gl) s.gx->render->between = between, s.gx->render->hurry = hurry, s.gx->render->widen = widen, s.gx->render->sized(0, quarters), s.gx->render->slanted(slanted);
+    if (gl && times != 1) s.gx->render->wants = [times, shown = 0u](u32 n) mutable { return shown += !n, Wish{(shown + n) * times, (float)times, times == std::floor(times)}; };
+    if (gl && !film.empty()) g_seen = [&, at = 0u, n = 0u]() mutable {
+        n = std::exchange(at, s.frames) == s.frames ? n + 1 : 0;
+        if (filmed(at, 0)) png(out + "-" + std::to_string(at) + "-" + std::to_string(n) + ".png", g_rgb, W, H);
+    };
+    if (gl) s.gx->render->timeless = true, s.gx->render->between = between, s.gx->render->hurry = hurry, s.gx->render->widen = widen, s.gx->render->sized(0, quarters), s.gx->render->slanted(slanted);
     if (gl && other) s.gx->render->share(other.get());
     static controls::Player who;
     FILE *sound = wav.empty() ? nullptr : fopen(wav.c_str(), "wb");
@@ -633,6 +680,7 @@ int main(int argc, char **argv) {
         if (trace_at && s.frames == trace_at) s.reference = true, s.trace = fopen((out + ".calls").c_str(), "w");
         if (trace_at && s.frames == trace_at + 2) fclose(s.trace), s.trace = nullptr, s.quit = true;
         auto record = [&] { return out + "-" + std::to_string(record_at) + ".gx"; };
+        for (u32 from = 0, to = 0; !unplug.empty() && sscanf(unplug.c_str(), "%u-%u", &from, &to) == 2 && (s.frames == from || s.frames == to);) { s.plug_in(s.frames == to); break; }
         if (pace) std::this_thread::sleep_until(due = std::max(due + std::chrono::microseconds(16683), std::chrono::steady_clock::now() - std::chrono::milliseconds(50)));
         if (other) if (const std::string t = other->said(); !t.empty()) printf("%s\n", t.c_str());
         if (s.joy) if (const std::string t = s.joy->said(); !t.empty()) printf("%s\n", t.c_str());
@@ -666,22 +714,24 @@ int main(int argc, char **argv) {
         s.gx_now();
         if (!s.gx->recording && records.count(s.frames)) record_at = s.frames, s.gx->record(record().c_str());
         if (s.gx->recording && s.frames == record_at + 8) {  // (four pictures; what's shown last, and where, goes at the end of its name's twin)
-            fclose(s.gx->recording), s.gx->recording = nullptr;
+            fclose(s.gx->recording), s.gx->recording = nullptr, s.gx->recorded = {};
             FILE *f = fopen((record() + ".show").c_str(), "wb");
             fwrite(&p, sizeof p, 1, f), fclose(f);
         }
-        if (gl && (other || between) && !shots.count(s.frames)) picture(s, p, rgb.data());
+        if (gl && (other || between) && !shots.count(s.frames)) picture(s, p, filmed(s.frames, 3) ? rgb.data() : nullptr);
         if (!gl || !shots.count(s.frames)) return;
         picture(s, p, rgb.data());
         png(out + "-" + std::to_string(s.frames) + ".png", rgb.data(), W, H);
         printf("field %u: %s, %ux%u at %08x, stride %u\n", s.frames, p.on ? "on" : "off", p.width, p.height, p.addr, p.stride);
     };
+    if (feels) host.feel = [&](int k, const Feel &f) { fprintf(feels, "%.4f %d %.3f %.1f %.3f %.1f\n", (double)s.time() / s.hz(), k, f.low, f.low_hz, f.high, f.high_hz); };
     if (together && !cable) {
         together->held = host.pad, together->held_remote = host.wii_pad;
         together->waiting = [&, told = 0](const std::string &w) mutable { if (told++ % 200 == 0) printf("field %u: %s\n", s.frames, w.c_str()); return true; };
         host.pad = [&, pad = host.pad](int k, Pad &p) { if (!together->pad(k, p)) pad(k, p); };
         host.wii_pad = [&, remote = host.wii_pad](int k, WiiPad &p) { if (!together->remote(k, p)) remote(k, p); };
     }
+    host.home = home;
     s.host = host, s.host.letters = ui::g_font;
     if (program) {
         std::ifstream f(file, std::ios::binary);
@@ -689,6 +739,10 @@ int main(int argc, char **argv) {
         s.boot_state();
         if (!s.load_dol(d.data(), d.size())) return printf("%s isn't a program for these consoles\n", file.c_str()), 1;
     } else if (!s.boot_disc()) return puts("the disc's program can't be loaded"), 1;
+    codes::Book book;
+    std::unique_ptr<Textures> textures;
+    if (gl && !home.empty() && s.disc) textures = std::make_unique<Textures>(home, s.disc->id, !dump, dump), s.gx->render->pack(textures.get(), 1 << 30);
+    if (u8 h[8]; !home.empty() && s.disc && s.disc->read(0, h, 8)) book.open(home, s.disc->id, h[7]), s.use_codes(book, true);
     const double t0 = seconds();
     s.translate_all();
     const double t1 = seconds();
@@ -711,21 +765,17 @@ int main(int argc, char **argv) {
     if (getenv("STATE")) {
         s.tell_state();
         if (const char *d = getenv("DUMP")) { FILE *f = fopen(d, "wb"); fwrite(s.mem, 1, 0x01800000, f); if (s.wii) fwrite(s.mem + 0x10000000, 1, 0x04000000, f); fclose(f); }
-        std::vector<std::pair<u64, u32>> slow;
-        for (auto [a, n] : slow_places) slow.push_back({n, a});
-        std::sort(slow.rbegin(), slow.rend());
-        for (size_t k = 0; k < slow.size() && k < 40; k++)
-            printf("\nslow %08x %llu%s", slow[k].second & ~3u, (unsigned long long)slow[k].first, slow[k].second & 1 ? " read" : slow[k].second & 2 ? " written" : "");
-        puts("");
+        s.tell_slow();
     }
     if (work) fclose(work);
+    if (feels) fclose(feels);
     if (sound) {
         u8 h[44]{};
         auto le = [&](u32 at, u32 v, u32 n) { for (u32 k = 0; k < n; k++) h[at + k] = v >> 8 * k; };
         memcpy(h, "RIFF", 4), le(4, 36 + sound_bytes, 4), memcpy(h + 8, "WAVEfmt ", 8), le(16, 16, 4), le(20, 1, 2), le(22, 2, 2), le(24, sound_rate, 4), le(28, sound_rate * 4, 4), le(32, 4, 2), le(34, 16, 2);
         memcpy(h + 36, "data", 4), le(40, sound_bytes, 4), rewind(sound), fwrite(h, 1, 44, sound), fclose(sound);
     }
-    if (gl && (between || hurry)) printf("%u pictures in between, %u not; %u left out\n", s.gx->render->made_between.load(), s.gx->render->refused_between.load(), s.gx->render->skipped);
+    if (gl && (between || hurry)) printf("%u pictures in between, %u not, %u fields filled, %u seen; %u left out\n", s.gx->render->made_between.load(), s.gx->render->refused_between.load(), s.gx->render->filled_between.load(), s.gx->render->seen_between.load(), s.gx->render->skipped);
     printf("%u fields in %.2f s (%.2f s to translate); pc %08x, lr %08x; %u vertices, %u programs, %u textures\n", s.frames, t2 - t1, t1 - t0, s.cpu.pc, s.cpu.lr, s.gx->vertices,
            s.gx->render ? s.gx->render->programs.load() : 0, s.gx->render ? s.gx->render->textures : 0);
     if (!reference) printf("code: %zu units, %u bytes, %u of %u instructions left to C++\n", s.code.units.size(), s.code.size, s.code.rare_words, s.code.guest_words);

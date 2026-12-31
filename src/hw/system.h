@@ -10,6 +10,7 @@
 #include "../disc/disc.h"
 #include "../input/language.h"
 #include "miis.h"
+#include "saves.h"
 #include "still.h"
 #include "store.h"
 #include "stream.h"
@@ -42,11 +43,13 @@ struct WiiPad {  // a Wii Remote, and what's plugged into it
     u16 buttons = 0, classic = 0;                   // classic: a Classic Controller's
     float point_x = 0, point_y = 0;                 // where it points: -1 to 1 over the screen, up is more
     float lean_x = 0, lean_z = 1;                   // which way is up for it: to its left, and its top
+    float near = 0;                                 // how much closer to the screen than usual it is, in metres
     float stick_x = 0, stick_y = 0;                 // the Nunchuk's, or the Classic Controller's left one
     float right_x = 0, right_y = 0;                 // and its right one
     float force[3]{0, 0, 1}, nunchuk_force[3]{0, 0, 1};  // in g, to the left, back and up: at rest, face up
     float turn[3]{};                                // turns a second, for its Motion Plus: its front up, its top to the right, its front to the left
     bool sensing = false;                           // told, not said: that Motion Plus is being used
+    bool blind = false;                             // told too: that nobody asks what its camera sees
 };
 
 struct Picture {  // what the video interface shows
@@ -55,22 +58,29 @@ struct Picture {  // what the video interface shows
 };
 
 // what a platform gives: the PC's runner (pc/) or the console's program (switch/)
+struct Feel;
 struct Host {
     std::function<void(const Picture &)> present;            // once a field
     std::function<void(const s16 *stereo, u32 frames, u32 rate)> sound;
     std::function<void(int port, Pad &)> pad;
     std::function<void(int number, WiiPad &)> wii_pad;
+    std::function<void(int player, const Feel &)> feel;      // what that one's controller does in their hands (input/feel.h): while it does something, and once when it stops
     std::function<void(const char *text, u32 n)> console;    // what programs write to the serial console
     std::function<bool()> late;                              // little is left of this field's time here (gives_way); none: never
+    // The drive takes longer than any console's would: something to do until `over` says it isn't so, with the program's time standing still
+    std::function<void(const std::function<bool()> &over)> stands;
     s64 clock = 0;                                           // the time it starts at, in seconds since 1970; 0: now's
     s64 ahead = 0;                                           // and what the clock on the wall is ahead of Greenwich's, for now's
     std::vector<Mii> miis;                                   // the console's, for the programs that ask for them; none: some of our own
     const u16 *letters = nullptr;                            // 16x16, a bit a point, from 0 on: what the console's own are made with (rom_font.cpp)
     std::string saves;                                       // a folder for memory cards, settings and the Wii's memory; none: nothing kept
+    std::string home;                                        // where GC and Wii are, with each game's saves as Dolphin has them (saves.h); none: they're in `saves`, all in one file
 };
 
-std::vector<u8> rom_font(const u16 *letters);
+std::vector<u8> rom_font(const u16 *letters, bool further);
 
+namespace codes { struct Book; }
+struct Search;
 inline u32 languages_of(const Disc &d) { return language::offered(d.wii ? language::WII : language::GAMECUBE, d.id[3]); }  // the player's console could be put in (input/language.h)
 struct System;
 // The same program on several consoles, step by step alike (net/together.h). What isn't the same on all of them, whoever asks for it, goes by here
@@ -108,12 +118,14 @@ struct System {
     u32 hz() const { return wii ? 729000000 : 486000000; }
     u64 took(s32 instructions) const { return instructions + (instructions * (u64)cpu.slower >> 8); }  // (never below 0)
     u64 time() const { return cpu.now + took(cpu.slice - cpu.cycles); }
-    enum Event { E_VIDEO, E_BEAM, E_SHOW, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, E_COVER, E_ARAM, EVENTS };
+    enum Event { E_VIDEO, E_BEAM, E_SHOW, E_DEC, E_AUDIO, E_DISC, E_SERIAL, E_EXI, E_SAMPLES, E_IPC, E_DSP, E_REMOTE, E_PE, E_MIXED, E_LAN, E_COVER, E_ARAM, E_MIC, E_USB, EVENTS };
     static constexpr u64 NEVER = ~0ull;
     u64 at[EVENTS];
     void schedule(Event e, u64 in);  // cycles from now
     void run_until(u64 t);
     void tell_state();
+    void count_slow();
+    void tell_slow();
     void run_frame();                // to the next field
 
     // ---- programs
@@ -128,6 +140,7 @@ struct System {
     void update_interrupts();
     void irq(u32 bit, bool on);
     u32 read(u32 addr, u32 size);
+    u32 list_status(bool taken);  // the command processor's; taken: with whether all of it was read
     void write(u32 addr, u64 v, u32 size);
     void code_changed(u32 addr);
     void code_forgotten();  // none was told, any may have
@@ -148,7 +161,10 @@ struct System {
     bool new_tables = false; // it has page tables of its own now: everything's translated again, to look at more addresses (translate.h)
     u32 nowhere = 0;         // how many times it went on where there's no memory
     bool another_program();  // of the disc's, at its start
-    std::vector<std::pair<u64, u32>> starts;  // of each of the disc's programs: its place there, and where it starts
+    bool a_module(u32 pc);   // of the program's, with that address in its code: all of it is translated
+    std::unordered_map<u32, u32> modules_lost;  // where they begin, and how many times what was there was changed
+    struct Start { u64 at; u32 size, entry; bool packed; };
+    std::vector<Start> starts;  // of each of the disc's programs: its place there, its size if it's packed, and where it starts
     const Disc *starts_of = nullptr;
     u32 entry = 0;
     u32 frames = 0;
@@ -161,6 +177,12 @@ struct System {
     bool idle = false;  // the last slice was given up by a loop waiting for something
     Still still;
     bool chip_waits = true;  // false: if the program has something else to do, it's told of the end of drawing when that was read, a bit late
+
+    // Cheats and patches (mods/codes.h): the book's that are on, from the next field. Before the program is translated, what they put in its code is translated with it
+    void use_codes(const codes::Book &b, bool on);
+    Search &search();  // of its memory
+    struct Mods;       // mods.h
+    std::unique_ptr<Mods> mods;
 
     // ---- the units
     u32 pi_cause = 0x10000, pi_mask = 0, pi_reset = 5, fifo_base = 0, fifo_end = 0, fifo_write = 0;
@@ -215,6 +237,7 @@ struct System {
     u64 joy_time(u64 t) const { return ((t / hz()) << 24) + ((t % hz()) << 24) / hz(); }  // in an Advance's cycles
     void serial_poll();
     void show();  // the field's picture, and then the controllers
+    void goes_on();  // the chip, with what it was given meanwhile. (By whoever shows the picture, if there's something else to wait for)
     bool at_retrace();  // not yet: the program's still at what it does at a field's beginning
     bool shown = true;
     static constexpr u32 LAST_LINES = 13;
@@ -233,7 +256,8 @@ struct System {
     u32 exi_command = 0, exi_pos = 0;  // the clock, settings and console chip on channel 0
     u8 sram[64]{};
     std::string exi_text;
-    std::vector<u8> letters;  // the chip's, once asked for
+    std::vector<u8> letters;  // the chip's, once asked for; laid out for a program that adds half their width (rom_font.cpp)
+    bool letters_further = false;
     bool reads_copies = false;  // the program reads the frame buffer's copies itself: they're written to the memory too (gx/render.cpp)
     void exi_transfer(u32 ch);
     void exi_select(u32 ch, u32 old);
@@ -243,13 +267,18 @@ struct System {
         std::vector<u8> data;  // empty: no card
         std::string path;
         InPlace file;           // the keeper's, once the program goes
+        std::unique_ptr<saves::Card> folder;  // the same; it, or that file
         u8 command = 0, status = 0x41;
         u32 pos = 0, addr = 0;
         bool interrupt = false, dirty = false;
         u32 quiet = 0;  // fields since the last write
     } cards[2];
+    std::unique_ptr<struct Mic> mic;  // the microphone, in the second card's place: mic.h
+    bool microphones = true;          // and whether a Wii has its own plugged in (usb.cpp): change them by plug_in()
+    void plug_in(bool yes);
     u8 card_byte(Card &c, u8 v);
     void card_open(u32 n);
+    static std::function<std::map<std::string, std::vector<u8>>()> kept(const std::string &home, const Disc &d);  // what gives a game's saves in one file, as they go to other consoles
     void card_save(u32 n);
 
     u32 di[10]{};
@@ -284,9 +313,13 @@ struct System {
     Worker worker, keeper;  // one reads the disc, the other writes what's kept
     Worker mixer;           // the sound processor's work (Dsp::mixed)
     u64 disc_job = 0;
+    u64 slow_job = 0, slow_since = 0;
+    void drive_waits(u64 job);  // the drive's answer was due, and what it reads isn't here yet
     std::atomic<bool> card_not_written[2]{};  // the last time: once more
     std::atomic<bool> disc_failed = false;
     bool disc_when_read = false;  // the drive answers when the reading's done, whenever that is, and the program goes on meanwhile; otherwise in its time, the same always
+    bool remotes_felt = true, motors = true;  // what Host::feel is told: the remotes' speakers, and the controllers' motors
+    bool motor[4]{}, felt[4]{};               // a GameCube's: which are on, and which were
     float remotes_loud = 0.6f;  // the remotes' speakers, beside the television's; 0: silent
     Ipc *ipc = nullptr;   // the Wii's second processor and its system, at a high level (hw/ios.cpp)
 };

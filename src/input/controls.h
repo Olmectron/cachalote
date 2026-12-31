@@ -62,7 +62,7 @@ extern const char *const k_sticks[3];
 struct StickOf { const char *name, *key; u8 full; };  // what a stick of the console's does
 struct Sticks { const StickOf *list; u32 count; };    // (three at most)
 // The places in their lists of a GamePad's buttons, and a Pro Controller's: the last two are only the GamePad's
-enum { P_A, P_B, P_X, P_Y, P_L, P_R, P_ZL, P_ZR, P_PLUS, P_MINUS, P_UP, P_DOWN, P_LEFT, P_RIGHT, P_L3, P_R3, P_POINT, P_TOUCH };
+enum { P_A, P_B, P_X, P_Y, P_L, P_R, P_ZL, P_ZR, P_PLUS, P_MINUS, P_UP, P_DOWN, P_LEFT, P_RIGHT, P_L3, P_R3, P_POINT, P_TOUCH, P_BLOW };
 Sticks sticks(Kind k);
 
 struct Settings {
@@ -85,8 +85,10 @@ struct Settings {
     u32 next_screens = L3 | R3;    // the same, for a Wii U's two
     u32 map[KINDS][2][ACTIONS];    // by kind, for a full controller and a single Joy-Con
     u8 stick[KINDS][3];
+    u32 half = 70;                 // how far down a GameCube controller's triggers are with the buttons that press them only some of the way, %: 100 is just before their click
     Settings();
     void usual(Kind k);            // that kind's buttons, as they come
+    void set(Kind k, u32 one, u32 action, u32 buttons);
 };
 std::string names(u32 buttons);    // "ZR or B"
 std::string together(u32 buttons); // "ZR + B"
@@ -111,7 +113,8 @@ struct Player {
     float low[3]{0, 0, -1}, low_left[3]{0, 0, -1};  // where down is, without the shaking
     float level = 0;                                // how far up its front is, at rest
     u32 settling = 30, shaken = 0, pushes = 0, lifted = 0;  // two hundredths of a second
-    bool recentred = false, felt = false;
+    float reach = 0, going = 0;                     // how much closer to the screen it is than usual, in metres, and how fast it goes there
+    bool recentred = false, felt = false, stood = false, driven = false, pushing = false;  // driven: by a stick, that; pushing: it's being moved
     u32 held(Hand &h, float dt);                    // the buttons, with those that are found here
     void motion(const Settings &s, const Hand &h, bool points, float dt);
     void gamecube(const Settings &s, Hand h, Pad &to);

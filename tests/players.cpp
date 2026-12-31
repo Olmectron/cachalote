@@ -1,5 +1,5 @@
 // What a Wii U's players become: the GamePad with its finger and its motion, and the others on their channels.
-// g++ -std=c++20 -O1 tests/players.cpp wiiu/players.cpp src/input/{controls,options}.cpp && ./a.out
+// g++ -std=c++20 -O1 tests/players.cpp wiiu/players.cpp src/input/{controls,options,mic}.cpp && ./a.out
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>

@@ -28,14 +28,12 @@ void last_error(b32 *to) { if (to) *to = 0; }
 s32 none() { return -1; }
 u32 GetMii(u8 *to) { if (to) player_mii(to); return 0; }
 u32 same(u32 v) { return v; }
-u32 nothing_in(b32 *to) { if (to) *to = 0; return 0; }
 u32 GetTransferableId(b64 *to) { if (to) *to = 0x100000001ull; return 0; }
 u32 GetUuid(u8 *to) { if (to) for (u32 k = 0; k < 16; k++) to[k] = k + 1; return 0; }
 u32 GetAccountId(char *to) { if (to) *to = 0; return 0; }
 u32 GetMiiName(b16 *to) { const char *s = "Cachalote"; if (to) for (u32 k = 0; k < 10; k++) to[k] = (u8)s[k]; return 0; }
 u32 GetCountry(char *to) { if (to) memcpy(to, g_region == 1 ? "JP" : g_region == 2 ? "US" : "ES", 3); return 0; }
 u64 no_title() { return 0; }
-s32 MICInit(u32, u32, u32, b32 *error) { if (error) *error = (u32)-1; return -1; }  // (there's no microphone)
 
 const Export k_act[] = {
     NAMED("Initialize__Q2_2nn3actFv", zero), NAMED("Finalize__Q2_2nn3actFv", zero), NAMED("GetSlotNo__Q2_2nn3actFv", GetSlotNo), NAMED("GetPrincipalId__Q2_2nn3actFv", GetPrincipalId),
@@ -100,14 +98,10 @@ const Export k_fp[] = {
 const Export k_ndm[] = {
     NAMED("Initialize__Q2_2nn3ndmFv", zero), NAMED("Finalize__Q2_2nn3ndmFv", zero), NAMED("SuspendDaemons__Q2_2nn3ndmFUi", zero), NAMED("ResumeDaemons__Q2_2nn3ndmFUi", zero),
 };
-const Export k_mic[] = {
-    OURS(MICInit), NAMED("MICUninit", zero), NAMED("MICOpen", none), NAMED("MICClose", none), NAMED("MICGetStatus", none), NAMED("MICGetState", none), NAMED("MICSetState", none),
-    NAMED("MICSetDataConsumed", none),
-};
 const Export k_procui[] = {  // (always in front: 0)
     NAMED("ProcUIInit", zero), NAMED("ProcUIInitEx", zero), NAMED("ProcUIShutdown", zero), NAMED("ProcUIProcessMessages", zero), NAMED("ProcUIInForeground", one), NAMED("ProcUIIsRunning", one),
     NAMED("ProcUIInShutdown", zero), NAMED("ProcUIDrawDoneRelease", zero), NAMED("ProcUIRegisterCallback", zero), NAMED("ProcUIRegisterCallbackCore", zero), NAMED("ProcUISetMEM1Storage", zero), NAMED("ProcUISetBucketStorage", zero),
 };
 const Joins a("nn_act", k_act), b("nn_ac", k_ac), c("nn_boss", k_boss), d("nn_olv", k_olv), e("nsysnet", k_sockets), f("nlibcurl", k_curl), g("sysapp", k_sysapp), h("proc_ui", k_procui),
-    i("nn_olv2", k_olv2), j("nn_fp", k_fp), k("nn_ndm", k_ndm), l("mic", k_mic);
+    i("nn_olv2", k_olv2), j("nn_fp", k_fp), k("nn_ndm", k_ndm);
 }  // namespace

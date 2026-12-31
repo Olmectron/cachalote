@@ -1,4 +1,5 @@
 // The Wii's own storage, kept in memory and in one file of the player's folder; and the settings the console would have in it.
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -179,6 +180,137 @@ bool Ipc::write_whole(const std::string &path, const std::map<std::string, Node>
     if (rename(part.c_str(), path.c_str())) return false;
     return good = 24 + d.size(), true;
 }
+// ---- the titles' folders
+std::string Ipc::title_of(const Disc *d) {
+    char t[64];
+    return snprintf(t, sizeof t, "/title/%08x/%08x", d && d->installed ? d->installed->high : 0x00010000, d ? be32(d->id) : 0x48414F41), t;
+}
+std::string Ipc::place(const std::string &name) {
+    std::string s;
+    for (size_t k = 1; k <= name.size();) {
+        const size_t e = std::min(name.find('/', k), name.size());
+        s += "/" + saves::to_file(name.substr(k, e - k)), k = e + 1;
+    }
+    return s;
+}
+void Ipc::read_title(const std::string &folder, const std::string &title, const std::map<std::string, Node> &file, std::map<std::string, Node> &to) {
+    std::vector<std::pair<std::string, std::string>> left{{title, folder + place(title)}};
+    while (!left.empty()) {
+        const auto [name, at] = left.back();
+        left.pop_back(), saves::finish(at);
+        for (const auto &[n, is_folder] : saves::names_in(at)) {
+            if (name == title && n != "data") continue;  // (its programs, if somebody brought them too)
+            const std::string whole = name + "/" + saves::from_file(n);
+            std::vector<u8> d;
+            if (!is_folder && !saves::read_all(at + "/" + n, d)) { LOG("[saves] %s can't be read\n", whole.c_str()); continue; }
+            Node &x = to[whole];
+            if (const auto r = file.find(k_rights + whole); r != file.end()) x = r->second;
+            if ((x.dir = is_folder)) left.push_back({whole, at + "/" + n});
+            else x.data = d;
+        }
+    }
+}
+void Ipc::bring(const std::string &name) {
+    if (folder.empty() || !of_title(name + "/")) return;
+    const std::string title = name.substr(0, 24);
+    // (playing together all must have the same: this one's, that all were given)
+    if (title != own && same_for_all) return;
+    if (!looked.insert(title).second) return;
+    std::map<std::string, Node> there;
+    read_title(folder, title, written_rights, there);
+    if (there.empty()) return;
+    if (title != own) LOG("[saves] another title's are asked for: %s\n", title.c_str());
+    make_dirs(title);
+    for (auto &n : there) nodes.insert(n);
+    const std::lock_guard l(folders);
+    on_card.merge(there);
+}
+// A file of before 0.1.3 has them all in it: they go to their folders, those that aren't there yet, and it's left with another name
+bool Ipc::to_folders() {
+    std::set<std::string> titles;
+    for (const auto &[n, x] : written) if (of_title(n)) titles.insert(n.substr(0, 24));
+    if (!titles.empty()) {
+        struct stat st;
+        for (const std::string &t : titles) {
+            const std::string at = folder + place(t), part = at + "/data~part";
+            if (!stat((at + "/data").c_str(), &st)) { LOG("[saves] %s: there's one of its own already\n", t.c_str()); continue; }
+            bool ok = true, any = false;
+            saves::make_folders(part);
+            for (const auto &[n, x] : written) {
+                if (n.compare(0, 30, t + "/data/")) continue;
+                const std::string to = part + place(n.substr(29));
+                if (x.dir) { saves::make_folders(to); continue; }
+                std::vector<u8> d(x.data.size());
+                x.data.read(0, d.data(), d.size()), saves::make_folders(to.substr(0, to.rfind('/')));
+                ok = ok && saves::write_all(to, {{d.data(), (u32)d.size()}}), any = true;
+            }
+            if (!any) { rmdir(part.c_str()), rmdir(at.c_str()); continue; }
+            if (!ok || rename(part.c_str(), (at + "/data").c_str())) return LOG("[saves] %s can't be put in a folder of its own: they stay in one file\n", t.c_str()), folder.clear(), false;
+            LOG("[saves] %s: from one file to %s/data\n", t.c_str(), at.c_str());
+        }
+        std::string to = file + ".old";
+        for (u32 k = 2; !stat(to.c_str(), &st); k++) to = file + ".old" + std::to_string(k);
+        std::map<std::string, Node> rest;
+        for (const auto &[n, x] : written) {
+            if (!of_title(n)) { rest[n] = x; continue; }
+            Node &r = rest[k_rights + n];
+            r = x, r.data = Blocks();
+        }
+        if (!rename(file.c_str(), to.c_str())) write_whole(file, rest, good);
+        written = std::move(rest);
+    }
+    for (const auto &[n, x] : written) if (!n.compare(0, 2, k_rights)) written_rights[n] = x;
+    return true;
+}
+bool Ipc::write_folders(const std::map<std::string, Node> &now) {
+    const std::lock_guard l(folders);
+    bool ok = true;
+    static const std::shared_ptr<const Blocks::Piece> none;
+    // What's new first, and only then what's gone goes: a file with another name now is never in neither
+    for (const auto &[name, n] : now) {
+        const auto it = on_card.find(name);
+        const Node *const was = it == on_card.end() || it->second.dir != n.dir ? nullptr : &it->second;
+        const std::string at = folder + place(name);
+        if (n.dir) { if (!was) saves::make_folders(at), on_card[name] = n; continue; }
+        const auto bytes = [&](u32 k) { return n.data.at[k] ? n.data.at[k]->data() : nullptr; };
+        const auto length = [&](u32 k) { return std::min(Blocks::SIZE, n.data.size() - k * Blocks::SIZE); };
+        std::vector<saves::Part> some;
+        saves::Parts all;
+        for (u32 k = 0; k < n.data.at.size(); k++) {
+            all.push_back({bytes(k), length(k)});
+            if (was && was->data.size() == n.data.size() && !Blocks::same(n.data.at[k], was->data.at[k])) some.push_back({k * Blocks::SIZE, bytes(k), length(k)});
+        }
+        if (was && was->data.size() == n.data.size()) {
+            if (some.empty()) continue;
+            if (2 * some.size() <= all.size() && saves::write_some(at, some)) { on_card[name] = n; continue; }
+        }
+        if (!was) saves::make_folders(at.substr(0, at.rfind('/')));
+        if (saves::write_all(at, all)) on_card[name] = n; else ok = false;
+    }
+    for (auto it = on_card.end(); it != on_card.begin();) {  // (what's in a folder before it)
+        --it;
+        if (now.count(it->first)) continue;
+        const std::string at = folder + place(it->first);
+        if (it->second.dir ? rmdir(at.c_str()) : remove(at.c_str())) LOG("[saves] %s can't be taken out\n", at.c_str());
+        it = on_card.erase(it);
+    }
+    return ok;
+}
+std::vector<u8> Ipc::whole(const std::string &home, const std::string &saves, const std::string &title) {
+    std::map<std::string, Node> file, to;
+    u64 good = 0;
+    if (!saves.empty()) read_nand(saves + "/wii.nand", file, good);
+    if (!home.empty()) read_title(home + "/Wii", title, file, to);
+    const bool apart = !to.empty();
+    if (apart) for (std::string at : {title.substr(0, 6), title.substr(0, 15), title}) to[at].dir = true;
+    for (const auto &[n, x] : file) if (kept(n) && n.compare(0, 2, k_rights) && !(apart && of_title(n))) to.insert({n, x});
+    if (to.empty()) return {};
+    const std::vector<u8> d = changes({}, to);
+    std::vector<u8> v(24 + d.size());
+    const u64 sum = sum_of(d.data(), d.size());
+    memcpy(&v[0], "TGWNAND2MORE", 12), put32(&v[12], d.size()), memcpy(&v[16], &sum, 8), std::copy(d.begin(), d.end(), v.begin() + 24);
+    return v;
+}
 void Ipc::open_nand(System &s) {
     if (!s.host.saves.empty()) file = s.host.saves + "/wii.nand";
     if (!file.empty() && (read_nand(file, written, good) || read_nand(file + ".new", written, good))) {  // (.new: it was whole, and all but in the other's place)
@@ -187,15 +319,20 @@ void Ipc::open_nand(System &s) {
         for (const auto &n : written) for (const auto &p : n.second.data.at) if (p) live += Blocks::SIZE;
         if (good > (2 << 20) + 3 * live) write_whole(file, written, good);  // (what changed since long ago, or a file of before 0.1.1)
     }
-    nodes = written;
-    const u32 id = s.disc ? be32(s.disc->id) : 0x48414F41;
-    char dir[64];
-    snprintf(dir, sizeof dir, "/title/%08x/%08x/data", s.disc && s.disc->installed ? s.disc->installed->high : 0x00010000, id);
-    for (const std::string d : {"/shared2/sys", "/title/00000001/00000002/data", "/tmp", "/shared1", "/shared2/wc24/mbox", "/shared2/menu/FaceLib", "/sys", "/ticket", "/import", "/meta", (const char *)dir}) make_dirs(d);
+    own = title_of(s.disc), same_for_all = s.same;
+    if (!s.host.home.empty() && s.disc) folder = s.host.home + "/Wii", to_folders();
+    for (const auto &n : written) if (n.first.compare(0, 2, k_rights)) nodes.insert(n);
+    bring(own + "/data");
+    const std::string dir = own + "/data";
+    for (const std::string d : {"/shared2/sys", "/title/00000001/00000002/data", "/tmp", "/shared1", "/shared2/wc24/mbox", "/shared2/menu/FaceLib", "/sys", "/ticket", "/import", "/meta", dir.c_str()}) make_dirs(d);
     nodes["/shared2/sys/SYSCONF"].data = settings(s.wide, european(s.disc ? s.disc->id[3] : 'E'), language::on_wii(s.language));
     make_messages(nodes);
     // (playing together all must have the same: what the room's console had, or ours)
-    if (Node &miis = nodes["/shared2/menu/FaceLib/RFL_DB.dat"]; !miis.data.size() || (!s.same && !s.host.miis.empty())) {
+    // (or those of a Wii, if their owner has brought them)
+    std::vector<u8> theirs;
+    if (Node &miis = nodes["/shared2/menu/FaceLib/RFL_DB.dat"]; !folder.empty() && !s.same && saves::read_all(folder + "/shared2/menu/FaceLib/RFL_DB.dat", theirs) && theirs.size() == 0xBE6C0
+                                                                && !memcmp(theirs.data(), "RNOD", 4)) miis.data = theirs;
+    else if (!miis.data.size() || (!s.same && !s.host.miis.empty())) {
         std::vector<u8> was(miis.data.size());
         miis.data.read(0, was.data(), was.size());
         miis.data = mii_file(s.same ? std::vector<Mii>() : s.host.miis, &was);
@@ -205,9 +342,15 @@ void Ipc::open_nand(System &s) {
 void Ipc::save_nand(Worker &worker) {
     if (!dirty || file.empty()) return;
     dirty = false;
-    std::map<std::string, Node> nodes;
-    for (const auto &n : this->nodes) if (kept(n.first)) nodes.insert(n);
-    worker.post([this, nodes = std::move(nodes)]() mutable {
+    std::map<std::string, Node> nodes, titles;
+    for (const auto &n : this->nodes) if (kept(n.first)) {
+        if (folder.empty() || !of_title(n.first)) { nodes.insert(n); continue; }
+        titles.insert(n);
+        Node &r = nodes[k_rights + n.first];
+        r = n.second, r.data = Blocks();
+    }
+    worker.post([this, nodes = std::move(nodes), titles = std::move(titles)]() mutable {
+        if (!folder.empty() && !write_folders(titles)) not_written = true;
         const std::vector<u8> d = changes(written, nodes);
         if (d.empty()) return;
         FILE *f = good ? fopen(file.c_str(), "r+b") : nullptr;
@@ -222,6 +365,7 @@ void Ipc::save_nand(Worker &worker) {
 
 // ---- the file system's requests; -101 an argument, -105 it's there already, -106 it isn't
 s32 Ipc::fs_open(u32 &fd, const std::string &path, u32 mode) {
+    bring(path);
     const auto it = nodes.find(path);
     if (it == nodes.end()) return -106;
     if (it->second.dir) return -101;
@@ -230,13 +374,13 @@ s32 Ipc::fs_open(u32 &fd, const std::string &path, u32 mode) {
 }
 s32 Ipc::fs(System &s, u32 what, u32 in, u32 in_size, u32 out, u32 room) {
     u8 *i = s.is_ram(in, in_size) ? s.ram(in) : nullptr, *o = room && s.is_ram(out, room) ? s.ram(out) : nullptr;
-    auto name = [&](u32 at) { return std::string((const char *)i + at, strnlen((const char *)i + at, 64)); };
+    auto name = [&](u32 at) { return i && at < in_size ? std::string((const char *)i + at, strnlen((const char *)i + at, std::min(64u, in_size - at))) : std::string(); };
     switch (what) {
         case 2: if (o && room >= 28) for (u32 k = 0; k < 7; k++) put32(o + 4 * k, k_space[k]); return 0;
         case 3: case 9: {  // a folder, a file: owner, group, name, rights
             if (!i || in_size < 0x4A) return -101;
             const std::string p = name(6);
-            if (nodes.count(p)) return -105;
+            if (bring(p), nodes.count(p)) return -105;
             const auto up = nodes.find(parent(p));
             if (up == nodes.end() || !up->second.dir) return -106;
             Node &n = nodes[p];
@@ -246,6 +390,7 @@ s32 Ipc::fs(System &s, u32 what, u32 in, u32 in_size, u32 out, u32 room) {
         case 5: case 6: {
             if (!i || in_size < (what == 5 ? 0x4A : 1)) return -101;
             const std::string p = name(what == 5 ? 6 : 0);
+            bring(p);
             const auto it = nodes.find(p);
             if (it == nodes.end()) return -106;
             Node &n = it->second;
@@ -257,14 +402,14 @@ s32 Ipc::fs(System &s, u32 what, u32 in, u32 in_size, u32 out, u32 room) {
         case 7: {
             if (!i) return -101;
             const std::string p = name(0);
-            if (!nodes.count(p)) return -106;
+            if (bring(p), !nodes.count(p)) return -106;
             touch(p), std::erase_if(nodes, [&](const auto &n) { return n.first == p || n.first.compare(0, p.size() + 1, p + "/") == 0; });
             return 0;
         }
         case 8: {
             if (!i || in_size < 128) return -101;
             const std::string from = name(0), to = name(64);
-            if (!nodes.count(from)) return -106;
+            if (bring(from), bring(to), !nodes.count(from)) return -106;
             if (from == to) return 0;
             touch(from), touch(to);
             std::erase_if(nodes, [&](const auto &n) { return n.first == to || n.first.compare(0, to.size() + 1, to + "/") == 0; });
@@ -285,6 +430,7 @@ s32 Ipc::fs_vectors(System &s, u32 what, u32 ins, u32 outs, const std::function<
     const auto [at, len] = vec(0);
     if (!ins || !s.is_ram(at, len)) return -101;
     const std::string p((const char *)s.ram(at), strnlen((const char *)s.ram(at), std::min(len, 64u)));
+    bring(p);
     auto put = [&](u32 k, u32 v) { const u32 to = vec(k).first; if (s.is_ram(to, 4)) put32(s.ram(to), v); };
     if (what == 4) {  // a folder's names: in a path (and how many fit); out the names, how many
         const auto it = nodes.find(p);

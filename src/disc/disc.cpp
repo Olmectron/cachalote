@@ -3,10 +3,13 @@
 #endif
 #include "disc.h"
 
+#include <dirent.h>
+
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <list>
+#include <mutex>
 #include <unordered_map>
 
 #include "parts.h"
@@ -136,8 +139,8 @@ struct PackedData : Disc {
     bool read(u64 at, void *to, u32 n) override { return static_cast<Packed *>(raw.get())->part_read(part, at, to, n); }
 };
 
-std::unique_ptr<Disc> open_wii(std::unique_ptr<Disc> raw, bool packed, const std::string &common_key, std::string &why) {
-    u8 h[32], common[16], magic[4], clear[2]{};
+std::unique_ptr<Disc> open_wii(std::unique_ptr<Disc> raw, bool packed, const std::string &common_key, const std::string &path, std::string &why) {
+    u8 h[32], magic[4], clear[2]{};
     raw->read(0x40000, h, 32), raw->read(0x60, clear, 2);
     u64 part = 0;
     for (u32 t = 0; t < 4 && !part; t++) {
@@ -166,15 +169,19 @@ std::unique_ptr<Disc> open_wii(std::unique_ptr<Disc> raw, bool packed, const std
     }
     auto d = std::make_unique<WiiData>();
     d->data = part + ((u64)be32(where) << 2);
-    if (!read_key(common_key, common))
-        return why = "Wii discs are encrypted: a 16-byte file with your console's common key is needed (" + common_key + ").", nullptr;
-    u8 iv[16]{};
-    memcpy(iv, ticket + 0x1DC, 8);  // the title id
-    aes_decrypt(common, iv, ticket + 0x1BF, d->key, 16);
+    const std::vector<Key> keys = wii_keys(common_key, path);
+    if (keys.empty()) return why = "Wii discs are encrypted: a 16-byte file with your console's common key is needed (" + common_key + ").", nullptr;
+    u8 first[0x420], begins[32];
+    if (!raw->read(d->data, first, sizeof first)) return why = "The image is damaged.", nullptr;
     d->raw = std::move(raw);
-    d->read(0x18, magic, 4);
-    if (be32(magic) != 0x5D1C9EA3) return why = "The common key given doesn't open this disc.", nullptr;
-    return d;
+    for (const Key &common : keys) {
+        u8 iv[16]{};
+        memcpy(iv, ticket + 0x1DC, 8);  // the title id
+        aes_decrypt(common.data(), iv, ticket + 0x1BF, d->key, 16);
+        memcpy(iv, first + 0x3D0, 16), aes_decrypt(d->key, iv, first + 0x400, begins, 32);
+        if (be32(begins + 0x18) == 0x5D1C9EA3) return d;
+    }
+    return why = "The common key given doesn't open this disc.", nullptr;
 }
 }  // namespace
 
@@ -258,6 +265,63 @@ std::vector<Disc::File> Disc::files() {
     return out;
 }
 
+// What a file gives: its sixteen bytes; the copy of a console's keys, that has it at a place of its own; or a text, each 32 digits together
+static void keys_in(const std::string &path, std::vector<Key> &to) {
+    Image f;
+    if (!f.open(path) || f.size < 16 || f.size > 1 << 20) return;
+    std::vector<u8> b(f.size);
+    if (!f.read(0, b.data(), b.size())) return;
+    const auto one = [&](const u8 *p) {
+        Key k;
+        memcpy(k.data(), p, 16);
+        if (std::find(to.begin(), to.end(), k) == to.end()) to.push_back(k);
+    };
+    if (b.size() == 16) return one(&b[0]);
+    Key k{};
+    u32 n = 0;
+    b.push_back(0);
+    bool text = true;
+    for (const u8 c : b) {
+        const int low = c | 32, d = c >= '0' && c <= '9' ? c - '0' : low >= 'a' && low <= 'f' ? low - 'a' + 10 : -1;
+        if (d >= 0) { if (n < 32) k[n / 2] = k[n / 2] << 4 | d; n++; continue; }
+        if (c == ' ' && n < 32 && b.size() < 80) continue;  // (it may be in groups)
+        if (n == 32) one(k.data());
+        n = 0, text &= !c || c == '\t' || c == '\r' || c == '\n' || c >= 32;
+    }
+    if (!text && b.size() > 0x24) one(&b[0x14]);         // the console's own memory for them
+    if (!text && b.size() > 0x124) one(&b[0x114]);       // the same, after a page of text
+}
+
+std::vector<Key> wii_keys(const std::string &common_key, const std::string &image) {
+    static std::mutex one;
+    static std::string known;
+    static std::vector<Key> keys;
+    const std::lock_guard lock(one);
+    if (known != common_key) {
+        known = common_key, keys.clear(), keys_in(common_key, keys);
+        const std::string home = common_key.substr(0, common_key.rfind('/') + 1), card = home.size() > 1 ? home.substr(0, home.rfind('/', home.size() - 2) + 1) : "";
+        for (const std::string &dir : {home, home + "keys/", home + "games/", card, card + "switch/", card + "switch/cachalote/"}) {
+            DIR *d = dir.empty() ? nullptr : opendir(dir.c_str());
+            if (!d) continue;
+            std::vector<std::string> all;
+            while (const dirent *e = readdir(d)) {
+                std::string n = e->d_name;
+                for (char &c : n) c = tolower((u8)c);
+                const bool named = n.find("key") != n.npos && (n.find("common") != n.npos || n.find("kor") != n.npos || n.find("wii") != n.npos);
+                if ((named && n.find("prod") == n.npos) || n == "keys.txt" || n == "keys.bin" || n == "key.bin" || n == "ckey.bin" || n == "otp.bin") all.push_back(dir + e->d_name);
+            }
+            closedir(d);
+            std::sort(all.begin(), all.end());
+            for (const std::string &f : all) keys_in(f, keys);
+        }
+    }
+    std::vector<Key> some = keys;
+    const size_t slash = image.rfind('/'), dot = image.rfind('.');
+    if (slash != image.npos) for (const char *n : {"common.key", "common-key.bin"}) keys_in(image.substr(0, slash + 1) + n, some);
+    if (dot != image.npos && dot > slash + 1) keys_in(image.substr(0, dot) + ".key", some);
+    return some;
+}
+
 std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &common_key, std::string &why) {
     Image f;
     u8 magic[8];
@@ -285,7 +349,7 @@ std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &comm
     d->read(0, h, sizeof h);
     const bool wii = be32(h + 0x18) == 0x5D1C9EA3, gc = be32(h + 0x1C) == 0xC2339F3D;
     if (!wii && !gc) return why = "This isn't a GameCube or Wii disc image.", nullptr;
-    if (wii && !d->installed && !(d = open_wii(std::move(d), packed, common_key, why))) return nullptr;
+    if (wii && !d->installed && !(d = open_wii(std::move(d), packed, common_key, path, why))) return nullptr;
     d->wii = wii;
     memcpy(d->id, h, 6), d->number = h[6], d->path = path;
     d->title.assign((const char *)h + 0x20, strnlen((const char *)h + 0x20, 0x40));

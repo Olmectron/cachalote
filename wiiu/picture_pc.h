@@ -39,7 +39,7 @@ static void png(const std::string &path, const u8 *p, u32 w, u32 h, u32 each) { 
 struct Shots {
     std::string folder;
     u32 every = 60;
-    Shots(std::map<std::string, std::string> &o) { if (o.count("shots")) folder = o["shots"]; if (o.count("every")) every = std::max(1, atoi(o["every"].c_str())); }
+    Shots(std::map<std::string, std::string> &o) { if (o.count("shots")) folder = o["shots"]; if (o.count("every")) every = std::max(1, atoi(o["every"].c_str())); if (const char *f = getenv("TELL")) g_tell = fopen(f, "w"); }  // (TELL=FILE: each drawing, from the first)
     void field(u32 k) {
         if (!folder.empty() && !((k + 1) % every)) take(std::to_string(k + 1));
     }

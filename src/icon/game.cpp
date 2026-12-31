@@ -130,49 +130,40 @@ std::vector<Shot> of_disc(Disc &d, size_t most, const std::atomic<bool> &stop) {
     return all.best(most);
 }
 
-std::vector<Shot> of_saves(const std::string &folder, const Disc &d) {
+std::vector<Shot> of_saves(const std::string &home, const Disc &d) {
+    using Ipc = System::Ipc;
     std::vector<Shot> v;
+    const std::string folder = home + "/saves/" + d.id;
     if (d.wii) {
-        std::map<std::string, System::Ipc::Node> nodes;
-        u64 good = 0;
-        char name[64];
-        snprintf(name, sizeof name, "/title/00010000/%08x/data/banner.bin", be32(d.id));
-        if (!System::Ipc::read_nand(folder + "/wii.nand", nodes, good)) return v;
-        const auto it = nodes.find(name);
-        if (it == nodes.end() || it->second.data.size() < 0xA0 + 0x6000) return v;
-        std::vector<u8> b(std::min(it->second.data.size(), 0xA0u + 0x6000 + 0x1200));
-        it->second.data.read(0, b.data(), b.size());
-        if (memcmp(b.data(), "WIBN", 4)) return v;
+        const std::string name = Ipc::title_of(&d) + "/data/banner.bin";
+        std::vector<u8> b;
+        if (!saves::read_all(home + "/Wii" + Ipc::place(name), b)) {
+            std::map<std::string, Ipc::Node> nodes;  // (as they were before 0.1.3)
+            u64 good = 0;
+            if (!Ipc::read_nand(folder + "/wii.nand", nodes, good)) return v;
+            const auto it = nodes.find(name);
+            if (it == nodes.end()) return v;
+            b.resize(it->second.data.size()), it->second.data.read(0, b.data(), b.size());
+        }
+        if (b.size() < 0xA0 + 0x6000 || memcmp(b.data(), "WIBN", 4)) return v;
         v.push_back(shot("Its save's picture", Shot::ICON, 192, 64, &b[0xA0], 5, nullptr, 0));
         if (b.size() >= 0xA0 + 0x6000 + 0x1200) v.insert(v.begin(), shot("Its save's icon", Shot::ICON, 48, 48, &b[0x60A0], 5, nullptr, 0));
         return v;
     }
-    for (const char *const card : {"/card-a.raw", "/card-b.raw"}) {
-        std::vector<u8> c(16 << 20);
-        FILE *f = fopen((folder + card).c_str(), "rb");
-        if (!f) continue;
-        c.resize(fread(c.data(), 1, c.size(), f)), fclose(f);
-        if (c.size() < 0xA000) continue;
-        // (of the two copies of the directory and of the blocks' chains, the newer ones)
-        const u8 *const dir = &c[(s16)be16(&c[0x3FFA]) >= (s16)be16(&c[0x5FFA]) ? 0x2000 : 0x4000], *const map = &c[be16(&c[0x6004]) >= be16(&c[0x8004]) ? 0x6000 : 0x8000];
-        for (u32 k = 0; k < 127; k++) {
-            const u8 *const e = dir + 64 * k;
-            if (memcmp(e, d.id, 6)) continue;
-            std::vector<u8> data;
-            for (u32 block = be16(e + 0x36), n = be16(e + 0x38); n-- && block >= 5 && block * 0x2000 + 0x2000 <= c.size() && data.size() < 0x20000; block = be16(map + 0x0A + 2 * (block - 5)))
-                data.insert(data.end(), &c[block * 0x2000], &c[block * 0x2000] + 0x2000);
-            const u32 at = be32(e + 0x2C), banner = e[7] & 3, first = be16(e + 0x30) & 3;
-            if (at > data.size()) continue;
-            const u32 b = banner == 1 ? 0xE00 : banner == 2 ? 0x1800 : 0, i = first == 2 ? 0x800 : first ? 0x400 : 0;
-            if (i && at + b + i <= data.size()) {
-                // an icon's colors are after it, or after all of them when they share them
-                u32 colors = b + i;
-                if (first == 1) for (u32 n = 1; n < 8; n++) if (const u32 f = be16(e + 0x30) >> 2 * n & 3; be16(e + 0x32) >> 2 * n & 3) colors += f == 2 ? 0x800 : f == 1 ? 0x400 : f == 3 ? 0x600 : 0; else break;
-                if (first == 2 || at + colors + 0x200 <= data.size()) v.push_back(shot("Its save's icon", Shot::ICON, 32, 32, &data[at + b], first == 2 ? 5 : 9, &data[first == 2 ? 0 : at + colors], 2));
-            }
-            if (b && at + b <= data.size()) v.push_back(shot("Its save's picture", Shot::ICON, 96, 32, &data[at], banner == 1 ? 9 : 5, &data[banner == 1 ? at + 0xC00 : 0], 2));
-            return v;
+    for (const saves::Card::Save &s : saves::Card::of(home, d.id, folder + "/card-a.raw")) {
+        const u8 *const e = s.data();
+        const std::vector<u8> data(e + 64, e + std::min<size_t>(s.size(), 0x20000));
+        const u32 at = be32(e + 0x2C), banner = e[7] & 3, first = be16(e + 0x30) & 3;
+        if (at > data.size()) continue;
+        const u32 b = banner == 1 ? 0xE00 : banner == 2 ? 0x1800 : 0, i = first == 2 ? 0x800 : first ? 0x400 : 0;
+        if (i && at + b + i <= data.size()) {
+            // an icon's colors are after it, or after all of them when they share them
+            u32 colors = b + i;
+            if (first == 1) for (u32 n = 1; n < 8; n++) if (const u32 f = be16(e + 0x30) >> 2 * n & 3; be16(e + 0x32) >> 2 * n & 3) colors += f == 2 ? 0x800 : f == 1 ? 0x400 : f == 3 ? 0x600 : 0; else break;
+            if (first == 2 || at + colors + 0x200 <= data.size()) v.push_back(shot("Its save's icon", Shot::ICON, 32, 32, &data[at + b], first == 2 ? 5 : 9, &data[first == 2 ? 0 : at + colors], 2));
         }
+        if (b && at + b <= data.size()) v.push_back(shot("Its save's picture", Shot::ICON, 96, 32, &data[at], banner == 1 ? 9 : 5, &data[banner == 1 ? at + 0xC00 : 0], 2));
+        return v;
     }
     return v;
 }

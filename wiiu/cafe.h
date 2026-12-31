@@ -17,6 +17,8 @@ template <class T> T *at(u32 a) { return (T *)(g_mem + a); }
 inline u32 ea(const void *p) { return p ? (u32)((const u8 *)p - g_mem) : 0; }
 template <class T> struct be {
     T raw;
+    be() = default;
+    be(T v) : raw(turn(v)) {}  // (without it, `{v}` put v as it is here)
     static T turn(T v) {
         if constexpr (sizeof(T) == 1) return v;
         else if constexpr (sizeof(T) == 2) return std::bit_cast<T>(__builtin_bswap16(std::bit_cast<u16>(v)));
@@ -76,8 +78,25 @@ template <auto fn> void ours(Cpu &c) { call_ours(c, fn); }
 template <class R, class... A> constexpr bool has_floats(R (*)(A...)) { return std::is_floating_point_v<R> || ((std::is_floating_point_v<A> || std::is_same_v<A, Cpu &>) || ...); }
 #define OURS(f) {#f, ours<f>, 0, nullptr, has_floats(f)}
 #define NAMED(name, f) {name, ours<f>, 0, nullptr, has_floats(f)}
+void go_to(Cpu &c, u32 pc);  // our function's call doesn't go back to who made it
+void call_then(Cpu &c, u32 fn, void (*then)(Cpu &c, u32 kept), u32 kept);  // calls one of the program's, and `then` when it comes back: its answer is ours
 std::string text(const char *p);  // null: nothing
 std::string printed(Cpu &c, const char *format, u32 next, u32 next_float, u32 list = 0);  // the program's printf: its next argument's number; list: a va_list instead
+
+// A button that's kept held counts again and again, if the program asks for it: after a while, and at each while from then on (its own bit among those held)
+u64 now();
+struct Repeat {
+    u64 first = 0, each = 0, next = 0;
+    static constexpr u32 BIT = 0x80000000;
+    void every(float delay, float pulse) { first = delay > 0 ? (u64)(delay * TICKS) : 0, each = (u64)(pulse * TICKS); }
+    u32 bit(u32 held, u32 pressed) {
+        const u64 t = now();
+        if (!first || !held) return 0;
+        if (pressed) return next = t + first, BIT;
+        if (!next || t < next) return 0;
+        return next = each ? next + each : 0, BIT;
+    }
+};
 
 // ---- threads
 struct OSThread {
@@ -106,6 +125,10 @@ struct Thread {
     bool again = false, moved = false;  // its call is made again when it's woken; or it said itself where to go on
     u32 gave_way = 0, gives_at = 0;  // how many times in a row it has let the others go first at that place with next to nothing done
     u32 told = 0, rounds = 0;  // the queue it last sent to; its own messages it has received one after another
+    std::vector<u32> own;      // where its copy of each module's thread_local things is, or 0
+    struct Later { u32 lr, to; std::vector<std::pair<u32, u32>> calls; };
+    std::vector<Later> later;  // a module it asked for has functions to be called before it has it
+    bool stays = false, goes = false;  // it said it isn't to be ended by others; and one asked for its end meanwhile
 };
 struct Core { Thread *now = nullptr; bool quiet = false; u64 cycles = 0; };  // quiet: its interrupts are off: the thread stays
 extern Core g_cores[CORES];
@@ -144,6 +167,7 @@ struct Cafe {
     std::string console_folder;  // what its owner has brought from their Wii U's memory (storage_mlc01), as it was there
     u32 entry = 0, sda = 0, sda2 = 0, stack = 0x10000, data_end = 0, argv = 0;
     u32 before = 0;               // its own function that shares the memory out before it begins, if it has one
+    std::vector<std::pair<u32, u32>> first;  // the modules it brings that begin before it: where, and what each is told that it is
     bool exited = false;
     std::string why;              // it can't go on
     bool seen = false;            // the program turned the television on: what it draws is seen from there on
@@ -154,7 +178,15 @@ extern bool g_trace;  // the system's calls are told
 extern bool g_count_calls;  // and how many there are of each
 void tell_calls(double pictures);
 bool start_game(const std::string &path, const std::string &home, const std::string &saves, std::string &why);  // wiiu/start.cpp: all of it. saves: a folder that's there, or nothing: in home
-bool load_program(const std::vector<u8> &rpx, std::string &why);  // wiiu/rpx.cpp
+// wiiu/rpx.cpp: the program, and what it brings beside it (.rpl)
+bool load_program(const std::string &name, const std::vector<u8> &rpx, const std::vector<std::pair<std::string, std::vector<u8>>> &beside, std::string &why);
+u32 module_handle(const std::string &name);                               // of one of its own or of the system's
+std::vector<std::pair<u32, u32>> module_begins(const std::string &name);  // what has to be called before it's used, the first time: where, and its handle
+u32 module_gives(const std::string &name, const std::string &what, bool data);
+bool module_there(const std::string &name);
+std::string module_at(u32 a, u32 &from);
+u32 thread_copy(u32 module, u32 to);
+void module_places(std::vector<u32> &to);
 void start_program();                                             // its first thread, and the system's
 void run_until(u64 ticks, u32 cores = 7);                         // on this host's thread, those processors by turns
 void chip_is_done();                                              // a list's been read: whoever waits for it goes on
@@ -170,5 +202,6 @@ u32 heaps_shown(), heaps_shared();           // where the program is given the t
 u32 system_alloc(u32 size, u32 align = 32);  // for ours, never freed
 // what each part does at every field (59.94 a second), and when the program starts
 void gx2_field();
+void gx2_passed();                                                       // the chip has read more than it had: a picture that's late may be there
 void ax_start();
 void alarms_start();

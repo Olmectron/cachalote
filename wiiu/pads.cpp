@@ -24,6 +24,7 @@ struct Status {
 static_assert(offsetof(Status, raw) == 0x52 && offsetof(Status, facing) == 0x6C && sizeof(Status) == 0xAC);
 
 u32 before;
+Repeat g_repeat;
 u32 with_sticks(const Held &h) {  // the sticks as buttons too
     u32 b = h.buttons;
     if (h.left[0] < -.5f) b |= 0x40000000;
@@ -45,7 +46,7 @@ s32 VPADRead(u32 which, Status *to, u32 n, b32 *error) {
     const Held &h = g_held;
     const u32 b = with_sticks(h);
     memset(to, 0, sizeof *to);
-    to->held = b, to->pressed = b & ~before, to->let_go = before & ~b, before = b;
+    to->held = b, to->pressed = b & ~before, to->let_go = before & ~b, before = b, to->held = b | g_repeat.bit(b, to->pressed);
     for (u32 k = 0; k < 2; k++) to->left[k] = h.left[k], to->right[k] = h.right[k];
     for (u32 k = 0; k < 3; k++) to->accel[k] = h.accel[k], to->turn[k] = h.turn[k], to->angle[k] = g_facing[0].angle[k];
     static float size = 1;
@@ -80,6 +81,18 @@ u32 VPADControlMotor(u32, const u8 *p, u32 n) {
 void VPADStopMotor(u32) { g_until = 0; }
 void VPADSetGyroDirection(u32, const bf *is) { for (u32 k = 0; k < 9; k++) g_facing[0].is[k] = is[k]; }
 void VPADSetGyroAngle(u32, float x, float y, float z) { g_facing[0].angle[0] = x, g_facing[0].angle[1] = y, g_facing[0].angle[2] = z; }
+void VPADSetBtnRepeat(u32 which, float delay, float pulse) { if (!which) g_repeat.every(delay, pulse); }
+// What it's asked how it works, and is told
+struct Clamp { s32 most, least; } g_clamp[2] = {{0, 0}, {0, 0}};
+template <u32 K> void set_clamp(u32, s32 most, s32 least) { g_clamp[K] = {most, least}; }
+template <u32 K> void clamp_is(u32, bs32 *most, bs32 *least) { *most = g_clamp[K].most, *least = g_clamp[K].least; }
+template <u32 K> void cross_is(u32, bf *turn, bf *range, bf *radius) { *turn = 0, *range = 90, *radius = .5f; }
+void VPADGetAccParam(u32, bf *radius, bf *sensitivity) { *radius = 0, *sensitivity = 1; }
+void VPADGetTPCalibrationParam(u32, u8 *to) { *(b16 *)to = 0, *(b16 *)(to + 2) = 0, *(bf *)(to + 4) = 1280 / 4096.f, *(bf *)(to + 8) = 720 / 4096.f; }
+u32 VPADGetLcdMode(u32, b32 *mode) { return *mode = 0xFF, 0; }  // (lit)
+u32 g_loose;
+void VPADSetButtonProcMode(u32, u32 tight) { g_loose = !tight; }
+u32 VPADGetButtonProcMode(u32) { return !g_loose; }
 u32 zero() { return 0; }
 void drift_mode(u32, b32 *mode) { if (mode) *mode = 0; }
 
@@ -88,6 +101,9 @@ const Export k_vpad[] = {
     // (how a turn is worked out from what's measured: ours comes worked out already)
     NAMED("VPADGetGyroZeroDriftMode", drift_mode), NAMED("VPADSetGyroZeroDriftMode", zero), OURS(VPADSetGyroDirection), OURS(VPADSetGyroAngle), NAMED("VPADDisableGyroDirRevise", zero),
     NAMED("VPADEnableGyroDirRevise", zero), NAMED("VPADSetGyroDirReviseBase", zero), NAMED("VPADSetGyroDirReviseParam", zero), NAMED("VPADSetStickOrigin", zero),
+    OURS(VPADSetBtnRepeat), NAMED("VPADSetLStickClampThreshold", set_clamp<0>), NAMED("VPADSetRStickClampThreshold", set_clamp<1>), NAMED("VPADGetLStickClampThreshold", clamp_is<0>), NAMED("VPADGetRStickClampThreshold", clamp_is<1>),
+    NAMED("VPADGetCrossStickEmulationParamsL", cross_is<0>), NAMED("VPADGetCrossStickEmulationParamsR", cross_is<1>), OURS(VPADGetAccParam), OURS(VPADGetTPCalibrationParam), OURS(VPADGetLcdMode),
+    OURS(VPADSetButtonProcMode), OURS(VPADGetButtonProcMode),
 };
 const Export k_base[] = {NAMED("VPADBASEGetHeadphoneStatus", zero)};
 const Joins a("vpad", k_vpad), b("vpadbase", k_base);

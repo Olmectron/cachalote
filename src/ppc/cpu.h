@@ -27,6 +27,7 @@ struct alignas(16) Cpu {
     void (*write)(Cpu *, u32 addr, u64 value, u32 size);
     void (*rare)(Cpu *, u32 inst, u32 pc);                 // an instruction left to C++ (ppc/step.cpp)
     u64 *ring, *ring_at; // calls made, a guest's return address and the host's each: where it starts, where the next one goes
+    u32 plain_call;      // whether a system call does nothing but wait for the memory (sys_syscall)
     u32 trap;            // set when translated code stopped before a floating point instruction with MSR_FP off
     // only C++ uses the rest (and translated code `slice`, `now`, `slower` and `tb_offset`, to tell the time)
     u32 sr[16];
@@ -60,6 +61,7 @@ constexpr u32 HW_BIT = 27;            // set in a physical address that is hardw
 constexpr u32 PAGED_BIT = 29;         // set in those a program may map by pages of its own, and in the locked cache's
 
 enum : u32 { MSR_EE = 0x8000, MSR_PR = 0x4000, MSR_FP = 0x2000, MSR_IP = 0x40, MSR_IR = 0x20, MSR_DR = 0x10, MSR_RI = 2 };
+constexpr u32 MSR_KEPT = 0x87C0FFFF;  // what of it an exception puts in SRR1, and rfi takes back
 enum : u32 {
     SPR_XER = 1, SPR_LR = 8, SPR_CTR = 9, SPR_DSISR = 18, SPR_DAR = 19, SPR_DEC = 22, SPR_SDR1 = 25, SPR_SRR0 = 26, SPR_SRR1 = 27, SPR_TBL = 268, SPR_TBU = 269,
     SPR_SPRG0 = 272, SPR_TBL_W = 284, SPR_TBU_W = 285, SPR_PVR = 287, SPR_GQR0 = HARDWARE ? 912 : 896,  // (a user's own names for them)

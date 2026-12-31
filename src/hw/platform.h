@@ -5,6 +5,7 @@
 // The physical memory of the console, zeroed: 0x20004000 bytes, its unused parts too (they cost nothing until touched)
 u8 *plat_memory();
 void plat_worker_starts();  // on the thread of hw/worker.h, first thing: where it should run
+void plat_slow_starts();     // on one whose work is long and in no hurry: after all the others
 void plat_joy_starts();      // on the one that runs the Game Boy Advances (hw/joy.h)
 void plat_share_starts();    // and on the one that helps it with the vertices (gx/share.h)
 void plat_pause();           // a moment, for what is about to be done by another core

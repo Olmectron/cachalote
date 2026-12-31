@@ -28,6 +28,10 @@ With no need to take the card out: **Toronja Transfer** ([source](https://github
 They go to `/cachalote/games`; `--to FOLDER` is for another folder of the card. A folder is sent whole, and what's of 4 GB or more goes in parts by itself. What's cut in the middle is sent again with the
 same command: what's there already isn't. **+** closes Toronja Transfer. It has no password: use it in a network you trust, and close it at the end.
 
+## Without copying them
+
+A drive on USB, a PC, a NAS: [Games on a USB drive or on the network](USB-and-network.md). What you have in Dolphin or Cemu: [what goes where](From-Dolphin-or-Cemu.md).
+
 ## Files of more than 4 GB
 
 A card in **FAT32** takes none, and many Wii images are larger. Cut it on the PC:
@@ -53,24 +57,29 @@ in its own menu, and goes from one to another.
 
 ## Where the games are looked for
 
-In `/cachalote/games` and the folders right inside it, and in those you add: **−** in the list goes through the card's folders, and [**X** adds one](The-list.md#more-folders). They're kept in `/cachalote/folders.txt`.
+In `/cachalote/games` and the folders right inside it, and in those you add: **−** in the list goes through the card's folders, a USB drive's and [the network's](USB-and-network.md), and [**X** adds one](The-list.md#more-folders). They're kept in `/cachalote/folders.txt`.
 
 ## What's in `/cachalote`
 
 | | |
 |---|---|
 | `games/` | Your images |
-| `saves/` | A folder for each game: `card-a.raw`, its memory card, or `wii.nand`, the Wii's storage. **This is what to back up**: [Saves](Saves.md) |
+| `GC/`, `Wii/` | What GameCube and Wii games save, as Dolphin has it. **This is what to back up**: [Saves](Saves.md) |
+| `saves/` | A folder for each game with what isn't a save: its console's settings, its effects |
 | `saves/gba/` | What the Game Boy Advances' cartridges save |
 | `settings/` | Each game's options, and the ones for all |
 | `gba/` | Cartridges for the [Game Boy Advances](GBA-on-the-screen.md), `.gba` |
 | `pictures/` | Yours, to go around a game's picture |
 | `filters/` | More picture filters |
 | `icons/` | Your pictures for the games' icons in the HOME menu |
+| `folders.txt`, `places.txt` | Where games are looked for, and the [network's places](USB-and-network.md), with their passwords |
 | `common.key`, `wiiu-keys.txt` | [Keys](Keys.md), for the few games that need one |
-| `wiiu/saves/` | The Wii U games' own saves. **To back up too** |
+| `wiiu/mlc01/usr/save/` | The Wii U games' own saves, as Cemu has them. **To back up too** |
+| `GameSettings/`, `codes/` | [Cheats and patches](Cheats-and-textures.md), a file for each game |
+| `Load/Textures/` | [Other textures](Cheats-and-textures.md#other-textures), a folder for each game |
+| `Dump/Textures/` | A game's own ones, if they're asked for |
 | `wiiu/` | Beside them, `log.txt`, of the last Wii U game, and the effects made for them, which are made again if they're deleted |
 | `cache/` | Each game's name and picture, read once. It can be deleted |
 | `log.txt`, `log-1.txt`, `log-2.txt` | What happened the last three times: the game's file, its speed, where a fault was. There are no keys in them |
 
-To update the program, replace `cachalote.nro`: nothing else changes.
+To update the program, replace `cachalote.nro`: nothing else changes. [What's new](Whats-new.md) in each version.

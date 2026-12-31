@@ -7,7 +7,7 @@ With one in each player's hands instead: [on other consoles](GBA-with-Toronja-Lo
 
 ## Turning one on
 
-1. In the game, **+ and − together**, *Controls*, and the player: **Game Boy Advance, built in**. It's plugged in at once.
+1. In the game, **+ and − together**, then **+**, *Controls*, and the player: **Game Boy Advance, built in**. It's plugged in at once.
 2. In the game, go where it asks for one. It sends the Advance what it has to run, and that begins on the small screen.
 
 One player with one Advance, or four with four: each player's own choice. The rest can go on with a GameCube controller.

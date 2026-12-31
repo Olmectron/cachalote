@@ -205,7 +205,7 @@ bool op19(Cpu &c, Op &o) {
         case 16: return branch_to(c, branch_cond(c, o.d(), o.a(), true), c.lr, false), true;
         case 528: return branch_to(c, branch_cond(c, o.d(), o.a(), false), c.ctr, o.i & 1), true;
         case 50:  // rfi
-            c.msr = (c.msr & ~0x87C0FFFFu) | (c.srr1 & 0x87C0FFFF);
+            c.msr = (c.msr & ~MSR_KEPT) | (c.srr1 & MSR_KEPT);
             c.msr &= ~0x40000u;
             c.pc = c.srr0 & ~3u;
             return sys_check_interrupts(c), true;

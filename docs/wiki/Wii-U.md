@@ -7,8 +7,8 @@
 Put your own dumps in the card's `cachalote/games`: `.wua`, a folder with `code`, `content` and `meta`, or `.wux` and `.wud` with [their keys](Keys.md). A game's **update** is used when it's
 in the same `.wua`: [how to put them together](Files-and-folders.md#a-wii-u-game-with-its-update).
 
-Each game has its own settings: **Y** in its window before it starts, or **+** and **−** together while you play. They're kept in `cachalote/settings`, and the game waits
-while they're open.
+Each game has its own settings: **Y** in its window before it starts, or **+** and **−** together while you play, and then **+** again: first come [your controls, drawn](Controls.md#what-am-i-to-press). They're
+kept in `cachalote/settings`, and the game waits while they're open.
 
 ## The two screens
 
@@ -46,7 +46,9 @@ As it comes, the first player has the GamePad and the others Pro Controllers. A 
 A Wii Remote points by the right stick, by touching the television's picture, or by a mouse; *Motion, pointer* has moving it too. A single Joy-Con is held sideways, or upright
 for whoever has a remote that points.
 
-*Buttons* has a list for each kind, to change any of them. The GamePad and the remotes feel how you move your controller, and yours shakes when theirs does.
+*Buttons* has a list for each kind, to change any of them. The GamePad and the remotes feel how you move your controller, and yours [vibrates](Sound-and-vibration.md#vibration) when theirs does.
+
+**The GamePad's microphone** is one of yours: a USB one, a headset's, or the console's own. For a game that only wants to be blown at, a button does it: *Buttons*, GamePad. [The microphone](Sound-and-vibration.md#the-microphone).
 
 ## Amiibo
 
@@ -85,5 +87,5 @@ Pictures arrive some moments later than here, more by a busy network: for quick 
 
 ## What isn't there
 
-Downloaded content of games, the network, the microphone and the camera, the sound of the Wii Remotes' own speakers, and Miis' faces without the pieces from your own
+Downloaded content of games, the network, the camera, the sound of the Wii Remotes' own speakers, and Miis' faces without the pieces from your own
 console ([The Wii U](../wiiu.md)).

@@ -16,6 +16,7 @@ The FPS are the game's own pictures, each counted once, when it's on the screen:
 | Fewer, and **CPU** near 100%, and GPU not | The game's program is heavy | [The program](#when-its-the-processor) |
 | A stop of a moment, only the first time something appears | An effect is being made. It's kept for ever | Nothing: play. Or *Wait for new effects* off |
 | Stops while a level loads | The game itself stopped there too, or a slow SD card | A faster card |
+| Stops, and the game is on the network or on a drive | It comes late: Wi-Fi, a disk that went to sleep | [Which is the quickest](USB-and-network.md#which-is-the-quickest) |
 
 ## When it's the graphics chip
 
@@ -33,10 +34,10 @@ What a Switch can do, more or less, at the system's own clocks:
 | | In the hands | In the dock |
 |---|---|---|
 | Most games | 2x | 3x |
-| Heavy fights and races | 1x to 2x | 2x to 3x |
-| Four players' views at once | 1x to 2x, with *Dynamic resolution* | 2x |
+| Heavy fights and races | 1.5x to 2x | 2x to 3x |
+| Four players' views at once | 1.5x to 2x, with *Dynamic resolution* | 2x |
 
-In the hands the screen has 720 lines: beyond 2x little more is seen.
+In the hands the screen has 720 lines, which is 1.5x: that's sharp already, and beyond 2x little more is seen.
 
 A **Wii U game** is drawn as it was made, at its own size. What helps there is showing one screen alone: the other isn't drawn ([The two screens](Wii-U.md#the-two-screens)).
 
@@ -65,12 +66,14 @@ What's in your hands:
 | | It adds |
 |---|---|
 | **The television's own work on the picture** | From 10 to over 100 thousandths. Turn on its *game mode*: it's the one that counts most of all |
-| **Frames in between** | One of the game's pictures: 17 to 33. Leave it off for fights and races |
+| **[Frames in between](Frames-in-between.md)** | One of the game's pictures: 17 to 33. Leave it off for fights and races |
 | **A game that isn't at full speed** | One picture, or more. A lower resolution that keeps 60 answers better than a higher one that doesn't |
 | **A filter that takes long** | A few |
 | **A wireless controller** | Some 5 to 10. Attached to the console, or by a cable, less |
 | **Toronja Link** | Some hundredths, for whoever looks at that screen |
 | **Playing together** on several consoles | What *Delay* says |
+
+*Advanced options*, **Vertical sync** off can take a little away, at the cost of a motion that's less even.
 
 The sound waits about as long as the picture, a hundredth or two.
 

@@ -314,6 +314,7 @@ struct Translator {
                 else v = S("texelFetch%s(%s,%s,floatBitsToInt(%s)%s)", o, s.c_str(), array ? S("ivec%u(%s,floatBitsToInt(%s))", on + 1, xy.c_str(), in(on).c_str()).c_str() : xy.c_str(), in(3).c_str(), offset.c_str());
                 break;
             }
+            case 5: v = S("vec4(intBitsToFloat(textureSamples(%s)))", s.c_str()); break;
             case 4: v = S("intBitsToFloat(ivec4(ivec3(textureSize(%s,%s)%s),0))", s.c_str(), S("floatBitsToInt(%s)", in(0).c_str()).c_str(), dim == DIM_3D || array ? "" : dim == DIM_1D ? ",1,1" : ",1"); break;
             case 6: v = S("vec4(textureQueryLod(%s,%s),0.,0.)", s.c_str(), (dim == DIM_CUBE ? at0 : coord(on)).c_str()); break;
             case 7: v = S("vec4(dFdx(%s),0.)", coord(3).c_str()); break;
@@ -456,6 +457,7 @@ struct Translator {
                 case 13: otherwise(); break;
                 case 14: pop(std::max(1u, pops)); break;
                 case 19: break;  // (what's read of the vertices is there from the beginning)
+                case 32: case 33: case 34: case 35: break;  // (what goes to memory is done apart: stream.cpp)
                 case 21: corner(); break;
                 case 22: corner(), line("EndPrimitive();"); break;
                 case 23: line("EndPrimitive();"); break;
@@ -607,3 +609,4 @@ Shader translate_shader(const Chip &c, const PartKey &k) {
     t.make();
     return std::move(t.out);
 }
+const char *shader_texts() { return __DATE__ __TIME__; }

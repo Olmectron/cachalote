@@ -12,7 +12,6 @@ Thread *g_now;
 thread_local Thread *g_mine;
 bool g_quick;
 u32 code_room(u32 words);
-void go_to(Cpu &c, u32 pc);
 void timers_due(u64 t);
 u64 timers_next();
 
@@ -150,10 +149,10 @@ static bool run_slice(Thread *t) {
     if (t->state == Thread::READY) call_for(t);  // (it couldn't go anywhere else until now)
     return t->state == Thread::READY && t->gave_way ? t->gave_way < 32 : t->state != Thread::RUNNING || c.cycles != -1;
 }
+static void look_at_chip() { if (const u32 d = g_chip_done.load(std::memory_order_acquire); d != chip_seen) chip_seen = d, wake(CHIP_KEY), gx2_passed(); }
 void chip_is_done() {  // (a host's thread of the chip's: it mustn't wait for the lock, for who has it may be waiting for the chip)
     if (!resting.load(std::memory_order_relaxed) || !plat_try_lock()) return;
-    if (const u32 d = g_chip_done.load(std::memory_order_acquire); d != chip_seen) chip_seen = d, wake(CHIP_KEY);
-    plat_unlock();
+    look_at_chip(), plat_unlock();
 }
 
 void run_until(u64 end, u32 cores) {
@@ -164,7 +163,7 @@ void run_until(u64 end, u32 cores) {
         if (t >= end) break;
         for (Thread *x : threads) if (x->state == Thread::WAITING && x->until && x->until <= t) x->late = x->key, x->key = 0, x->until = 0, stop_running(x, Thread::READY);
         timers_due(t);
-        if (const u32 d = g_chip_done.load(std::memory_order_acquire); d != chip_seen) chip_seen = d, wake(CHIP_KEY);
+        look_at_chip();
         bool any = false, useful = g_quick;
         for (u32 k = 0; k < CORES && !g_cafe.exited; k++) if (cores >> k & 1) if (Thread *x = pick(k)) any = true, useful |= run_slice(x);
         if (g_quick) {
@@ -181,13 +180,52 @@ void run_until(u64 end, u32 cores) {
     plat_unlock();
 }
 
+// ---- one of the program's functions called from one of ours
+static void (*g_thens[32])(Cpu &, u32);
+static void called(Cpu &c) {
+    const b32 *const f = at<b32>(c.gpr[1]);
+    const u32 lr = f[2], then = f[3], kept = f[4];
+    c.gpr[1] = f[0], c.lr = lr, g_thens[then](c, kept), go_to(c, lr);
+}
+void call_then(Cpu &c, u32 fn, void (*then)(Cpu &, u32), u32 kept) {
+    u32 k = 0;
+    while (g_thens[k] && g_thens[k] != then) k++;
+    g_thens[k] = then;
+    const u32 sp = c.gpr[1] - 32;
+    b32 *const f = at<b32>(sp);
+    f[0] = c.gpr[1], f[1] = 0, f[2] = c.lr, f[3] = k, f[4] = kept;
+    c.gpr[1] = sp, c.lr = stub_of(called, "a function called by ours is over"), go_to(c, fn);
+}
+
 // ---- threads
+Thread *system_thread(const char *name, void (*next)(Cpu &), u32 priority, u32 affinity);
+struct Buried { u32 fn, os, stack; };
+static std::vector<Buried> buried;  // threads that are over and whose memory the program has a function to take back
+constexpr u32 BURIED_KEY = 0xF1E1D100;
+static void bury_next(Cpu &c) {     // (on a thread of the system's: a stack can't be given back by who's on it)
+    if (buried.empty()) return wait(BURIED_KEY);
+    const Buried b = buried.front();
+    buried.erase(buried.begin()), c.gpr[0] = b.fn, c.gpr[3] = b.os, c.gpr[4] = b.stack;
+}
+static void gone(OSThread *t) {
+    static bool any;
+    if (!t->deallocator) return;
+    if (!std::exchange(any, true)) system_thread("the threads' memory", bury_next, 16, 2);
+    buried.push_back({t->deallocator, ea(t), t->stack_end}), t->deallocator = 0, wake(BURIED_KEY);
+}
+static void end_thread(Thread *x) {
+    OSThread *t = x->os;
+    stop_running(x, Thread::OVER), switch_soon(), wake(ea(t->join));
+    if (t->attr & 8) x->state = Thread::FREE, gone(t);
+}
+static void thread_cleaned(Cpu &) { end_thread(g_now); }
 static void thread_over(Cpu &c) {
     OSThread *t = g_now->os;
     t->exit_value = c.gpr[3];
-    stop_running(g_now, Thread::OVER), switch_soon(), wake(ea(t->join));
-    if (t->attr & 8) g_now->state = Thread::FREE;
+    if (const u32 f = std::exchange(t->cleanup, 0u); f) return c.gpr[3] = ea(t), c.gpr[4] = t->stack_end, c.lr = stub_of(thread_cleaned, "a thread's cleaning is over"), go_to(c, f);
+    end_thread(g_now);
 }
+static std::vector<std::pair<u32, u32>> spare_copies;  // of a module's thread_local things, of threads that ended: whose, where
 static Thread *thread_of(u32 os) {
     for (Thread *t : threads) if (t->os && ea(t->os) == os && t->state != Thread::FREE) return t;
     return nullptr;
@@ -197,7 +235,10 @@ Thread *new_thread(u32 os, u32 entry, u32 a, u32 b, u32 stack_top, u32 priority,
     for (Thread *x : threads) if (x->os && ea(x->os) == os && x->on) x->os = at<OSThread>(system_alloc(sizeof(OSThread))), x->state = Thread::FREE;  // (its last slice isn't over)
     for (Thread *x : threads) if (!x->on && (x->state == Thread::FREE || ea(x->os) == os)) { t = x; break; }
     if (!t) threads.push_back(t = new Thread);
-    else *t = Thread{};
+    else {
+        for (u32 k = 0; k < t->own.size(); k++) if (t->own[k]) spare_copies.push_back({k + 1, t->own[k]});
+        *t = Thread{};
+    }
     OSThread *o = at<OSThread>(os);
     memset(o, 0, sizeof *o);
     o->tag = 0x74487244, o->state = 1, o->attr = affinity & 15, o->id = next_id++, o->suspended = !runs, o->priority = o->base_priority = priority;
@@ -256,7 +297,39 @@ s32 OSResumeThread(OSThread *t) {
     if (old == 1) runs_again(t);
     return old;
 }
-void OSTestThreadCancel() {}  // (nobody cancels one)
+// Another's end is where it is by now, unless it said it isn't to be: then it's when it says it may, or asks
+void OSCancelThread(Cpu &c, OSThread *t) {
+    Thread *x = thread_of(ea(t));
+    if (!x || x->state == Thread::OVER) return;
+    if (x->stays) { x->goes = true; return; }
+    if (x == g_now) return c.gpr[3] = -1, thread_over(c);
+    t->exit_value = -1, t->suspended = 0, x->key = 0, x->until = 0, end_thread(x);
+}
+void OSTestThreadCancel(Cpu &c) { if (std::exchange(g_now->goes, false)) c.gpr[3] = -1, thread_over(c); }
+u32 OSSetThreadCancelState(Cpu &c, u32 may) {
+    const bool was = !std::exchange(g_now->stays, !may);
+    if (may && g_now->goes) OSTestThreadCancel(c);
+    return was;
+}
+u32 OSSetThreadCleanupCallback(OSThread *t, u32 f) { return std::exchange(t->cleanup, f); }
+u32 OSSetThreadDeallocator(OSThread *t, u32 f) { return std::exchange(t->deallocator, f); }
+s32 OSCreateThreadType(OSThread *t, u32 entry, u32 argc, u32 argv, u32 stack, u32 size, s32 priority, u32 attr, u32) { return OSCreateThread(t, entry, argc, argv, stack, size, priority, attr); }
+void OSGetActiveThreadLink(OSThread *, b32 *to) { to[0] = to[1] = 0; }
+u32 OSGetUserStackPointer(OSThread *t) { Thread *x = thread_of(ea(t)); return x ? x->cpu.gpr[1] : 0; }
+// how much of its stack a thread has used: what it hasn't still has our mark
+constexpr u32 UNUSED = 0xFEFEFEFE;
+u32 OSSetThreadStackUsage(OSThread *t) {
+    if (!t) t = g_now->os;
+    Thread *x = thread_of(ea(t));
+    for (u32 a = t->stack_end + 4, end = (x ? x->cpu.gpr[1] : (u32)t->stack_top) - 256; x && a < end; a += 4) *at<b32>(a) = UNUSED;
+    return t->attr |= 0x20, 1;
+}
+void OSClearThreadStackUsage(OSThread *t) { if (!t) t = g_now->os; t->attr &= ~0x20; }
+s32 OSCheckThreadStackUsage(OSThread *t) {
+    u32 a = t->stack_end + 4;
+    while (t->attr & 0x20 && a < t->stack_top && *at<b32>(a) == UNUSED) a += 4;
+    return t->attr & 0x20 ? t->stack_top - a : -1;
+}
 s32 OSContinueThread(OSThread *t) { const s32 old = t->suspended; return t->suspended = 0, runs_again(t), old; }
 s32 OSSuspendThread(OSThread *t) {
     const s32 old = t->suspended;
@@ -270,10 +343,10 @@ s32 OSJoinThread(OSThread *t, b32 *value) {
     if (!x) return t->state == 8 || t->state == 0;
     if (x->state != Thread::OVER) return wait(ea(t->join)), 0;
     if (value) *value = t->exit_value;
-    x->state = Thread::FREE, t->state = 0;
+    x->state = Thread::FREE, t->state = 0, gone(t);
     return 1;
 }
-void OSDetachThread(OSThread *t) { t->attr |= 8; if (Thread *x = thread_of(ea(t)); x && x->state == Thread::OVER) x->state = Thread::FREE; }
+void OSDetachThread(OSThread *t) { t->attr |= 8; if (Thread *x = thread_of(ea(t)); x && x->state == Thread::OVER) x->state = Thread::FREE, gone(t); }
 s32 OSIsThreadTerminated(OSThread *t) { return t->state == 8 || t->state == 0; }
 s32 OSIsThreadSuspended(OSThread *t) { return t->suspended > 0; }
 s32 OSSetThreadPriority(OSThread *t, s32 p) { return t->priority = t->base_priority = p, switch_soon(), 1; }
@@ -333,22 +406,31 @@ void OSWakeupThread(b32 *q) { wake(ea(q)); }
 
 void OSInitMutex(Mutex *m) { memset(m, 0, sizeof *m), m->tag = 0x6D557458; }
 void OSInitMutexEx(Mutex *m, u32 name) { OSInitMutex(m), m->name = name; }
+constexpr u32 SIGNALLED = 0xC0D;  // it was waiting for a condition, which came: what's left is to have its lock again
+static void let_go(Mutex *m) { m->owner = 0, m->count = 0, wake(ea(m->queue), 1, SIGNALLED); }
 void OSLockMutex(Mutex *m) {
     if (m->owner && m->owner != me()) return wait(ea(m->queue));
-    m->owner = me(), m->count += 1;
+    m->owner = me(), m->count += 1, g_now->word = 0;
 }
 s32 OSTryLockMutex(Mutex *m) { return m->owner && m->owner != me() ? 0 : (m->owner = me(), m->count += 1, 1); }
 void OSUnlockMutex(Mutex *m) {
     if (m->owner != me() || !m->count) return;
     m->count -= 1;
-    if (!m->count) m->owner = 0, wake(ea(m->queue), 1);
+    if (!m->count) let_go(m);
 }
 void OSInitCond(Condition *x) { memset(x, 0, sizeof *x), x->tag = 0x634E6456; }
 void OSWaitCond(Condition *x, Mutex *m) {
-    if (g_now->word == 0xC0D) return g_now->word = 0, m->owner && m->owner != me() ? (g_now->word = 0xC0D, wait(ea(m->queue))) : (void)(m->owner = me(), m->count = 1);
-    m->owner = 0, m->count = 0, wake(ea(m->queue), 1), wait(ea(x->queue)), g_now->word = 0;
+    static std::map<u32, u32> times;  // that who waits had taken the lock, if more than one
+    if (g_now->word == SIGNALLED) {   // (the lock may be somebody else's still: whoever lets it go says the same word, or it would begin to wait again, for nobody)
+        if (m->owner && m->owner != me()) return wait(ea(m->queue));
+        g_now->word = 0, m->owner = me(), m->count = 1;
+        if (const auto t = times.find(me()); t != times.end()) m->count = t->second, times.erase(t);
+        return;
+    }
+    if (m->count > 1) times[me()] = m->count;
+    g_now->word = 0, let_go(m), wait(ea(x->queue));
 }
-void OSSignalCond(Condition *x) { wake(ea(x->queue), ~0u, 0xC0D); }
+void OSSignalCond(Condition *x) { wake(ea(x->queue), ~0u, SIGNALLED); }
 void OSInitSemaphore(Semaphore *s, s32 n) { memset(s, 0, sizeof *s), s->tag = 0x73506852, s->count = n; }
 s32 OSWaitSemaphore(Semaphore *s) { if (s->count <= 0) return wait(ea(s->queue)), 0; const s32 n = s->count; return s->count = n - 1, n; }
 s32 OSTryWaitSemaphore(Semaphore *s) { const s32 n = s->count; if (n > 0) s->count = n - 1; return n; }
@@ -401,10 +483,38 @@ s32 OSWaitRendezvousWithTimeout(Rendezvous *r, u32 cores, u64 t) {
 }
 s32 OSWaitRendezvous(Rendezvous *r, u32 cores) { return OSWaitRendezvousWithTimeout(r, cores, ~0ull); }
 
+void OSInitCondEx(Condition *x, u32 name) { OSInitCond(x), x->name = name; }
+void OSInitSemaphoreEx(Semaphore *s, s32 n, u32 name) { OSInitSemaphore(s, n), s->name = name; }
+s32 OSGetSemaphoreCount(Semaphore *s) { return s->count; }
+
 void OSInitSpinLock(SpinLock *l) { memset(l, 0, sizeof *l); }
 s32 OSAcquireSpinLock(SpinLock *l) { if (l->owner && l->owner != me()) return wait(ea(l)), 0; return l->owner = me(), l->count += 1, 1; }
 s32 OSTryAcquireSpinLock(SpinLock *l) { return l->owner && l->owner != me() ? 0 : (l->owner = me(), l->count += 1, 1); }
+s32 OSTryAcquireSpinLockWithTimeout(SpinLock *l, u64 t) {
+    if (l->owner && l->owner != me()) return std::exchange(g_now->late, false) || !t ? 0 : (wait(ea(l), now() + t), 0);
+    return g_now->late = false, l->owner = me(), l->count += 1, 1;
+}
 s32 OSReleaseSpinLock(SpinLock *l) { if (l->owner == me()) { l->count -= 1; if (!l->count) l->owner = 0, wake(ea(l), 1); } return 1; }
+
+// what each thread has of its own, by module, and what's kept of an exception on its way
+u32 __tls_get_addr(const b32 *what) {
+    const u32 k = what[0] - 1;
+    std::vector<u32> &own = g_now->own;
+    if (k >= 64) return 0;
+    if (own.size() <= k) own.resize(k + 1);
+    if (!own[k]) {
+        const auto f = std::find_if(spare_copies.begin(), spare_copies.end(), [&](const auto &x) { return x.first == k + 1; });
+        u32 old = 0;
+        if (f != spare_copies.end()) old = f->second, spare_copies.erase(f);
+        own[k] = thread_copy(k + 1, old);
+    }
+    return own[k] + what[1];
+}
+b32 *__get_eh_globals() { return &g_now->os->b[0]; }
+b32 *__get_eh_mem_manage() { return &g_now->os->b[2]; }
+b32 *__get_eh_init_block() { return &g_now->os->b[16]; }
+b32 *__get_eh_store_globals() { return &g_now->os->b[32]; }
+b32 *__get_eh_store_globals_tdeh() { return &g_now->os->b[64]; }
 
 // the C library's own locks, one for all it has
 b32 *c_lock() { static u32 m; if (!m) m = system_alloc(sizeof(Mutex)), OSInitMutex(at<Mutex>(m)); return at<b32>(m); }
@@ -428,7 +538,35 @@ b32 *__gh_errno_ptr() { return &g_now->os->context[0xC0]; }
 void __gh_set_errno(u32 e) { g_now->os->context[0xC0] = e; }
 u32 __gh_get_errno() { return g_now->os->context[0xC0]; }
 
+// A thread's stack isn't always one: places to go on at that keep what a call keeps, and functions called on another stack
+struct Coroutine { b32 at, cr, gqr, stack, sda2, sda, gpr[18]; be<double> fpr[18], pair[18]; };
+void OSInitCoroutine(Coroutine *k, u32 entry, u32 stack) { k->at = entry, k->stack = stack, k->sda2 = g_cafe.sda2, k->sda = g_cafe.sda; }
+void OSSaveCoroutine(Cpu &c, Coroutine *k) {
+    k->at = c.lr, k->cr = cr_pack(c), k->gqr = c.gqr[1], k->stack = c.gpr[1], k->sda2 = c.gpr[2], k->sda = c.gpr[13];
+    for (u32 n = 0; n < 18; n++) k->gpr[n] = c.gpr[14 + n], k->fpr[n] = c.fpr[14 + n][0], k->pair[n] = c.fpr[14 + n][1];
+    c.gpr[3] = 0;
+}
+void OSLoadCoroutine(Cpu &c, Coroutine *k, u32 result) {
+    c.lr = k->at, cr_unpack(c, k->cr), c.gqr[1] = k->gqr, c.gpr[1] = k->stack, c.gpr[2] = k->sda2, c.gpr[13] = k->sda;
+    for (u32 n = 0; n < 18; n++) c.gpr[14 + n] = k->gpr[n], c.fpr[14 + n][0] = k->fpr[n], c.fpr[14 + n][1] = k->pair[n];
+    c.gpr[3] = result, go_to(c, c.lr);
+}
+void OSSwitchCoroutine(Cpu &c, Coroutine *from, Coroutine *to) { OSSaveCoroutine(c, from), OSLoadCoroutine(c, to, 1); }
+void fiber_over(Cpu &c) { const u32 sp = c.gpr[1], lr = *at<b32>(sp + 8); c.gpr[1] = *at<b32>(sp), c.lr = lr, go_to(c, lr); }
+void on_stack(Cpu &c, u32 entry, u32 stack) {
+    const u32 sp = (stack & ~7u) - 16;
+    *at<b32>(sp) = c.gpr[1], *at<b32>(sp + 4) = 0, *at<b32>(sp + 8) = c.lr;
+    c.gpr[1] = sp, c.lr = stub_of(fiber_over, "what was called on another stack is over"), go_to(c, entry);
+}
+void OSSwitchFiber(Cpu &c, u32 entry, u32 stack) { on_stack(c, entry, stack); }
+void OSSwitchFiberEx(Cpu &c, u32, u32, u32, u32, u32 entry, u32 stack) { on_stack(c, entry, stack); }  // (its four arguments are where they were)
+
 const Export k_list[] = {
+    OURS(OSCancelThread), OURS(OSSetThreadCancelState), OURS(OSSetThreadCleanupCallback), OURS(OSSetThreadDeallocator), OURS(OSCreateThreadType), NAMED("__OSCreateThreadType", OSCreateThreadType),
+    OURS(OSGetActiveThreadLink), OURS(OSGetUserStackPointer), OURS(OSSetThreadStackUsage), OURS(OSClearThreadStackUsage), OURS(OSCheckThreadStackUsage), OURS(OSInitCondEx), OURS(OSInitSemaphoreEx),
+    OURS(OSGetSemaphoreCount), OURS(OSTryAcquireSpinLockWithTimeout), NAMED("OSUninterruptibleSpinLock_TryAcquireWithTimeout", OSTryAcquireSpinLockWithTimeout),
+    NAMED("OSFastCond_Init", OSInitCondEx), NAMED("OSFastCond_Wait", OSWaitCond), NAMED("OSFastCond_Signal", OSSignalCond), OURS(OSInitCoroutine), OURS(OSSaveCoroutine), OURS(OSLoadCoroutine),
+    OURS(OSSwitchCoroutine), OURS(OSSwitchFiber), OURS(OSSwitchFiberEx),
     OURS(OSCreateThread), OURS(OSResumeThread), OURS(OSContinueThread), OURS(OSTestThreadCancel), OURS(OSSuspendThread), OURS(OSExitThread), OURS(OSJoinThread), OURS(OSDetachThread),
     OURS(OSIsThreadTerminated), OURS(OSIsThreadSuspended), OURS(OSSetThreadPriority), OURS(OSGetThreadPriority), OURS(OSSetThreadAffinity), OURS(OSGetThreadAffinity),
     OURS(OSSetThreadName), OURS(OSGetThreadName), OURS(OSSetThreadSpecific), OURS(OSGetThreadSpecific), OURS(OSGetCurrentThread), OURS(OSGetDefaultThread), OURS(OSRunThread),
@@ -443,9 +581,11 @@ const Export k_list[] = {
     OURS(OSTryAcquireSpinLock), OURS(OSReleaseSpinLock), NAMED("OSUninterruptibleSpinLock_Acquire", OSAcquireSpinLock), NAMED("OSUninterruptibleSpinLock_TryAcquire", OSTryAcquireSpinLock),
     NAMED("OSUninterruptibleSpinLock_Release", OSReleaseSpinLock), OURS(__ghsLock), OURS(__ghsUnlock), OURS(__ghs_flock_ptr), OURS(__ghs_flock_file), OURS(__ghs_funlock_file),
     OURS(__ghs_flock_destroy), OURS(__ghs_mtx_init), OURS(__ghs_mtx_dst), OURS(__ghs_mtx_lock), OURS(__ghs_mtx_unlock), OURS(__gh_errno_ptr), OURS(__gh_set_errno), OURS(__gh_get_errno),
+    OURS(__tls_get_addr), OURS(__get_eh_globals), OURS(__get_eh_mem_manage), OURS(__get_eh_init_block), OURS(__get_eh_store_globals), OURS(__get_eh_store_globals_tdeh),
 };
 const Joins joins("coreinit", k_list);
 }  // namespace
+bool send_message(u32 queue, u32 a, u32 b, u32 c, u32 d) { Message m; m.v[0] = a, m.v[1] = b, m.v[2] = c, m.v[3] = d; return OSSendMessage(at<MessageQueue>(queue), &m, 0); }
 
 void new_event(u32 at0) { OSInitEvent(at<Event>(at0), 0, 1); }
 void signal_event(u32 at0) { OSSignalEvent(at<Event>(at0)); }
@@ -457,13 +597,13 @@ void start_program() {
     const u32 name = system_alloc(64), argv = system_alloc(8);
     strcpy(at<char>(name), "program.rpx"), *at<b32>(argv) = name;
     u32 entry = g_cafe.entry;
-    if (g_cafe.before) {  // its own goes first with where the heaps are, r3 to r5, and what it leaves there is what there is from then on
-        const u32 a[] = {g_cafe.before, heaps_shared(), stub_of(thread_over, "a thread's end"), entry};
+    if (g_cafe.before || !g_cafe.first.empty()) {  // its own goes first with where the heaps are, r3 to r5, and what it leaves there is what there is from then on
         std::vector<u32> w;
-        const auto r12 = [&](u32 v) { w.insert(w.end(), {0x3D800000 | v >> 16, 0x618C0000 | (v & 0xFFFF)}); };
-        for (u32 k = 0; k < 2; k++) r12(a[k]), w.insert(w.end(), {0x7D8903A6, 0x4E800421});
-        r12(a[2]), w.push_back(0x7D8803A6), r12(a[3]);
-        w.insert(w.end(), {0x7D8903A6, 0x38600001, 0x3C800000 | argv >> 16, 0x60840000 | (argv & 0xFFFF), 0x4E800420, 0});
+        const auto load = [&](u32 r, u32 v) { w.insert(w.end(), {0x3C000000 | r << 21 | v >> 16, 0x60000000 | r << 21 | r << 16 | (v & 0xFFFF)}); };
+        const auto call = [&](u32 to) { load(12, to), w.insert(w.end(), {0x7D8903A6, 0x4E800421}); };
+        if (g_cafe.before) call(g_cafe.before), call(heaps_shared());
+        for (const auto &[to, handle] : g_cafe.first) load(3, handle), load(4, 1), call(to);  // (then the modules it needs, each told it's loaded)
+        load(12, stub_of(thread_over, "a thread's end")), w.push_back(0x7D8803A6), load(12, entry), w.insert(w.end(), {0x7D8903A6, 0x38600001}), load(4, argv), w.insert(w.end(), {0x4E800420, 0});
         entry = code_room(w.size());
         for (u32 k = 0; k < w.size(); k++) *at<b32>(entry + 4 * k) = w[k];
     }

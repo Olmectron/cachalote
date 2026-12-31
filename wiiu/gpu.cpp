@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <unordered_map>
 
@@ -28,6 +29,13 @@ u32 changed_in(u32 at0, u32 size) {
 }
 u64 hash_of(const u8 *p, size_t n, u64 h = 0x9E3779B97F4A7C15) {
     const auto mix = [&](u64 v) { h = (h ^ v) * 0xD6E8FEB86659FD93, h ^= h >> 32; };
+#ifdef __ARM_FEATURE_CRC32
+    if (n >= 64) {  // (each of those multiplications waits for the one before; these are four at once)
+        u32 a = h, b = h >> 32, c = ~a, d = ~b;
+        for (; n >= 32; p += 32, n -= 32) { u64 v[4]; memcpy(v, p, 32), a = __builtin_aarch64_crc32x(a, v[0]), b = __builtin_aarch64_crc32x(b, v[1]), c = __builtin_aarch64_crc32x(c, v[2]), d = __builtin_aarch64_crc32x(d, v[3]); }
+        mix(a | (u64)b << 32), mix(c | (u64)d << 32);
+    }
+#endif
     for (; n >= 8; p += 8, n -= 8) { u64 v; memcpy(&v, p, 8), mix(v); }
     if (n) { u64 v = 0; memcpy(&v, p, n), mix(v); }
     return h;
@@ -337,7 +345,9 @@ Program *program_of(u32 stage, u32 mode = 4) {
     shader_textures(*g, k), more(k.dims, 32);
     const auto [f, made] = g_programs.try_emplace(h);
     Program &p = f->second;
-    if (made) {
+    static const bool texts = getenv("SHADERS") || getenv("PAINT");  // (tests that want them)
+    if (made && !texts && (p.host = g_painter->program_known(h, p.s))) p.hash = h;
+    else if (made) {
         p.s = translate_shader(*g, k), p.hash = h, g_programs_made++;
         if (!p.s.wrong.empty()) LOG("[programs] %s %08x (%u bytes): %s\n", stage == STAGE_PS ? "pixels'" : stage == STAGE_GS ? "geometry's" : "vertices'", k.code, k.size, p.s.wrong.c_str());
         static const char *keep = getenv("SHADERS");
@@ -351,7 +361,7 @@ Program *program_of(u32 stage, u32 mode = 4) {
         static const char *const instead = getenv("PAINT");  // (a test, HASH:EXPRESSION: that one paints what it has worked out by its end instead of its colour)
         if (const char *what = instead ? strchr(instead, ':') : nullptr; what && stage == STAGE_PS && h == strtoull(instead, nullptr, 16))
             if (const size_t end = p.s.glsl.rfind('}'); end != std::string::npos) p.s.glsl.insert(end, "\to0 = " + std::string(what + 1) + ";\n");
-        p.host = g_painter->program(p.s), p.s.glsl = {};
+        p.host = g_painter->program(p.s, h), p.s.glsl = {};
     }
     if (!family.last) family.units = 0;
     for (const Shader::Tex &t : p.s.textures) family.units |= 1u << (t.unit & 15);
@@ -388,7 +398,7 @@ void tidy_kept() {
 struct Range { u32 least = ~0u, most = 0, change = 0, looked = 0; };
 Flat<Range> g_ranges;
 
-void say_once(const char *what) { static std::map<std::string, bool> told; if (!told[what]) told[what] = true, LOG("[chip] %s\n", what); }
+void say_once(const char *what) { static std::mutex one; static std::map<std::string, bool> told; std::lock_guard l(one); if (!told[what]) told[what] = true, LOG("[chip] %s\n", what); }
 
 void draw(u32 mode, u32 count, u32 indices, u32 kind, u32 first, u32 instances) {
     g_draws++;
@@ -497,7 +507,11 @@ void draw(u32 mode, u32 count, u32 indices, u32 kind, u32 first, u32 instances) 
         for (u32 k = 0; k < d.count; k++) ((u32 *)d.indices.data)[k] = k / 6 * 4 + k_of[k % 6];
     }
     if (d.mode == 0x14) d.mode = 6;   // (quads in a strip are triangles in a strip)
-    if (d.mode == 0x11) d.mode = d.count == 4 && !d.index_size ? 6 : 4;   // a rectangle by three of its corners, or with the fourth
+    // Rectangles by three of their corners each, or one with the fourth
+    static const bool k_three = getenv("RECTS");  // (a test: without that fourth one)
+    if (k_three && d.mode == 0x11 && d.count == 4) d.count = 3;
+    d.rects = d.mode == 0x11 && (d.count != 4 || d.index_size);
+    if (d.mode == 0x11) d.mode = d.rects ? 4 : 6;
     const Fetch &fetch = fetch_of(r[R_PGM_FS] << 8);
     d.inputs = fetch.inputs, d.input_count = fetch.input_count, d.buffer_mask = fetch.buffer_mask, d.instance_mask = fetch.instance_mask, d.layout = fetch.hash;
     for (u32 left = d.buffer_mask; left; left &= left - 1) {
@@ -730,6 +744,7 @@ void gpu_run(u32 list, u32 words) { const Saying one; g_gpu_elsewhere ? g_gpu_el
 void gpu_changed(u32 at0, u32 size) { const Saying one; g_gpu_elsewhere ? g_gpu_elsewhere(1, at0, size) : gpu_here(1, at0, size); }
 void gpu_here(u32 what, u32 at0, u32 size) {
     if (!what) return run(at0, size, 0), g_chip_done.fetch_add(1, std::memory_order_release), void();
+    if (!size) return;  // (they do ask for none: it isn't all of the memory)
     g_change++;
     const u64 end = std::min<u64>((u64)at0 + size - 1, 0xFFFFFFFF);
     for (u64 p = at0 >> PAGE; p <= end >> PAGE; p++) g_page[p] = g_change;

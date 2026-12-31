@@ -74,6 +74,13 @@ which says there's none; `files.cpp` the game's folders and its saves, by a thre
 and `nfp.cpp` amiibos, all three below; `ax.cpp` the sound;
 `dialogs.cpp` the keyboard and the errors' window, which are the host's.
 
+Some programs bring libraries of their own beside them (`code/*.rpl`). Each is loaded with its imports joined to the program's, to the system's or to each other's, whichever has the function; all are
+made for the same places, so all but the program itself go somewhere else and their addresses are moved. They begin in the order they need each other, before the program does, and
+`OSDynLoad_Acquire` finds them by name. What each thread has for itself (`__tls_get_addr`) is made the first time a thread asks for it.
+
+A function that nobody has answers 0, which most programs take for "done". One that promises an answer later (`...Async`) can't: nobody would ever send it, and the program would wait for
+ever. It's told that it failed, and so are the network's.
+
 A program may give the system one function, `__preinit_user`, which goes before anything else of its own: it's shown where the three heaps are, makes its own and leaves those
 there. One takes all of the memory so and never had another heap: what this system needs for itself (locks, a console's object) comes from memory apart (`system_alloc`).
 
@@ -102,7 +109,14 @@ seen, and the games tried go on. Who has them, from a console of theirs, may put
 - parts of shaders are made by two threads, as soon as they're met, and kept on the card. The compiler's locks were empty before: several
   threads wrote over each other's types, and one part in some hundreds came out wrong. With them real, a race detector sees nothing in 330 parts by three
   threads (69 without)
-- the same text comes from many of the console's shaders (2 900 of them were 360): each is made once
+- the same text comes from many of the console's shaders (2 900 of them were 360): each is made once. But to know it was the same it had to be written, a millisecond or more of each, and a new place
+  of a level brings some dozens at once. What each became is kept on the card too (`became.bin`), by all that its text depends on: the next time none of those that are known is written.
+  Another build writes them all again, for it may do it otherwise
+- what the program has said that it wrote (it empties its caches of it) is what's looked at again: pictures by a sum of what they have, vertices turned once more. A game empties them of nothing at all, zero
+  bytes, a few times a second, and that was taken for the whole memory: all the pictures of a place were summed again, 65 ms each time. Copies that empty the caches themselves
+  (`OSBlockMove`) and those that go past them (`LCStoreDMABlocks`) do say what they wrote
+- a program may keep its drawings in lists of its own and call them (`GX2CallDisplayList`): they go to the painter as they're called, not when the picture ends, so it's drawing while the program goes on
+- a picture that isn't there at its field is taken as shown as soon as it is, and not at the next field: a millisecond too much was a whole field more for a program that waits for it
 - a program between the vertices and the pixels, the chip's geometry one, is made a geometry shader. The console has three programs for it: the vertices' gives to a ring
   in memory, this one reads there and gives to another, and at each corner a third one gives the pixels what that has. The first ring is what goes from one stage to
   the next here, and the third is written out at each corner within the second. A game makes its level's ground and blocks with it, each from one point
@@ -123,6 +137,8 @@ seen, and the games tried go on. Who has them, from a console of theirs, may put
   (`Places`), not always in the same ones: a thing with both came out black on the console
 - a part that's still being compiled holds the picture, for a second in the worst. Not so for what's seen through, over pictures drawn again each time: smoke, sparks, a flash. It's missing until it's
   ready. The first blow in a game stopped it for seven seconds; now it hardly goes below its speed
+- a rectangle may be told by three of its corners, and more than one at once: what's over the whole screen is drawn so by many programs. The Switch's chip knows such a thing by itself
+  (`fillRectangleEnable`); with OpenGL a geometry shader makes the fourth corner. With `RECTS=1`, on a PC, those of four corners go by three, to try it
 - places are worked out as `precise` in the vertices' programs. Programs draw a thing twice with two shaders and count on the same depth to the last bit, and the
   compiler joined products and sums in one and not in the other: black patches where they fought
 
@@ -175,6 +191,7 @@ channels in their order. No console is needed to try it (`tests/players.cpp`).
   the program is given it as three directions
 - L3 held makes the right stick a finger on the GamePad's screen, and ZR its touch; pressed and let go with nothing else, it goes to the program afterwards, for four fields
 - a remote is asked for two hundred times a second and the hands are looked at sixty: each field makes three or four moments, with what's between
+- a button held may be told again and again to a program that asks for it (`VPADSetBtnRepeat`, `KPADSetBtnRepeat`): menus are moved so
 - to a program that never says it knows the Pro Controller (`WPADEnableURCC`), it's a Classic one, as on the console
 - whoever connects is told to the program by the thread that library would have, and not in the middle of what it's doing
 
@@ -199,13 +216,16 @@ On a PC, with WSL: `wiiu/build.sh x86` and `a64`, and `wiiu/pc.cpp` says how it'
 a program wants and aren't written, `CALLED=piece-of-a-name` or `CALLED_FROM=hex-hex` (with `NO_DIRECT=1`) each call of some of them, `WATCH=hex,hex` each time the program goes through
 those places of its own, with a function's arguments and their text, and `FILES=1` the files it looks for. The console's program takes `game [name=value ...]`,
 or, where nothing gives a program its arguments, the lines of `cachalote/wiiu/test.txt`: `keys=FROM-TO:a,...` by fields, `layout=N`, `fields=N`, names in capitals as those
-a PC reads from its environment (`FRESH=1`: as if no part had ever been compiled; `PAINT=HASH:EXPRESSION`: that part paints what it has worked out),
+a PC reads from its environment (`FRESH=1`: as if no part had ever been compiled; `FLIPS=1` and `LISTS=1`: late pictures at the next field and lists called at the picture's end, as it was once; `PAINT=HASH:EXPRESSION`: that part paints what it has worked out),
 `link=1` for Toronja Link, `reader=FROM-TO` to look for an amiibo in those fields and write to it, `days=N` for a calendar that many ahead, `cores=1` to 3, `sheet=1` for all that's drawn on to be seen in rows, `prof=FIELD` for twenty five seconds of where the time goes, `calls=1` for the system's functions
-most called, `laps=1` for the chip's time by picture drawn on, and `laps=2` by drawing too, with the costliest programs' texts, `tell=1` for the last things the painter was told to be written if the chip stops. Its log is
-`cachalote/wiiu/log.txt`, with what each ten seconds were like. `tests/wiiudisc.py` tries the discs' reader with images made up, keys included. On a PC `amiibo=FILE` puts a
+most called, `laps=1` for the chip's time by picture drawn on, and `laps=2` by drawing too, with the costliest programs' texts, `tell=1` for the last things the painter was told to be written if the chip stops, `slow=MS` for each
+picture that takes more than that, and whose the time was. Its log is
+`cachalote/wiiu/log.txt`, with what each ten seconds were like. `tests/wiiudisc.py` tries the discs' reader with images made up, keys included. `tests/cafe` is a Wii U program of our
+own, made with devkitPro's kit (`build.py`), that asks the system for what few games do, and says of each whether it was as it should: threads and what they wait for, heaps, files and saves
+in their three ways of answering, libraries of its own, sound; and it draws a sheet that `look.py` checks by its colors. On a PC `amiibo=FILE` puts a
 figure of 540 or 664 bytes that `tests/amiibo.py` makes, `link=1` waits for Toronja Link, and `who`, `kind`, `leaves`, `point` and `down` are the players' (`pc.cpp`).
 
 ## What isn't there
 
-More content of a game (what's bought apart); the microphone and the camera; the network; what a remote's own speaker plays; the sound's echoes and other
-effects; what a program between gives to several slices at once, or writes to memory; cube pictures are written but not tried.
+The camera; the network; what a remote's own speaker plays; the sound's echoes and other effects, whose buses go by as they are; what a program between gives to several slices at once, or
+writes to memory; drawings cut into pieces by the chip (tessellation); how many points of a thing are seen, which is told as all of them.

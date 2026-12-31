@@ -4,19 +4,22 @@
 #include "cartridges.h"
 #include "filters.h"
 #include "screens.h"
+#include "../input/mic.h"
+#include "../louder.h"
 
 using namespace controls;
-enum { R_FPS, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_UPRIGHT, R_LEFT, R_OWN, R_LINKED, R_ARRANGE,
-       R_KIND, R_HELD, R_ACTION, R_STICK, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE };
+enum { R_FPS, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_MOTORS, R_MIC, R_VOLUME, R_UPRIGHT, R_LEFT, R_OWN, R_LINKED, R_ARRANGE,
+       R_KIND, R_HELD, R_ACTION, R_STICK, R_HALF, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_VSYNC, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE,
+       R_PACK, R_DUMP, R_CHEATS, R_SEARCH, R_CODE, R_S_TYPE, R_S_NUMBER, R_S_FIRST, R_S_ANY, R_S_EQUAL, R_S_CHANGED, R_S_SAME, R_S_MORE, R_S_LESS, R_S_NEW, R_PLACE };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
 // A Wii U's two screens, by where they're seen
 static constexpr Options::Screens Options::*k_cafe[] = {&Options::cafe, &Options::cafe_with, &Options::cafe_there};
 
 Menu::Menu(Options &o, bool wii, bool playing, bool docked, bool cafe, const Began &began) : o(o), wii(wii), playing(playing), docked(docked), cafe(cafe), shape(o.shape), began(began) {
-    pages = {P_GENERAL, P_GRAPHICS, P_SCREENS, P_CONTROLS, P_BUTTONS, P_TOGETHER, P_ADVANCED};
+    pages = {P_GENERAL, P_GRAPHICS, P_SCREENS, P_CONTROLS, P_BUTTONS, P_CHEATS, P_TOGETHER, P_ADVANCED};
     if (wii) pages.insert(pages.begin() + 5, P_MOTION);
-    if (cafe) pages = {P_GENERAL, P_SCREENS, P_CONTROLS, P_BUTTONS, P_MOTION, P_TOGETHER};
-    static const char *const title[] = {"General", "Graphics", "Screens", "Controls", "Buttons", "Motion, pointer", "Multiplayer", "Advanced options"};
+    if (cafe) pages = {P_GENERAL, P_SCREENS, P_CONTROLS, P_BUTTONS, P_MOTION, P_TOGETHER, P_ADVANCED};
+    static const char *const title[] = {"General", "Graphics", "Screens", "Controls", "Buttons", "Motion, pointer", "Cheats", "Multiplayer", "Advanced options"};
     for (int p : pages) s.sections.push_back(title[p]);
     if (!playing) s.buttons = {"Start the game"};
 }
@@ -33,11 +36,17 @@ bool Menu::late(int what) const {
     return playing && was >= 0 && was != (what == R_LANGUAGE ? (int)o.speaks(began.languages) : what == R_SHAPE ? (int)o.wide(true) : (int)o.exact);
 }
 
-static std::string resolution(u32 scale, u32 usual) {
+static std::string resolution(u32 quarters, u32 usual) {
     char t[48];
-    const u32 k = scale ? scale : usual;
-    snprintf(t, sizeof t, "%s%ux (%ux%u)", scale ? "" : "Auto: ", k, 640 * k, 480 * k);
+    const u32 q = quarters ? quarters : usual;
+    snprintf(t, sizeof t, "%s%.4gx (%ux%u)", quarters ? "" : "Auto: ", q / 4.0, 160 * q, 120 * q);
     return t;
+}
+static u32 another_size(u32 quarters, int by) {
+    const u32 *const all = Options::SIZES, n = std::size(Options::SIZES);
+    u32 k = 0;
+    while (k + 1 < n && all[k + 1] <= quarters) k++;  // (a file may have one that isn't among them)
+    return all[(k + n + by) % n];
 }
 std::vector<Menu::Row> Menu::rows() const {
     const Settings &c = o.controls;
@@ -54,6 +63,7 @@ std::vector<Menu::Row> Menu::rows() const {
                 add("Show resolution", on(o.show_size), R_RESOLUTION, 0, "The resolution the game is drawn at, under the frame rate.");
                 add("Show clocks and load", on(o.show_stats), R_STATS, 0, "The CPU's, the GPU's and the memory's clocks, and how busy each is, under the frame rate.");
             }
+            add("Volume", std::to_string(k_volumes[o.volume]) + "%", R_VOLUME, 0, "100% is as the game has it, and some games are low. More makes what's low louder, and what's already loud doesn't break.");
             if (std::popcount(began.languages) > 1)
                 add("Language", (language::has(began.languages, o.language - 1) ? "" : "Auto: ") + std::string(language::k_names[o.speaks(began.languages)]), R_LANGUAGE, 0,
                     "The one the game finds its console in, and speaks if it has it. Auto: this console's, or the nearest the game's own console had, or English. Some games have a menu of theirs for it instead.");
@@ -63,13 +73,15 @@ std::vector<Menu::Row> Menu::rows() const {
             break;
         case P_GRAPHICS: {
             static const char *const smaller[] = {"Off", "Down to 75%", "Down to 50%"}, *const slanted[] = {"Off", "4x", "16x"};
-            add("Resolution (handheld)", resolution(o.handheld, Options::usual(false)), R_HANDHELD, 0, "How many times the GameCube's 640x480 the game is drawn at with the console in your hands. Auto is 1x there.");
-            add("Resolution (docked)", resolution(o.docked, Options::usual(true)), R_DOCKED, 0, "How many times the GameCube's 640x480 the game is drawn at with the console in its dock. Auto is 2x there.");
+            add("Resolution (handheld)", resolution(o.handheld, Options::usual(false)), R_HANDHELD, 0, "How many times the GameCube's 640x480 the game is drawn at with the console in your hands. 1.5x has the lines of a 720p screen, and it's what Auto is there.");
+            add("Resolution (docked)", resolution(o.docked, Options::usual(true)), R_DOCKED, 0, "How many times the GameCube's 640x480 the game is drawn at with the console in its dock. 2.25x has the lines of a 1080p TV. Auto is 2x there.");
             add("Dynamic resolution", smaller[o.smaller], R_SMALLER, 0, "When the graphics chip can't keep up, scenes are drawn smaller, only as much as it takes, and the game keeps its speed. They're large again when there's time.");
+            static const char *const k_smooth[] = {"Off", "To 60", "Up to 120"};
             const Filter *f = filters::find(o.filter);
             add("Picture filter", f ? f->name : "None", R_FILTER, 0, f ? f->about.c_str() : "The picture as it is. A filter makes it look like another screen's, or drawn another way.");
-            add("Frames in between", on(o.between), R_BETWEEN, 0, "For games that draw 30 pictures a second: another one is made between each two, and they look smoother. Each is seen a little later. There are none while the console is late.");
+            add("Frames in between (experimental)", k_smooth[std::min(o.between, 2u)], R_BETWEEN, 0, "Pictures made between the game's own: one of 30 a second moves as one of 60. Up to 120 is for screens that have them. All is seen a little later, and some games go in jerks with it, however fast the console is.");
             add("Anisotropic filter", slanted[o.slanted], R_SLANTED, 0, "Floors, walls and roads seen from the side are blurred some way ahead. This takes more samples of them, and a little more of the graphics chip.");
+            if (cheats) add("Texture pack", cheats->pack ? on(o.pack) : "None", R_PACK, 0, cheats->pack ? "Its textures in place of the game's. The first time each is seen, the game's own is there for a moment." : "There's none for this game. They're the ones made for Dolphin, and go in the card's cachalote/Load/Textures, in a folder with the game's ID.");
             break;
         }
         case P_SCREENS: {
@@ -83,12 +95,12 @@ std::vector<Menu::Row> Menu::rows() const {
                     add(where[k], k_cafe_layouts[c.layout], R_CAFE, k, about[k]);
                     if (c.layout > 1) add("   The other way around", on(c.swapped), R_CAFE_SWAPPED, k, "Each one goes in the other's place.");
                 }
-                add("Next layout, in the game", asking == k_next ? "Press them now..." : c.next_screens ? together(c.next_screens) : "-", R_NEXT, 0, "Goes through the layouts while you play. Held for a while, the two pictures change places. One button, or several together: A, and then press them all.");
+                add("Next layout, in the game", asking == k_next ? "Press them now..." : c.next_screens ? together(c.next_screens) : "None", R_NEXT, 0, "Goes through the layouts while you play. Held for a while, the two pictures change places. One button, or several together: A, and then press them all.");
                 break;
             }
             if (const u32 n = advances()) {
                 add("Screen layout", screens::name(n, o.layout[n - 1]), R_LAYOUT, 0, "Where the game's picture and those of the Game Boy Advances go. There's another one for each number of them.");
-                add("Next layout, in the game", asking == k_next ? "Press them now..." : c.next_layout ? together(c.next_layout) : "-", R_NEXT, 0, "Goes through the layouts while you play, and says each one's name. One button, or several held together: A, and then press them all. The game doesn't get them then.");
+                add("Next layout, in the game", asking == k_next ? "Press them now..." : c.next_layout ? together(c.next_layout) : "None", R_NEXT, 0, "Goes through the layouts while you play, and says each one's name. One button, or several held together: A, and then press them all. The game doesn't get them then.");
                 add("The other way around", on(o.mirrored), R_MIRRORED, 0, "What's on the right goes on the left.");
                 add("Sound of the Game Boy Advances", on(!o.unheard), R_UNHEARD, 0, "Theirs, with the game's.");
             }
@@ -110,7 +122,12 @@ std::vector<Menu::Row> Menu::rows() const {
                 if (is == ADVANCE) add("   Its cartridge", o.cartridge[k].empty() ? "None" : cartridges::name(o.cartridge[k]), R_CARTRIDGE, (int)k, "With none, the game sends it what it has to run, which is what most do. A few look for a game of theirs in it: yours go in the card's cachalote/gba, or in roms/gba, as .gba.");
             }
             add("Who is which player", "press A", R_ARRANGE, 0, "The console's own screen, to connect controllers and put them in order: here a player's number is the console's.");
-            if (wii && !cafe) add("Sound of the Wii Remotes", on(!o.remotes_silent), R_REMOTES, 0, "A Wii Remote has a speaker, and games play some voices and effects there. They're heard with the rest of the game.");
+            static const char *const speaker[] = {"Heard and felt", "Off", "Heard", "Felt"};
+            if (wii && !cafe) add("Sound of the Wii Remotes", speaker[o.remotes], R_REMOTES, 0, "A Wii Remote has a speaker, and games play some voices and effects there. Heard: with the rest of the game. Felt: the controller hums them in the hand, by vibrating at their notes.");
+            add("Vibration", on(!o.still), R_MOTORS, 0, "Controllers vibrate when the game's do. (The sound of the Wii Remotes is apart.)");
+            add("Microphone", mic::k_sources[o.microphone], R_MIC, 0, cafe ? "The GamePad's, for the games that listen to it. Auto: a USB one, or the headset's in the console's jack, or the console's own if it has one. A button can blow into it: Buttons."
+                : wii ? "For the games to talk and to sing: they find the two that a Wii had, plugged in. Auto: a USB one, or the headset's in the console's jack, or the console's own if it has one. None: they're unplugged."
+                : "For the few games that came with one: it's in the second memory card slot. Auto: a USB one, or the headset's in the console's jack, or the console's own if it has one.");
             static const char *const held[] = {"Auto", "Upright", "Sideways"};
             add("A single Joy-Con is held", held[c.upright], R_UPRIGHT, 0, "Upright is as a remote, pointing at the screen. Sideways is as a small controller. Auto: upright for whoever has a Wii Remote that points, sideways for the rest.");
             if (wii) add("Of two Joy-Cons, the remote is", c.left_remote ? "The left one" : "The right one", R_LEFT, 0, "With both apart, one in each hand, one is the Wii Remote and the other the Nunchuk, and each feels its own shaking and turning. The buttons go with them.");
@@ -123,13 +140,19 @@ std::vector<Menu::Row> Menu::rows() const {
             if (wii || k_gba) add("Buttons of the", k == ADVANCE ? "Game Boy Advance" : k_kinds[k], R_KIND, 0, "Each kind of controller has its own, for whoever has that one.");
             add("Held as", one ? "A single Joy-Con" : "A full controller", R_HELD, 0, "A Joy-Con by itself has fewer buttons, so it has its own list.");
             const Actions a = actions(k);
-            for (u32 j = 0; j < a.count; j++) add(a.list[j].name, asking == (int)j ? "Press them now..." : c.map[k][one][j] ? names(c.map[k][one][j]) : "-", R_ACTION, (int)j,
+            for (u32 j = 0; j < a.count; j++) add(a.list[j].name, asking == (int)j ? "Press them now..." : c.map[k][one][j] ? names(c.map[k][one][j]) : "None", R_ACTION, (int)j,
                 !strcmp(a.list[j].key, "point") ? "To touch the GamePad's screen without a touch screen: while it's held, the right stick moves a finger there. Pressed and let go alone, it's the button it is."
                 : !strcmp(a.list[j].key, "next") ? "With fewer controllers here than players: it goes on to play the Game Boy Advance nobody holds, and then comes back. A touch on a screen does it too."
+                : !strcmp(a.list[j].key, "stand") ? "While it's held, the remote stands with its front up, as some games ask of whoever wants something of them, and its buttons are those of the one that points."
+                : k == SIDEWAYS && !strcmp(a.list[j].key, "centre") ? "For whoever doesn't hold it flat. If the game asks where it points, it lifts the remote too, to the middle of the screen."
+                : !strcmp(a.list[j].key, "hold-push") ? "While it's held, the stick chosen below takes the remote back, away from the screen, and pushes it forward: a cue's stroke, say. It's as well the button it is."
+                : strstr(a.list[j].key, "-half") ? "The trigger down, but without its click, for games that look at how far it is: to throw water while running, for a lighter shield. The row below says how far. A GameCube controller's own triggers do it by themselves."
                 : !strcmp(a.list[j].key, "hold-swing") ? "While it's held, the stick chosen below swings the remote: a flick of it is a stroke. With no button for this, it always does." : "Any of these does it. To choose them: A, and then press them all together.");
+            if (k == GAMECUBE) add("   How far that is", std::to_string(c.half) + "%", R_HALF, 0, "Of the way to the click, for the two above.");
             const Sticks w = sticks(k);
             for (u32 j = 0; j < w.count; j++) add(w.list[j].name, k_sticks[c.stick[k][j]], R_STICK, (int)j,
-                k == SIDEWAYS && j ? "For games held sideways that ask for something to be pointed at: moving it, or touching the screen, lifts the remote for two seconds, with the buttons of the one that points." :
+                k == SIDEWAYS && j ? "For games held sideways that ask for something to be pointed at: moving it, or touching the screen, lifts the remote. It's back as soon as the cross is used, or in three seconds." :
+                !strcmp(w.list[j].key, "push") ? "Back, the remote goes away from the screen; forward, towards it. Moving a controller that feels it back and forth does it too." :
                 strcmp(w.list[j].key, "swing") ? "The stick that moves it." : "For games played by moving the remote, without moving anything: its front goes where the stick goes, down to the floor and up to the sky.");
             add("Every button back to its own", sure == R_KIND_USUAL ? "done" : "press A", R_KIND_USUAL, 0, "This controller's buttons and sticks go back to what they were at first.");
             break;
@@ -145,6 +168,39 @@ std::vector<Menu::Row> Menu::rows() const {
             add("How fast it points", std::to_string(c.speed) + "%", R_SPEED, 0, "More takes less moving.");
             break;
         }
+        case P_CHEATS: {
+            if (!cheats) { add("There are none", "", R_CODE, -1, "They're for games, and this isn't one."); break; }
+            const Search *const f = cheats->search;
+            if (searching && f) {
+                if (!f->on) {
+                    add("Kind of number", Search::k_types[f->type], R_S_TYPE, 0, "Lives, coins and energy are small numbers most often; points, large ones. Positions and speeds, and some games' energy, have decimals.");
+                    add("Value", number, R_S_NUMBER, 0, "The one you see in the game now.");
+                    add("Search for it", "press A", R_S_FIRST, 0, "Every place of the game's memory that has it. Then play on until it's another one, and come back here: there will be fewer each time.");
+                    add("Search without knowing it", "press A", R_S_ANY, 0, "For something with no number to see, as an energy bar: everything is kept as it is now, and next time you say whether it went up or down.");
+                    break;
+                }
+                add("Places found", std::to_string(f->found), R_S_NEW, 0, f->found > 40 ? "Play on until it changes, come back, and choose what has become of it: there will be fewer. A here begins another search." : "Below, with what each has now. A here begins another search.");
+                add("Value", number, R_S_NUMBER, 0, "The one you see in the game now.");
+                add("It's that value now", "press A", R_S_EQUAL, 0, "Those that have it stay.");
+                add("It has gone up", "press A", R_S_MORE, 0, "Since the last time you were asked. Those that have stay.");
+                add("It has gone down", "press A", R_S_LESS, 0, "Since the last time you were asked. Those that have stay.");
+                add("It has changed", "press A", R_S_CHANGED, 0, "Since the last time you were asked. Those that have stay.");
+                add("It's the same", "press A", R_S_SAME, 0, "Since the last time you were asked. Those that are stay.");
+                for (size_t k = 0; k < places.size(); k++) {
+                    char t[16];
+                    snprintf(t, sizeof t, "%08X", places[k]);
+                    add(t, (f->is_held(places[k]) ? "held   " : "") + Search::show(f->type, f->read(f->type, places[k])), R_PLACE, (int)k, "A writes another number there. X holds it at the one it has, whatever the game does. Y makes a cheat of it, for always. If the game goes wrong, it wasn't that one.");
+                }
+                break;
+            }
+            add("Cheats", on(o.cheats), R_CHEATS, 0, cheats->book.all.empty() ? "There are none for this game. They go in the card's cachalote/GameSettings, in the files Dolphin has them in, or in cachalote/codes, as lists of Gecko codes." : "All of them at once. Each keeps its own choice, below.");
+            if (f) add("Search the memory", "press A", R_SEARCH, 0, "To make a cheat: finds where the game keeps a number, as lives or coins, to change it or hold it.");
+            for (size_t k = 0; k < cheats->book.all.size(); k++) {
+                const codes::Code &x = cheats->book.all[k];
+                add(ui::plain_name(x.name, 40), x.wrong.empty() ? on(x.on) : "Can't be", R_CODE, (int)k, x.wrong.empty() ? x.about.c_str() : x.wrong.c_str());
+            }
+            break;
+        }
         case P_TOGETHER: {
             static const char *const link[] = {"Off", "Wi-Fi network", "Local wireless"};
             add("Share screens", link[o.link], R_LINK, 0, "Shows the game on another console that runs Toronja Link, which can play on it too.");
@@ -153,6 +209,9 @@ std::vector<Menu::Row> Menu::rows() const {
             break;
         }
         case P_ADVANCED:
+            add("Vertical sync", on(o.vsync), R_VSYNC, 0, "On: each picture is given its turn on the screen, and the game keeps in step with it. Off: the screen shows the last one there is, with nobody waiting. The answer to the buttons can be a little quicker, and the motion less even.");
+            if (cafe) break;
+            if (cheats) add("Save the game's textures", on(o.dump), R_DUMP, 0, "For who makes texture packs: each one that's seen is written on the card, in cachalote/Dump/Textures, with the name a pack has to give it.");
             add("Leave pictures out when late", on(o.skip), R_SKIP, 0, "When the console can't keep up, some pictures aren't drawn, and the game keeps its speed.");
             if (effects) add("Wait for new effects", on(o.patient), R_PATIENT, 0, "An effect takes a moment to be made the first time it's seen. Off: the game goes on, and it's missing for that moment. On: the game stops until it's there. They're kept for other times.");
             add("Exact colors", on(o.exact), R_EXACT, 0, "Off: colors are rounded only where it could be seen, which is much less work for the graphics chip. On: at each step, as the console's own does.");
@@ -167,6 +226,7 @@ const ui::Screen &Menu::screen() {
     for (const Row &x : r) {
         ui::Row to;
         to.label = x.name, to.value = x.value;
+        if (x.what == R_BETWEEN && o.between) to.colour = ui::S_WARN;
         if (asking >= 0 && (x.what == R_ACTION ? asking == x.which : x.what == R_NEXT)) to.colour = ui::S_WARN;
         s.rows.push_back(to);
     }
@@ -184,7 +244,7 @@ const ui::Screen &Menu::screen() {
     else {
         s.about.push_back({at->about});
         if (at->what == (docked ? R_DOCKED : R_HANDHELD)) s.about.push_back({"The one in use now: the console is " + std::string(docked ? "in its dock." : "in your hands."), ui::S_PICK});
-        if (at->what == R_BETWEEN && o.between) s.about.push_back({"Made frames can show graphical glitches: flicker, or parts out of place.", ui::S_WARN});
+        if (at->what == R_BETWEEN && o.between) s.about.insert(s.about.begin(), {o.vsync ? "Experimental: with jerks, flicker or parts out of place, put it at Off." : "None are made now: Vertical sync is off, in Advanced options.", ui::S_WARN});
         if (const Filter *f = at->what == R_FILTER ? filters::find(o.filter) : nullptr; f) {
             if (f->heavy) s.about.push_back({filters::warning(*f), ui::S_WARN});
             char t[96];
@@ -192,10 +252,16 @@ const ui::Screen &Menu::screen() {
         }
         const bool more = o.shape == Options::MORE;
         if (at->what == R_SHAPE && playing && !wii && alike && more != (shape == Options::MORE)) s.about.push_back({"With others, scenes are as wide as when they all started.", ui::S_WARN});
+        if (at->what == R_CODE && at->which >= 0) {
+            const codes::Code &x = cheats->book.all[at->which];
+            if (!o.cheats) s.about.push_back({"None is done while Cheats, above, is off.", ui::S_WARN});
+            else if (alike) s.about.push_back({"With others, none is done.", ui::S_WARN});
+            if (x.name.size() > 40) s.about.push_back({x.name, ui::S_PICK});
+        }
         if (late(at->what)) s.about.push_back({again ? "It counts from the game's next start. \"Start it again\", on the left, does that now." : "It counts from the game's next start. With others, it's the room's.", ui::S_WARN});
     }
-    const bool act = at && !at->value.compare(0, 5, "press");
-    s.help = asking >= 0 ? "Together, and let go" : !s.in_rows ? playing ? "A  OK      B  Back to the game" : "A  OK      B  Close" : at && (at->what == R_ACTION || at->what == R_NEXT) ? "A  Set   X  None   Y  As it comes   B  Back" : act ? "A  OK      B  Back" : "Left/Right  Change      B  Back";
+    const bool act = at && (!at->value.compare(0, 5, "press") || at->what == R_S_NUMBER || at->what == R_S_NEW);
+    s.help = asking >= 0 ? "Together, and let go" : !s.in_rows ? playing ? "A  OK      B  Back to the game" : "A  OK      B  Close" : at && (at->what == R_ACTION || at->what == R_NEXT) ? "A  Set   X  None   Y  As it comes   B  Back" : at && at->what == R_PLACE ? "A  Write   X  Hold   Y  Make a cheat   B  Back" : act ? "A  OK      B  Back" : "Left/Right  Change      B  Back";
     scroll.fit(s);
     return s;
 }
@@ -208,20 +274,34 @@ void Menu::change(const Row &r, int by) {
         case R_FPS: o.show_fps ^= 1; break;
         case R_RESOLUTION: o.show_size ^= 1; break;
         case R_STATS: o.show_stats ^= 1; break;
-        case R_HANDHELD: turn(o.handheld, by, 5); break;
-        case R_DOCKED: turn(o.docked, by, 5); break;
+        case R_HANDHELD: o.handheld = another_size(o.handheld, by); break;
+        case R_DOCKED: o.docked = another_size(o.docked, by); break;
         case R_FILTER: o.filter = filters::next(o.filter, by); break;
         case R_AROUND: o.around = around::next(o.around, by); break;
-        case R_BETWEEN: o.between ^= 1; break;
+        case R_BETWEEN: turn(o.between, by, 3); break;
         case R_SKIP: o.skip ^= 1; break;
         case R_PATIENT: o.patient ^= 1; break;
         case R_EXACT: o.exact ^= 1; break;
+        case R_VSYNC: o.vsync ^= 1; break;
         case R_SMALLER: turn(o.smaller, by, 3); break;
         case R_SLANTED: turn(o.slanted, by, 3); break;
         case R_LAYOUT: if (const u32 n = advances()) turn(o.layout[n - 1], by, screens::count(n)); break;
         case R_MIRRORED: o.mirrored ^= 1; break;
         case R_UNHEARD: o.unheard ^= 1; break;
-        case R_REMOTES: o.remotes_silent ^= 1; break;
+        case R_REMOTES: {
+            static constexpr u32 k_order[] = {Options::BOTH, Options::HEARD, Options::FELT, Options::NOWHERE};
+            u32 is = std::find(k_order, k_order + 4, o.remotes) - k_order;
+            turn(is, by, 4), o.remotes = k_order[is];
+            break;
+        }
+        case R_MOTORS: o.still ^= 1; break;
+        case R_CHEATS: o.cheats ^= 1; break;
+        case R_PACK: if (cheats->pack) o.pack ^= 1; break;
+        case R_DUMP: o.dump ^= 1; break;
+        case R_CODE: if (r.which >= 0 && cheats->book.all[r.which].wrong.empty()) cheats->book.set(r.which, !cheats->book.all[r.which].on); break;
+        case R_S_TYPE: turn(cheats->search->type, by, Search::TYPES); break;
+        case R_MIC: turn(o.microphone, by, mic::SOURCES); break;
+        case R_VOLUME: turn(o.volume, by, std::size(k_volumes)); break;
         case R_SHAPE: {
             if (wii) { o.shape = o.wide(true) ? Options::NARROW : Options::USUAL; break; }
             int v = o.wide(false) ? o.shape - 1 : 0;
@@ -257,14 +337,73 @@ void Menu::change(const Row &r, int by) {
         } else if (wii) { int v = k; turn(v, by, ADVANCE), kind = (Kind)v; } else kind = k == ADVANCE ? GAMECUBE : ADVANCE; break;
         case R_HELD: one ^= 1; break;
         case R_STICK: turn(c.stick[k][r.which], by, 3); break;
+        case R_HALF: c.half = std::clamp((int)c.half + 10 * by, 10, 100); break;
     }
+}
+void Menu::go(const Place &p) {
+    s.section = p.section, s.item = p.item, s.in_rows = p.in_rows, searching = p.searching && cheats && cheats->search;
+    if (searching && cheats->search->on) look();
+}
+void Menu::look() { places = cheats->search->found <= 40 ? cheats->search->places(40) : std::vector<u32>(); }
+Menu::Asked Menu::keep(const Row &r, u32 down) {
+    Search &f = *cheats->search;
+    const auto ask_for = [&](const char *what, std::string now, int where, bool name) { return ask = what, text = std::move(now), typing = where, naming = name, TYPE; };
+    if (r.what == R_PLACE) {
+        const u32 at = places[r.which], v = f.read(f.type, at);
+        if (down & X) return f.hold(f.type, at, v, !f.is_held(at)), STAY;
+        if (down & Y) return ask_for("The cheat's name", "", r.which, true);
+        return down & A ? ask_for("The number to write", Search::show(f.type, v), r.which, false) : STAY;
+    }
+    if (!(down & A)) return STAY;
+    u32 v = 0;
+    const bool fine = Search::parse(f.type, number, v);
+    switch (r.what) {
+        case R_SEARCH: searching = true, s.item = 0; if (f.on) look(); return STAY;
+        case R_S_NUMBER: return ask_for("The number you see in the game", number, -1, false);
+        case R_S_NEW: f.end(), places.clear(), s.item = 0; return STAY;
+        case R_S_FIRST: case R_S_EQUAL:
+            if (!fine) return said = "\"" + number + "\" isn't a number of that kind.", STAY;
+            if (r.what == R_S_FIRST) f.begin(&v); else f.keep(Search::EQUAL, v);
+            break;
+        case R_S_ANY: f.begin(nullptr); break;
+        case R_S_CHANGED: f.keep(Search::CHANGED); break;
+        case R_S_SAME: f.keep(Search::SAME); break;
+        case R_S_MORE: f.keep(Search::MORE); break;
+        case R_S_LESS: f.keep(Search::LESS); break;
+    }
+    return look(), said = f.found ? "" : "There's none left: begin another search.", STAY;
+}
+void Menu::typed(const std::string &t) {
+    ask = nullptr, changed = true;
+    if (t.empty() || !cheats || !cheats->search) return;
+    Search &f = *cheats->search;
+    if (typing < 0) return void(number = t);
+    if (typing >= (int)places.size()) return;
+    const u32 at = places[typing], n = Search::size_of(f.type);
+    u32 v = f.read(f.type, at);
+    if (!naming) {
+        if (!Search::parse(f.type, t, v)) return void(said = "\"" + t + "\" isn't a number of that kind.");
+        f.write(f.type, at, v);
+        if (f.is_held(at)) f.hold(f.type, at, v, true);
+        return;
+    }
+    // as a Gecko code: the memory past the first 24 MB needs another beginning
+    codes::Code c;
+    c.name = t;
+    const u32 far = at & 0xFE000000, head = (n == 1 ? 0u : n == 2 ? 0x02000000u : 0x04000000u) | (at & 0x01FFFFFF);
+    if (far != 0x80000000) c.words = {0x42000000, far};
+    c.words.insert(c.words.end(), {head, v});
+    if (far != 0x80000000) c.words.insert(c.words.end(), {0xE0000000, 0x80008000});
+    f.hold(f.type, at, v, false);
+    said = cheats->book.keep(c) ? "It's among this game's cheats now, and on." : "It couldn't be written on the card.";
 }
 Menu::Asked Menu::press(const Row &r, u32 down) {
     Settings &c = o.controls;
     const int was = std::exchange(sure, -1);
+    if (r.what >= R_SEARCH && r.what != R_CODE && r.what != R_S_TYPE) return keep(r, down);
     if (r.what == R_ACTION && down & (X | Y)) {
         const Action &a = actions(shown()).list[r.which];
-        c.map[shown()][one][r.which] = down & X ? 0 : one ? a.single : a.full;
+        c.set(shown(), one, r.which, down & X ? 0 : one ? a.single : a.full);
     } else if (r.what == R_NEXT && down & (X | Y)) (cafe ? c.next_screens : c.next_layout) = down & X ? 0 : cafe ? L3 | R3 : R3;
     else if (down & A) switch (r.what) {
         case R_NEXT: asking = k_next, ready = false, most = waited = 0; break;
@@ -289,9 +428,10 @@ Menu::Asked Menu::keys(const Input &now) {
         else most |= held;
         if (!ready || (!most && waited < 400) || (most && held & most)) return STAY;
         if (most && asking == k_next) can_be_held(most) ? void((cafe ? o.controls.next_screens : o.controls.next_layout) = most) : void(said = "+ and - open these settings: with those, it takes another button too.");
-        else if (most) o.controls.map[shown()][one][asking] = most;
+        else if (most) o.controls.set(shown(), one, asking, most);
         return asking = -1, changed = true, STAY;
     }
+    if (playing && in.down & (PLUS | MINUS) && (in.held & (PLUS | MINUS)) == (PLUS | MINUS)) return CLOSE;  // (as it was opened)
     if (scroll.keys(in, s)) changed = true;
     u32 down = in.down;
     if (!(down & (A | B | X | Y | L | R | ZL | ZR)) && !in.moves && in.tap_x < 0) return STAY;
@@ -326,7 +466,8 @@ Menu::Asked Menu::keys(const Input &now) {
         if (down & B) return CLOSE;
         if (in.moves & (UP | DOWN)) s.section = (s.section + (in.moves & UP ? places - 1 : 1)) % places, s.item = 0;
         else if (s.section < (int)s.sections.size()) s.in_rows = down & A || in.moves & RIGHT, s.item = 0;
-    } else if (down & B) s.in_rows = false;
+    } else if (down & B && searching && s.section < (int)pages.size() && pages[s.section] == P_CHEATS) searching = false, s.item = 0;
+    else if (down & B) s.in_rows = false;
     else if (in.moves & (UP | DOWN)) s.item = (s.item + (in.moves & UP ? n - 1 : 1)) % n;
     else if (in.moves & (LEFT | RIGHT)) change(r[s.item], in.moves & RIGHT ? 1 : -1);
     return STAY;

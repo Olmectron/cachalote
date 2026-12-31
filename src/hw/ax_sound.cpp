@@ -2,6 +2,7 @@
 // block of parameters in memory; once a frame (5 ms on the GameCube, 3 ms on the Wii, at 32 kHz) the sound processor mixes them and
 // leaves the result in memory. The Wii's voices have more parts: a third effects bus, another filter, the remotes' speakers.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 
@@ -18,10 +19,12 @@ void set16(u8 *p, u32 word, u32 v) { p[2 * word] = v >> 8, p[2 * word + 1] = v; 
 // Where a voice's parts are, in 16 bit words
 // (`later`: how much further on what is after the volume is, and `far` the remotes' part. The Wii's early program has changes for each
 // millisecond, as the GameCube's, and a second one pole filter where the later one has a biquad)
-struct Places { u32 state, mix, mixes, updates, volume, parts, size; s32 later, far; };
-constexpr Places k_gc{7, 9, 9, 34, 50, 5, 244, 0, 0}, k_wii{8, 10, 12, 0, 53, 1, 320, 0, 0}, k_early{8, 10, 12, 41, 58, 3, 288, 5, -1};
+// `ears`: how much later each side hears it. `last`: what it left in each bus, for the program to take the sound down to nothing by itself
+// when it stops it
+struct Places { u32 state, mix, mixes, ears, updates, last, volume, parts, size; s32 later, far; };
+constexpr Places k_gc{7, 9, 9, 27, 34, 41, 50, 5, 244, 0, 0}, k_wii{8, 10, 12, 34, 0, 41, 53, 1, 320, 0, 0}, k_early{8, 10, 12, 34, 41, 46, 58, 3, 288, 5, -1};
 enum : u32 { P_LOOPS = 55, P_FORMAT = 56, P_LOOP = 57, P_END = 59, P_NOW = 61, P_COEFFICIENTS = 63, P_GAIN = 79, P_SCALE = 80, P_Y1 = 81, P_Y2 = 82, P_RATIO = 83,
-             P_PART = 85, P_LAST = 86, P_LOOP_SCALE = 90, P_LOOP_Y1 = 91, P_LOOP_Y2 = 92, P_LOW = 93, P_BIQUAD = 97, P_REMOTE = 107, P_REMOTE_MIX = 109 };
+             P_PART = 85, P_LAST = 86, P_LOOP_SCALE = 90, P_LOOP_Y1 = 91, P_LOOP_Y2 = 92, P_LOW = 93, P_BIQUAD = 97, P_REMOTE = 107, P_REMOTE_MIX = 109, P_REMOTE_LAST = 125 };
 constexpr u32 REMOTE = 18;  // samples a frame for the remotes' speakers, at 6 kHz
 // The buses, in the order of the GameCube's mix: left, right, then each effects bus' two, then the surrounds. Three by three here
 enum : u32 { L, R, S, AL, AR, AS, BL, BR, BS, CL, CR, CS, BUSES };
@@ -31,6 +34,7 @@ struct Mix {
     System &s;
     u32 n;  // samples in this frame
     const Places &p;
+    u32 kind;  // the GameCube's (Dsp::ax_voice)
     float bus[BUSES][MOST]{}, remote[4][REMOTE]{};
     bool ok(u32 a, u32 size) const { return a && s.is_ram(a, size); }
     // The effects' buffers and the kept ones: 32 bit samples
@@ -39,8 +43,9 @@ struct Mix {
         for (u32 k = 0; k < n; k++) put32(s.ram(to) + 4 * k, (u32)(s32)std::lrint(bus[b][k]));
     }
     void add(u32 b, u32 from, float gain) {
-        if (!ok(from, 4 * n)) return;
-        for (u32 k = 0; k < n; k++) bus[b][k] += (s32)be32(s.ram(from) + 4 * k) * gain;
+        if (!gain || !ok(from, 4 * n)) return;
+        // (24 bits of them count: the sound processor loses those over when it makes them 16, and what's never been written may have anything there)
+        for (u32 k = 0; k < n; k++) bus[b][k] += ((s32)(be32(s.ram(from) + 4 * k) << 8) >> 8) * gain;
     }
     void output(u32 surround, u32 both, float volume) {
         if (ok(surround, 4 * n)) leave(S, surround);
@@ -76,6 +81,7 @@ struct Reader {
             out = (format & 3) == 1 ? (s8)byte(now) : (s16)(byte(2 * now) << 8 | byte(2 * now + 1));
             static constexpr u8 shift[4] = {11, 0, 16, 11};
             out = fit((s32)((s64)out * gets(v, P_GAIN) >> shift[format >> 4 & 3]));
+            y2 = y1, y1 = out;
         }
         if (now++ >= end) {
             now = get32(v, P_LOOP);  // (also those that don't: a program's library leaves silence there, and knows by where a voice is that it ended)
@@ -94,7 +100,8 @@ void voice(Mix &m, u8 *v, u32 first, u32 count) {
     if (get16(v, p.state) != 1) return;
     u8 *const w = v + 2 * p.later, *const far = v + 2 * p.far;
     Reader r{s, w, get16(w, P_FORMAT), get32(w, P_NOW), get32(w, P_END), gets(w, P_Y1), gets(w, P_Y2), get16(v, p.state + 1) != 0};
-    // at the output's pace: a curve through four samples, or as they are
+    if (s.wii && !first) for (u32 b = 0; b < p.mixes; b++) set16(v, p.last + b, 0);  // (the GameCube's stay as they were)
+    // at the output's pace: a curve through four samples (between the two of the middle), a line between the last two, or as they are
     float x[MOST];
     const u32 kind = get16(v, 4);
     const u32 ratio = kind == 2 ? 0x10000 : get32(w, P_RATIO);
@@ -105,7 +112,7 @@ void voice(Mix &m, u8 *v, u32 first, u32 count) {
         part += ratio;
         for (; part >= 0x10000; part -= 0x10000) h[0] = h[1], h[1] = h[2], h[2] = h[3], h[3] = r.next();
         const float a = h[0], b = h[1], c = h[2], d = h[3], t = part / 65536.0f;
-        x[k] = kind == 2 ? d : kind == 1 ? b + (c - b) * t : b + 0.5f * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+        x[k] = kind == 2 ? d : kind == 1 ? c + (d - c) * t : b + 0.5f * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
     }
     for (u32 k = 0; k < 4; k++) set16(w, P_LAST + k, h[k]);
     set16(w, P_PART, part), put32(w + 2 * P_NOW, r.now), set16(w, P_Y1, r.y1), set16(w, P_Y2, r.y2);
@@ -115,7 +122,8 @@ void voice(Mix &m, u8 *v, u32 first, u32 count) {
     const s32 step = gets(v, p.volume + 1);
     for (u32 k = 0; k < count; k++) x[k] = std::clamp(x[k] * level / 32768, -32768.0f, 32767.0f), level = std::clamp(level + step, 0, 65535);
     set16(v, p.volume, level);
-    if (get16(w, P_LOW)) {  // a one pole low pass
+    const bool bits = m.kind >= 0xC4;
+    if (get16(w, P_LOW) && m.kind != 0xC0 && m.kind != 0xD0) {  // a one pole low pass
         float y = gets(w, P_LOW + 1);
         const float a = get16(w, P_LOW + 2) / 32768.0f, b = get16(w, P_LOW + 3) / 32768.0f;
         for (u32 k = 0; k < count; k++) x[k] = y = std::clamp(a * x[k] + b * y, -32768.0f, 32767.0f);
@@ -146,21 +154,47 @@ void voice(Mix &m, u8 *v, u32 first, u32 count) {
             for (u32 j = from; j < to; j++) y[k] += x[j] / (to - from);
         }
         for (u32 n = 0; n < 4; n++) {
+            if (!first) set16(far, P_REMOTE_LAST + n, 0);
             s32 to = get16(far, P_REMOTE_MIX + 4 * n);
             const s32 by = gets(far, P_REMOTE_MIX + 4 * n + 1);
             if (!to && !by) continue;
             for (u32 k = 0; k < all; k++) m.remote[n][at + k] += y[k] * to / 32768, to = std::clamp(to + by, 0, 65535);
-            set16(far, P_REMOTE_MIX + 4 * n, to);
+            set16(far, P_REMOTE_MIX + 4 * n, to), set16(far, P_REMOTE_LAST + n, (u16)fit((s32)(y[all - 1] * to / 32768)));
         }
     }
-    // into each bus with its own volume
+    // one side may hear it up to 32 samples later than the other: the last ones are kept
+    float early[2][MOST];
+    const float *side[3] = {x, x, x};
+    if (const u32 kept = get32(v, p.ears + 1); get16(v, p.ears) && m.ok(kept, 64)) {
+        float y[32 + MOST];
+        u8 *const old = s.ram(kept);
+        for (u32 k = 0; k < 32; k++) y[k] = gets(old, k);
+        std::copy_n(x, count, y + 32);
+        for (u32 e = 0; e < 2; e++) {
+            u32 at = get16(v, p.ears + 3 + e);
+            const u32 to = get16(v, p.ears + 5 + e);
+            for (u32 k = 0; k < count; k += 32) {
+                std::copy_n(y + k + std::min(at, 32u), std::min(32u, count - k), early[e] + k);
+                at += at < to ? 1 : at > to ? -1 : 0;
+            }
+            set16(v, p.ears + 3 + e, at), side[e] = early[e];
+        }
+        for (u32 k = 0; k < 32; k++) set16(old, k, (u16)(s32)y[count + k]);
+    }
+    // into each bus with its own volume (the voice says which ones, and which volumes move)
+    const u32 which = get16(v, 6), groups = p.mixes / 3;
+    static constexpr u16 on[9] = {1, 2, 0x10, 0x20, 0x200, 0x400, 0x1000, 4, 0x80}, moves[9] = {8, 8, 0x40, 0x40, 0x800, 0x800, 0x2000, 8, 0x100};
     for (u32 b = 0; b < p.mixes; b++) {
+        if (bits && !(which & on[b])) continue;
         s32 to = get16(v, p.mix + 2 * b);
-        const s32 by = gets(v, p.mix + 2 * b + 1);
+        const s32 by = bits && !(which & moves[b]) ? 0 : gets(v, p.mix + 2 * b + 1);
         if (!to && !by) continue;
-        float *o = m.bus[(s.wii ? k_wii_mix : k_gc_mix)[b]] + first;
-        for (u32 k = 0; k < count; k++) o[k] += x[k] * to / 32768, to = std::clamp(to + by, 0, 65535);
-        set16(v, p.mix + 2 * b, to);
+        const u32 bus = (s.wii ? k_wii_mix : k_gc_mix)[b];
+        const float *from = side[bus / 3 == 2 && bits && which & 0x4000 ? 2 : bus % 3];
+        float *o = m.bus[bus] + first, was = 0;
+        for (u32 k = 0; k < count; k++) o[k] += was = from[k] * to / 32768, to = std::clamp(to + by, 0, 65535);
+        if (by) set16(v, p.mix + 2 * b, to);
+        set16(v, p.last + bus % 3 * groups + bus / 3, (u16)fit((s32)was));
     }
 }
 
@@ -177,11 +211,39 @@ void quieter(Mix &m, u32 &now, s32 loud, u32 slow, u32 table) {
     for (u32 k = 0; k < m.n; k++) { const float by = be16(m.s.ram(ramp) + 2 * k) / 32768.0f; m.bus[L][k] *= by, m.bus[R][k] *= by; }
 }
 
+// What is behind, for a decoder to find it in two channels: what a voice has there, without its highest part, a different way in each.
+// Here is a filter of our own; the program's place for its state holds the last 128 samples
+void at_back(Mix &m, u32 kept, u32 from) {
+    static const auto curve = [] {
+        std::array<float, 128> c{};
+        float all = 0;
+        for (u32 k = 0; k < 128; k++) {
+            const float t = k - 63.5f, x = 3.14159265f * t * 14000 / 32000;
+            all += c[k] = std::sin(x) / x * (0.54f + 0.46f * std::cos(3.14159265f * t / 64));
+        }
+        for (float &x : c) x /= all;
+        return c;
+    }();
+    if (!m.ok(kept, 256) || !m.ok(from, 4 * m.n)) return;
+    float x[128 + MOST];
+    u8 *const old = m.s.ram(kept);
+    for (u32 k = 0; k < 128; k++) x[k] = gets(old, k);
+    for (u32 k = 0; k < m.n; k++) x[128 + k] = fit((s32)be32(m.s.ram(from) + 4 * k));
+    for (u32 k = 0; k < m.n; k++) {
+        float y = 0;
+        for (u32 j = 0; j < 128; j++) y += x[k + 1 + j] * curve[j];
+        m.bus[L][k] = y, m.bus[R][k] = -y, m.bus[S][k] = 0;
+    }
+    for (u32 k = 0; k < 128; k++) set16(old, k, (u16)(s32)x[m.n + k]);
+}
+
+std::vector<u32> *g_voices;  // (a test: which ones there were)
 void mix_voices(Mix &m, u32 at) {
     System &s = m.s;
     const Places &p = m.p;
     const u32 size = p.size;
     for (u32 n = 0; n < 256 && m.ok(at, size); n++) {
+        if (g_voices) g_voices->push_back(at);
         u8 *v = s.ram(at);
         static const bool tell = getenv("AXV");
         if (tell && s.frames % 40 == 0 && get16(v, s.wii ? k_wii.state : k_gc.state))
@@ -205,12 +267,30 @@ void mix_voices(Mix &m, u32 at) {
 }  // namespace
 
 void System::Dsp::ax_list(System &s, u32 at) {
-    Mix m{s, s.wii ? 96u : 160u, !s.wii ? k_gc : ax_early ? k_early : k_wii};
+    if (beside) {  // (a test)
+        static std::vector<u32> voices;
+        static bool again;
+        if (!std::exchange(again, !again)) {
+            voices.clear(), beside->list(s, at, list_size), g_voices = &voices;
+            ax_list(s, at), g_voices = nullptr;
+            return beside->done(s, at, list_size, voices, 2 * (s.wii ? ax_early ? k_early : k_wii : k_gc).size);
+        }
+    }
+    Mix m{s, s.wii ? 96u : 160u, !s.wii ? k_gc : ax_early ? k_early : k_wii, ax_voice};
     u32 left = list_size / 2, chain = 0;
     static const bool tell = getenv("AX");
     auto effects = [&](u32 to, u32 from, u32 first, float gain) {  // out to the program's effects, and what they made of the last ones in
         for (u32 k = 0; k < 3; k++) m.leave(first + k, to ? to + 4 * m.n * k : 0);
         for (u32 k = 0; k < 3; k++) m.add(L + k, from ? from + 4 * m.n * k : 0, gain);
+    };
+    auto begin = [&](u32 from) {  // from nothing, or from where what was stopped was, a step less each sample
+        if (!m.ok(from, 6 * m.p.mixes)) return;
+        const u8 *p = s.ram(from);
+        for (u32 b = 0; b < m.p.mixes; b++, p += 6) {
+            const s32 at = be32(p), by = (s16)be16(p + 4);
+            for (u32 k = 0; k < m.n; k++) m.bus[b][k] = at ? at + (s32)k * by : 0;
+        }
+        if (s.wii && m.ok(from, 120)) for (u32 n = 0; n < 4; n++) for (u32 k = 0; k < REMOTE; k++) m.remote[n][k] = be32(p + 12 * n) ? (s32)be32(p + 12 * n) + (s32)k * (s16)be16(p + 12 * n + 4) : 0;
     };
     while (left && s.is_ram(at, 2 * left)) {
         const u8 *p = s.ram(at) + 2;
@@ -227,13 +307,14 @@ void System::Dsp::ax_list(System &s, u32 at) {
             if (what > 5) what--;
         }
         // how many words follow each command
-        static constexpr u8 gc[20] = {2, 5, 2, 0, 4, 4, 2, 2, 10, 2, 2, 0, 0, 3, 4, 0, 4, 2, 4, 12}, wii[15] = {2, 2, 2, 2, 2, 5, 5, 5, 13, 13, 4, 5, 5, 8, 0};
+        static constexpr u8 gc[20] = {2, 5, 2, 0, 4, 4, 2, 2, 4, 2, 2, 0, 0, 3, 4, 0, 4, 2, 4, 12}, wii[15] = {2, 2, 2, 2, 2, 5, 5, 5, 13, 13, 4, 5, 5, 8, 0};
         if (what >= (s.wii ? 15u : 20u)) { if (tell) LOG("[ax] what's command %x?\n", what); return; }
         const u32 words = s.wii ? wii[what] : gc[what];
         if (words + 1 > left) return;
         left -= words + 1, at += 2 * (words + 1);
         auto a = [&](u32 word) { return get32(p, word); };
-        if (s.wii) switch (what) {
+        if (what == 0) begin(a(0));
+        else if (s.wii) switch (what) {
             case 1: case 2: m.add(L, a(0), what == 2 ? -1 : 1), m.add(R, a(0), 1); break;  // the last frame's surround, into both
             case 3: m.add(L, a(0), 1), m.add(R, a(0) + 4 * m.n, -1); break;
             case 4: mix_voices(m, a(0)); break;
@@ -252,7 +333,9 @@ void System::Dsp::ax_list(System &s, u32 at) {
                 break;
             case 0xE: return;
         } else switch (what) {
-            case 1: m.add(L, a(0), get16(p, 2) / 32768.0f), m.add(R, a(0) + 640, get16(p, 2) / 32768.0f), m.add(S, a(0) + 1280, get16(p, 2) / 32768.0f); break;
+            case 1:  // three channels kept before, into each group of buses
+                for (u32 g = 0; g < 3; g++) for (u32 k = 0; k < 3; k++) m.add(3 * g + k, a(0) + 640 * k, get16(p, 2 + g) / 32768.0f);
+                break;
             case 2: chain = a(0); break;
             case 3: mix_voices(m, chain); break;
             case 4: case 5: effects(a(0), a(2), what == 4 ? AL : BL, 1); break;
@@ -261,15 +344,16 @@ void System::Dsp::ax_list(System &s, u32 at) {
                 std::fill_n(m.bus[L], 3 * MOST, 0.0f);
                 m.add(L, a(0), what == 7 ? 1 : -1), m.add(R, a(0), 1);
                 break;
+            case 8: at_back(m, a(0), a(2)); break;
             case 9: for (u32 k = 0; k < 3; k++) m.add(L + k, a(0) + 640 * k, 1); break;
             case 0xD: at = a(0), left = get16(p, 2); break;  // the list goes on there
             case 0xE: m.output(a(0), a(2), 1); break;
             case 0xF: return;
-            case 0x10: for (u32 k = 0; k < 2; k++) m.leave(BL + k, a(0) + 640 * k), m.add(L + k, a(2) + 640 * k, 1); break;
+            case 0x10: for (u32 k = 0; k < 2; k++) m.leave(BL + k, a(0) + 640 * k), m.add(L + k, a(2) + 640 * k, k ? -1 : 1); break;  // (the right one the other way)
             case 0x12: quieter(m, ax_quiet, get16(p, 0), get16(p, 1), a(2)); break;
             case 0x13:
                 for (u32 k = 0; k < 3; k++) m.leave(AL + k, a(0) + 640 * k);
-                m.leave(BS, a(2)), m.add(L, a(4), 1), m.add(R, a(6), 1), m.add(L, a(8), 1), m.add(R, a(10), 1);
+                m.leave(BS, a(2)), m.add(L, a(4), 1), m.add(R, a(6), 1), m.add(BL, a(8), 1), m.add(BR, a(10), 1);
                 break;
         }
     }

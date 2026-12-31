@@ -11,5 +11,5 @@ Shot shot(const char *what, Shot::Place place, int w, int h, const u8 *data, u32
 // The largest pictures among an archive's textures (banner.h), with something to see and none clear all over
 std::vector<Shot> of_archive(const std::vector<u8> &archive, const char *what, size_t most);
 std::vector<Shot> of_disc(Disc &d, size_t most, const std::atomic<bool> &stop);  // those of its title's files, of the kinds many games have
-std::vector<Shot> of_saves(const std::string &folder, const Disc &d);  // a memory card's, or the Wii's storage
+std::vector<Shot> of_saves(const std::string &home, const Disc &d);  // a memory card's, or the Wii's storage
 }  // namespace icon

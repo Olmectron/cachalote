@@ -1,4 +1,4 @@
-// The PC's runner of Wii U programs, without a window: it's how this is worked on. cachalote-u GAME [fields=N] [save=folder] [shots=folder] [every=N] [keys=file]
+// The PC's runner of Wii U programs, without a window: it's how this is worked on. cachalote-u GAME [fields=N] [save=folder] [shots=folder] [every=N] [keys=FROM-TO:A+ZR,...]
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -143,9 +143,15 @@ static int join(const char *path, bool serve) {
 //   point X Y [FIELDS]: a finger on the television, for whoever has a remote. down X Y Z: how it's held (input/controls.h). amiibo FILE|off: a figure on the reader (figure_pc.h)
 // chip: the program that draws ends, and another takes its place, made anew; the game goes on. look: all that's drawn on, each a picture, and a text with each drawing
 // Nothing's drawn but for what's `seen` and a moment before a shot: the PC draws by its processor.
-template <class F> static void asked(const std::string &folder, F field) {
+static u32 keys_of(const std::string &names) {  // A+ZR
     static const struct { const char *name; u32 bit; } k_keys[] = {{"A", controls::A}, {"B", controls::B}, {"X", controls::X}, {"Y", controls::Y}, {"L", controls::L}, {"R", controls::R}, {"ZL", controls::ZL}, {"ZR", controls::ZR}, {"UP", controls::UP}, {"DOWN", controls::DOWN},
                                                                    {"LEFT", controls::LEFT}, {"RIGHT", controls::RIGHT}, {"PLUS", controls::PLUS}, {"MINUS", controls::MINUS}, {"L3", controls::L3}, {"R3", controls::R3}};
+    std::istringstream all(names);
+    u32 b = 0;
+    for (std::string one; std::getline(all, one, '+');) for (const auto &q : k_keys) if (one == q.name) b |= q.bit;
+    return b;
+}
+template <class F> static void asked(const std::string &folder, F field) {
     u32 who = 0;
     const auto go = [&](u32 k) { for (; k && !g_cafe.exited; k--) field(); };
     const auto seen = [&](bool on) { if (g_gpu_elsewhere) say(4, on, 0); };
@@ -169,9 +175,7 @@ template <class F> static void asked(const std::string &folder, F field) {
             if (what == "press") {
                 u32 k = 8;
                 s >> x >> k;
-                std::istringstream all(x);
-                for (std::string one; std::getline(all, one, '+');) for (const auto &q : k_keys) if (one == q.name) h.buttons |= q.bit;
-                go(k), h.buttons = 0, go(8);
+                h.buttons = keys_of(x), go(k), h.buttons = 0, go(8);
             }
             if (what == "left") s >> h.stick[0][0] >> h.stick[0][1];
             if (what == "right") s >> h.stick[1][0] >> h.stick[1][1];
@@ -267,8 +271,16 @@ int main(int n, char **v) {
     g_figure->put(o["amiibo"]);
     std::unique_ptr<amiibo::Reader> reader(g_amiibos = new amiibo::Reader(std::move(own)));
     reader->link(link.get()), g_players.hand[0].here = true;
+    // keys=FROM-TO:A+ZR,...: what the first player holds, by fields
+    struct Held { u32 from, to, buttons; };
+    std::vector<Held> held;
+    if (o.count("keys")) {
+        std::istringstream all(o["keys"]);
+        for (std::string one; std::getline(all, one, ',');) if (Held h{}; sscanf(one.c_str(), "%u-%u", &h.from, &h.to) == 2 && one.find(':') != std::string::npos) h.buttons = keys_of(one.substr(one.find(':') + 1)), held.push_back(h);
+    }
     const auto field = [&] {
         const u32 k = (u32)g_cafe.fields;
+        if (!held.empty()) { u32 b = 0; for (const Held &h : held) if (k >= h.from && k < h.to) b |= h.buttons; g_players.hand[0].buttons = b; }
         static bool looking;
         if (nfp_looking() != looking) looking = !looking, LOG("[amiibo] the program %s\n", looking ? "looks for a figure" : "doesn't look any more");
         run_until((g_quick ? 0 : from) + (u64)((k + 1) * (TICKS / 59.94)), threads == 1 ? 7 : 2), plat_lock(), g_cafe.fields++, g_players.next(g_controls), gx2_field(), nfp_field(), plat_unlock();

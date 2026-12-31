@@ -30,43 +30,75 @@ std::vector<std::string> Games::folders() const {
     }
     return v;
 }
+static void write_folders(const std::string &file, const std::vector<std::string> &v) {
+    if (FILE *f = fopen(file.c_str(), "w")) { for (const std::string &s : v) fprintf(f, "%s\n", s.c_str()); fclose(f); }
+}
+void Games::drop_folder(const std::string &path) const {
+    auto v = folders();
+    if (std::erase_if(v, [&](const std::string &s) { return s == path || s.starts_with(path + "/"); })) write_folders(home + "/folders.txt", v);
+}
 void Games::add_folder(const std::string &path) const {
     const auto v = folders();
     if (path == home + "/games" || std::find(v.begin(), v.end(), path) != v.end()) return;
     if (FILE *f = fopen((home + "/folders.txt").c_str(), "a")) fprintf(f, "%s\n", path.c_str()), fclose(f);
 }
 
-void Games::look() {
-    stop();
-    std::vector<Game> before;
+bool look_in(const std::string &folder, std::vector<places::Entry> &to, std::string &why) {
+    if (folder.starts_with("net:")) {
+        const std::string in = folder.size() > 5 ? folder.substr(5) : "";
+        if (in.empty()) for (const places::Where &w : places::book()) to.push_back({w.name, true, 0});
+        return in.empty() || !places::look(in, to, why);
+    }
+    DIR *d = opendir((folder + "/").c_str());
+    if (!d) return why = folder.starts_with("usb:") ? "no drive answered: is it plugged in?" : "it isn't there", false;
+    while (const dirent *e = readdir(d)) {
+        struct stat st{};
+        if (e->d_name[0] != '.') to.push_back({e->d_name, e->d_type == DT_DIR || (e->d_type != DT_REG && !stat((folder + "/" + e->d_name).c_str(), &st) && S_ISDIR(st.st_mode)), ~0ull});
+    }
+    return closedir(d), true;
+}
+// The games in a folder and in those inside it. False: it can't be looked in
+static bool games_in(const std::string &folder, u32 deep, std::vector<Game> &to, std::string &why, const std::atomic<bool> *stopping = nullptr) {
+    std::vector<places::Entry> all;
+    if (!look_in(folder, all, why)) return false;
+    std::vector<std::string> inside;
+    for (const places::Entry &e : all) {
+        if (stopping && *stopping) break;
+        const std::string &n = e.name, path = folder + "/" + n;
+        struct stat st{};
+        if (n.empty() || n[0] == '.') continue;
+        if (e.dir) { if (!is_cafe_folder(path)) { inside.push_back(path); continue; } }
+        else if (!is_game(n)) continue;
+        Game g;
+        g.path = path, g.file = short_name(n), g.name = g.file.substr(0, g.file.rfind('.')), g.program = ends(g.file, ".dol") || ends(g.file, ".elf");
+        if (ends(g.name, ".nkit")) g.name.resize(g.name.size() - 5);
+        g.cafe = e.dir || is_cafe_file(n), g.size = e.dir ? 0 : e.size != ~0ull ? e.size : !stat(path.c_str(), &st) ? st.st_size : 0;
+        if (g.cafe && !g.size) g.name = g.file;
+        if (ends(n, ".part0")) for (u32 k = 1; !stat((path.substr(0, path.size() - 1) + std::to_string(k)).c_str(), &st); k++) g.size += st.st_size;
+        to.push_back(std::move(g));
+    }
+    if (deep) for (const std::string &f : inside) if (!stopping || !*stopping) games_in(f, deep - 1, to, why, stopping);
+    return true;
+}
+void Games::look(bool wait) {
+    stop(), later.clear(), note.clear();
+    { std::lock_guard l(mutex); found.clear(); }
+    std::vector<Game> before, now;
+    std::string why;
     before.swap(all);
     for (Game &g : rest) before.push_back(std::move(g));
     rest.clear();
-    const auto in = [&](const auto &in, const std::string &folder, u32 deep) -> void {
-        DIR *d = opendir((folder + "/").c_str());
-        if (!d) return;
-        std::vector<std::string> inside;
-        while (const dirent *e = readdir(d)) {
-            const std::string n = e->d_name, path = folder + "/" + n;
-            struct stat st{};
-            if (n[0] == '.') continue;
-            if (e->d_type == DT_DIR || (e->d_type != DT_REG && !stat(path.c_str(), &st) && S_ISDIR(st.st_mode))) { if (!is_cafe_folder(path)) { inside.push_back(path); continue; } }
-            else if (!is_game(n)) continue;
-            if (std::any_of(all.begin(), all.end(), [&](const Game &g) { return g.path == path; })) continue;
-            Game g;
-            g.path = path, g.file = short_name(n), g.name = g.file.substr(0, g.file.rfind('.')), g.program = ends(g.file, ".dol") || ends(g.file, ".elf");
-            if (ends(g.name, ".nkit")) g.name.resize(g.name.size() - 5);
-            if (!stat(path.c_str(), &st)) g.cafe = S_ISDIR(st.st_mode) || is_cafe_file(n), g.size = S_ISDIR(st.st_mode) ? 0 : st.st_size;
-            if (g.cafe && !g.size) g.name = g.file;
-            if (ends(n, ".part0")) for (u32 k = 1; !stat((path.substr(0, path.size() - 1) + std::to_string(k)).c_str(), &st); k++) g.size += st.st_size;
-            for (Game &o : before) if (o.path == g.path && o.size == g.size && o.state == Game::KNOWN) { g = std::move(o); break; }
-            all.push_back(std::move(g));
-        }
-        closedir(d);
-        if (deep) for (const std::string &f : inside) in(in, f, deep - 1);
-    };
-    in(in, home + "/games", 1);
-    for (const std::string &f : folders()) in(in, f, 1);
+    games_in(home + "/games", 1, now, why);
+    for (const std::string &f : folders()) {
+        if (wait || !far(f)) { games_in(f, 1, now, why); continue; }
+        later.push_back(f);  // (what was there the last time, meanwhile)
+        for (Game &g : before) if (g.path.starts_with(f + "/")) now.push_back(std::move(g)), g.path.clear();
+    }
+    for (Game &g : now) {
+        if (std::any_of(all.begin(), all.end(), [&](const Game &o) { return o.path == g.path; })) continue;
+        for (Game &o : before) if (o.path == g.path && o.size == g.size && o.state == Game::KNOWN) { g = std::move(o); break; }
+        all.push_back(std::move(g));
+    }
     std::sort(all.begin(), all.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
     fold();
 }
@@ -82,7 +114,7 @@ void Games::fold() {
 }
 std::unique_ptr<Disc> Games::next_disc(const Disc &now) {
     std::unique_ptr<Disc> best;
-    if (all.empty()) look();
+    if (all.empty()) look(true);
     const auto after = [&](int n) { return (n - now.number + 255) % 255; };  // (after the last one, the first)
     for (const auto *in : {&all, &rest}) for (const Game &g : *in) {
         if (g.program || g.cafe || (g.state == Game::KNOWN && g.id != now.id)) continue;
@@ -156,14 +188,23 @@ void Games::read(const u16 *font) {
     if (thread.joinable()) return;
     std::vector<Game> todo;
     for (const Game &g : all) if (g.state == Game::UNKNOWN) todo.push_back(g);
-    if (todo.empty()) return;
+    if (todo.empty() && later.empty()) return;
     stopping = false, done = false;
-    thread = std::thread([this, font, todo = std::move(todo)]() mutable {
+    thread = std::thread([this, font, todo = std::move(todo), far = later, known = all]() mutable {
         plat_worker_starts();
         const auto give = [&](Game &&g, std::unique_ptr<WiiLayout> icon) { std::lock_guard l(mutex); found.push_back({std::move(g), std::move(icon)}); };
         for (Game &g : todo) if (!stopping && load(g)) give(std::move(g), nullptr), g.file.clear();  // first what's known: that's quick
+        for (const std::string &f : far) {
+            if (stopping) break;
+            Found a;
+            a.folder = f;
+            if (games_in(f, 1, a.in, a.why, &stopping)) a.why.clear();
+            for (Game &g : a.in) if (std::none_of(known.begin(), known.end(), [&](const Game &o) { return o.path == g.path && o.size == g.size && o.state == Game::KNOWN; })) load(g), todo.push_back(g);
+            if (!stopping) { std::lock_guard l(mutex); found.push_back(std::move(a)); }
+        }
         for (Game &g : todo) {
             if (stopping) break;
+            if (g.state == Game::KNOWN) continue;
             if (g.file.empty()) continue;
             std::unique_ptr<WiiLayout> icon;
             if (g.program) g.state = Game::KNOWN;
@@ -193,7 +234,8 @@ void Games::read(const u16 *font) {
 }
 void Games::stop() {
     if (!thread.joinable()) return;
-    stopping = true, thread.join(), stopping = false, done = true;
+    const int patience = places::g_patience.seconds.exchange(0);  // (nor is a server waited for)
+    stopping = true, thread.join(), stopping = false, done = true, places::g_patience.seconds = patience;
 }
 
 u64 picture_now(const Stage &stage, WiiLayout &l, float seen_width, float seen_height, u32 tw, u32 th, std::vector<u32> &p) {
@@ -235,6 +277,12 @@ bool Games::take(const Stage &stage) {
             f = std::move(found.front()), found.pop_front();
         }
         some = true;
+        if (!f.folder.empty()) {
+            if (!f.why.empty()) note = f.folder.substr(f.folder.starts_with("net:/") ? 5 : 0) + ": " + f.why;
+            for (auto *v : {&all, &rest}) std::erase_if(*v, [&](const Game &g) { return g.path.starts_with(f.folder + "/") && std::none_of(f.in.begin(), f.in.end(), [&](const Game &o) { return o.path == g.path && o.size == g.size; }); });
+            for (Game &g : f.in) if (std::none_of(all.begin(), all.end(), [&](const Game &o) { return o.path == g.path; }) && std::none_of(rest.begin(), rest.end(), [&](const Game &o) { return o.path == g.path; })) all.push_back(std::move(g));
+            continue;
+        }
         if (f.icon) f.g.picture = best_picture(stage, *f.icon), save(f.g), drawn++;  // (one each time: that's felt)
         for (Game &g : all) if (g.path == f.g.path) { g = std::move(f.g); break; }
     }

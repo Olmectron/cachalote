@@ -5,7 +5,7 @@
 #include "system.h"
 
 namespace {
-constexpr u32 k_first = 32, k_count = 95, k_cell = 24, k_across = 21, k_side = 512, k_head = 0x120, k_most = 0x3000;
+constexpr u32 k_first = 32, k_count = 224, k_cell = 24, k_across = 21, k_side = 512, k_head = 0x120, k_most = 0x3000;
 
 // Where nothing repeats, a byte as it is; where it does, how far back and how much
 std::vector<u8> pack(const std::vector<u8> &from) {
@@ -37,9 +37,68 @@ std::vector<u8> pack(const std::vector<u8> &from) {
     to.insert(to.end(), links.begin(), links.end()), to.insert(to.end(), bytes.begin(), bytes.end());
     return to;
 }
+// The chip has the letters of the languages of western Europe, in the order that came to be the usual one. This program's are in that of the oldest PCs, and
+// some capitals with an accent aren't among them: those are made of the capital, less tall, and the accent. `Mark`: what goes over a letter, or how it's made
+enum Mark : u8 { AS_IS, ACUTE, GRAVE, HAT, TILDE, DOTS, HOOK, BAR, SLASH, ROUND, SMALL, TWO, LOW, DOTTED, EURO };
+struct Made { u8 from; Mark mark = AS_IS; };
+constexpr Made k_made[128] = {
+    {'C', EURO}, {' '}, {','}, {0x9F}, {',', TWO}, {'.', DOTTED}, {'+'}, {0xD8}, {'^'}, {'%'}, {'S', HOOK}, {'<'}, {'O', TWO}, {' '}, {'Z', HOOK}, {' '},          // 80
+    {' '}, {'`'}, {'\''}, {'"'}, {'"'}, {0xF9}, {'-'}, {0xC4}, {'~'}, {'T', SMALL}, {'s', HOOK}, {'>'}, {'o', TWO}, {' '}, {'z', HOOK}, {'Y', DOTS},
+    {' '}, {0xAD}, {0x9B}, {0x9C}, {0x0F}, {0x9D}, {'|'}, {0x15}, {' ', DOTS}, {'C', ROUND}, {0xA6}, {0xAE}, {0xAA}, {'-'}, {'R', ROUND}, {' ', BAR},             // A0
+    {0xF8}, {0xF1}, {'2', SMALL}, {'3', SMALL}, {' ', ACUTE}, {0xE6}, {0x14}, {0xFA}, {',', LOW}, {'1', SMALL}, {0xA7}, {0xAF}, {0xAC}, {0xAB}, {0xAC}, {0xA8},
+    {'A', GRAVE}, {'A', ACUTE}, {'A', HAT}, {'A', TILDE}, {'A', DOTS}, {0x8F}, {0x92}, {0x80}, {'E', GRAVE}, {'E', ACUTE}, {'E', HAT}, {'E', DOTS}, {'I', GRAVE}, {'I', ACUTE}, {'I', HAT}, {'I', DOTS},
+    {'D', BAR}, {'N', TILDE}, {'O', GRAVE}, {'O', ACUTE}, {'O', HAT}, {'O', TILDE}, {'O', DOTS}, {'x'}, {'O', SLASH}, {'U', GRAVE}, {'U', ACUTE}, {'U', HAT}, {'U', DOTS}, {'Y', ACUTE}, {'b'}, {0xE1},
+    {'a', GRAVE}, {'a', ACUTE}, {'a', HAT}, {'a', TILDE}, {'a', DOTS}, {0x86}, {0x91}, {0x87}, {'e', GRAVE}, {'e', ACUTE}, {'e', HAT}, {'e', DOTS}, {'i', GRAVE}, {'i', ACUTE}, {'i', HAT}, {'i', DOTS},  // E0
+    {0xEB}, {'n', TILDE}, {'o', GRAVE}, {'o', ACUTE}, {'o', HAT}, {'o', TILDE}, {'o', DOTS}, {0xF6}, {'o', SLASH}, {'u', GRAVE}, {'u', ACUTE}, {'u', HAT}, {'u', DOTS}, {'y', ACUTE}, {'b'}, {'y', DOTS}};
+void letter(const u16 *letters, u32 code, u16 *to) {
+    const Made m = code < 128 ? Made{(u8)code} : k_made[code - 128];
+    const u16 *const g = letters + 16 * m.from;
+    std::copy(g, g + 16, to);
+    if (code == 127) return void(std::fill(to, to + 16, 0));
+    if (m.mark == AS_IS) return;
+    u32 all = 0;
+    for (u32 y = 0; y < 16; y++) all |= g[y];
+    const u32 left = all ? __builtin_clz(all << 16) : 0, right = all ? 16 - __builtin_ctz(all) : 8, middle = (left + right) / 2;
+    // (each of theirs is one of 8 by 8 with its points doubled)
+    const auto small = [&](u32 c, u32 x, u32 y) { for (u32 j = 0; j < 8; j++) for (u32 i = 0; i < 8; i++) if (letters[16 * c + 2 * j] >> (15 - 2 * i) & 1 && y + j < 16 && x + i < 16) to[y + j] |= 0x8000 >> (x + i); };
+    switch (m.mark) {
+    case BAR:
+        if (m.from == ' ') to[0] = to[1] = 0xFF00;
+        else to[6] |= 0xF000 >> left, to[7] |= 0xF000 >> left;
+        break;
+    case SLASH: for (u32 y = 0, top = m.from == 'o' ? 4 : 0; y < 14; y++) if (y >= top) to[y] |= 0xC000 >> (left + (13 - y) * (right - left - 2) / (13 - top)); break;
+    case ROUND: case SMALL:
+        std::fill(to, to + 16, 0);
+        if (m.mark == ROUND) for (s32 y = 0; y < 16; y++) for (s32 x = 0; x < 16; x++) if (const s32 d = (2 * x - 15) * (2 * x - 15) + (2 * y - 15) * (2 * y - 15); d <= 226 && d > 160) to[y] |= 0x8000 >> x;
+        small(m.from, m.mark == ROUND ? 5 : 0, m.mark == ROUND ? 5 : 0);
+        if (m.from == 'T') small('M', 8, 0);
+        break;
+    case TWO:  // two of them in one place, half as wide: an O and an E
+        if (m.from == ',') { for (u32 y = 0; y < 16; y++) to[y] |= to[y] >> 6; break; }
+        for (u32 y = 0; y < 16; y++) {
+            const u16 e = letters[16 * (m.from == 'O' ? 'E' : 'e') + y];
+            u16 row = 0;
+            for (u32 x = 0; x < 8; x++) row |= (g[y] >> (15 - 2 * x) & 1) << (15 - x) | (e >> (15 - 2 * x) & 1) << (8 - x);
+            to[y] = row;
+        }
+        break;
+    case LOW: break;
+    case DOTTED: for (u32 y = 0; y < 16; y++) to[y] = g[y] << left, to[y] |= to[y] >> 5 | to[y] >> 10; break;
+    case EURO: to[4] |= 0xFC00, to[5] |= 0xFC00, to[8] |= 0xFC00, to[9] |= 0xFC00; break;
+    default: {
+        static const u8 marks[][3] = {{0x0E, 0x1C, 0x38}, {0x70, 0x38, 0x1C}, {0x18, 0x3C, 0x66}, {0x76, 0xDC, 0}, {0x66, 0x66, 0}, {0x66, 0x3C, 0x18}};
+        if (m.from >= 'A' && m.from <= 'Z') for (u32 y = 0; y < 16; y++) to[y] = y < 4 || y > 14 ? 0 : g[(y - 4) * 14 / 11];
+        else std::fill(to, to + 4, 0);  // (an i's dot)
+        const s32 at = (s32)middle - 4;
+        for (u32 y = 0; y < 3; y++) to[y] |= at > 0 ? marks[m.mark - 1][y] << 8 >> at : marks[m.mark - 1][y] << 8 << -at;
+    }
+    }
+}
 }  // namespace
 
-std::vector<u8> rom_font(const u16 *letters) {
+// Most programs take a letter from its cell's left side on, as wide as it says it is. Some add half that width first, and then what their own cells of 16
+// have to spare, half on each side: 8 points in all, whatever the letter. For those each one is 9 from the left, and no more than 14 wide
+std::vector<u8> rom_font(const u16 *letters, bool further) {
     std::vector<u8> f(k_head + k_side * k_side / 4);
     const auto w = [&](u32 at, u16 v) { put16(&f[at], v); };
     w(2, k_first), w(4, k_first + k_count - 1), w(6, '?'), w(8, 20), w(10, 4), w(12, k_cell), w(14, k_cell), w(16, k_cell), w(18, k_cell);
@@ -47,16 +106,18 @@ std::vector<u8> rom_font(const u16 *letters) {
     put32(&f[36], k_head), put32(&f[40], k_side * k_side / 2);
     for (u32 k = 0; k < 4; k++) f[44 + k] = k * 0x55;  // (how bright each of the four levels is: both halves of it, for a point on the left or the right)
     for (u32 k = 0; k < k_count; k++) {
-        const u16 *g = letters + 16 * (k_first + k);
+        u16 g[16];
+        letter(letters, k_first + k, g);
         u32 all = 0;
         for (u32 j = 0; j < 16; j++) all |= g[j];
-        const u32 left = all ? __builtin_clz(all << 16) : 0, right = all ? 16 - __builtin_ctz(all) : 6;
-        f[0x30 + k] = std::min(k_cell, (right - left) * 3 / 2 + 3);
-        // 3 points for each 2 of the letter's: looked at in 16 places each
-        const auto lit = [&](u32 x, u32 y) { return x < 16 ? g[y] >> (15 - x) & 1 : 0; };
-        for (u32 y = 0; y < k_cell; y++) for (u32 x = 0; x < k_cell; x++) {
+        const s32 left = all ? __builtin_clz(all << 16) : 0, right = all ? 16 - __builtin_ctz(all) : 6;
+        // 3 points for each 2 of the letter's, looked at in 16 places each
+        const s32 from = further ? 9 : 0, wide = std::min((right - left) * 3 / 2, further ? 14 : 24);
+        f[0x30 + k] = std::min<s32>(k_cell, wide + 3 - further);
+        const auto lit = [&](s32 x, u32 y) { return x >= left && x < right ? g[y] >> (15 - x) & 1 : 0; };
+        for (u32 y = 0; y < k_cell; y++) for (s32 x = from; x < std::min<s32>(k_cell, from + wide); x++) {
             u32 in = 0;
-            for (u32 s = 0; s < 16; s++) in += lit(left + (8 * x + 2 * (s & 3) + 1) / 12, (8 * y + 2 * (s >> 2) + 1) / 12);
+            for (u32 s = 0; s < 16; s++) in += lit(left + (8 * (x - from) + 2 * (s & 3) + 1) * (right - left) / (8 * wide), (8 * y + 2 * (s >> 2) + 1) / 12);
             const u32 px = k % k_across * k_cell + x, py = k / k_across * k_cell + y;
             // tiles of 8 by 8
             const u32 at = (py / 8 * (k_side / 8) + px / 8) * 64 + py % 8 * 8 + px % 8;
@@ -64,7 +125,7 @@ std::vector<u8> rom_font(const u16 *letters) {
         }
     }
     std::vector<u8> p = pack(f);
-    LOG("[font] letters of our own: %zu bytes of %u\n", p.size(), k_most);
+    LOG("[font] letters of our own%s: %zu bytes of %u\n", further ? ", for a program that adds half their width" : "", p.size(), k_most);
     if (p.size() > k_most) p.clear();
     return p;
 }

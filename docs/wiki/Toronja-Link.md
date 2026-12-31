@@ -6,7 +6,7 @@ far from the television, or the same one in another room. There's one game, on o
 ## Step by step
 
 1. Copy `toronja-link.nro` to the other console's card, in `/switch`. It's in Cachalote's zip, in the `switch` folder: the Switch 2's is in its own.
-2. On the console with the game: **+ and − together**, *Multiplayer*, **Share screens**:
+2. On the console with the game: **+ and − together**, then **+**, *Multiplayer*, **Share screens**:
    - **Wi-Fi network**: both in the same router
    - **Local wireless**: from console to console, with no router. The Homebrew menu has to be open over the same Switch game on both
 3. On the other one, open Toronja Link. It finds this one by itself.

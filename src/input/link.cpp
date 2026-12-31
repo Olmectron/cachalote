@@ -26,7 +26,11 @@
 static bool g_sockets;
 bool switch_sockets() {
     if (g_sockets) return true;
-    const Result rc = socketInitializeDefault();
+    // (rooms large enough for games to come from the network: places/)
+    SocketInitConfig c = *socketGetDefaultInitConfig();
+    c.tcp_rx_buf_size = 0x40000, c.tcp_rx_buf_max_size = 0x200000, c.tcp_tx_buf_size = 0x20000, c.tcp_tx_buf_max_size = 0x80000;
+    Result rc = socketInitialize(&c);
+    if (R_FAILED(rc)) LOG("[net] the usual sockets: %08x\n", rc), rc = socketInitializeDefault();
     if (R_FAILED(rc)) return LOG("[net] no sockets: %08x\n", rc), false;
     return g_sockets = true;
 }

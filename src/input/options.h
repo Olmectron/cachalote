@@ -7,19 +7,25 @@
 extern const char *const k_cafe_layouts[];
 struct Options {
     controls::Settings controls;
-    u32 handheld = 0, docked = 0;  // the frame buffer's size with the console in its player's hands and in its dock, 1 to 4 times the GameCube's; 0: as `scale` has it
-    static constexpr u32 usual(bool in_dock) { return in_dock ? 2 : 1; }
-    u32 scale(bool in_dock) const { const u32 s = in_dock ? docked : handheld; return s ? s : usual(in_dock); }
+    // the frame buffer's size with the console in its player's hands and in its dock, in quarters of a pixel for each of the GameCube's; 0: as `usual` has it.
+    // Among those to choose are the ones that a screen of 720 lines and one of 1080 have a line for each of
+    u32 handheld = 0, docked = 0;
+    static constexpr u32 SIZES[] = {0, 4, 6, 7, 8, 9, 10, 12, 16};
+    static constexpr u32 usual(bool in_dock) { return in_dock ? 8 : 6; }
+    u32 quarters(bool in_dock) const { const u32 q = in_dock ? docked : handheld; return q ? q : usual(in_dock); }
     u32 show_fps = 0, show_size = 0, show_stats = 0;  // front/readings.h
     u32 link = 0;                  // Toronja Link: 0 no, 1 by the network, 2 from console to console
-    u32 between = 0;               // pictures in between for programs that draw thirty a second
+    u32 between = 0;               // pictures in between: 1 up to sixty a second, 2 as many as the screen has times, a hundred and twenty
     u32 exact = 0;                 // colors rounded at each of the chip's stages, as it does (g_quick_colors: where they aren't)
     u32 patient = 0;               // the picture waits for effects that are new
     u32 skip = 0;                  // when it's late, pictures left out
     u32 smaller = 0;               // the scene, when the graphics chip can't keep up: down to 75% of its size, or to 50%
+    u32 cheats = 1;                // the game's codes that are on are done (mods/codes.h)
+    u32 vsync = 1;                 // each picture has its turn on the screen, and the program follows it. Without: the last one made is what's shown
+    u32 pack = 1, dump = 0;        // the game's textures are a pack's, if there's one for it; and its own are kept as files (mods/textures.h)
     u32 slanted = 0;               // textures seen at a slant: as the game has them, sharper, sharpest
     // for the renderer, in quarters of a pixel for each of the console's
-    u32 least(u32 scale) const { return smaller ? scale * (4 - std::min(smaller, 2u)) : 0; }
+    u32 least(u32 quarters) const { return smaller ? (quarters * (4 - std::min(smaller, 2u)) + 3) / 4 : 0; }
     u32 samples() const { return slanted ? slanted > 1 ? 16 : 4 : 1; }
     enum Shape : u32 { USUAL, NARROW, MORE, STRETCHED };
     u32 shape = USUAL;             // the picture's: a Wii's 16:9 and a GameCube's 4:3; both 4:3; 16:9 with more at the sides; as it is, but wide
@@ -34,7 +40,13 @@ struct Options {
     u32 layout[4]{};               // how they're seen, by how many there are (front/screens.h)
     u32 mirrored = 0, unheard = 0;
     JoyPlan plan(bool wii) const;
-    u32 remotes_silent = 0;        // the Wii Remotes' own speakers aren't heard
+    enum Speaker : u32 { BOTH, NOWHERE, HEARD, FELT };
+    u32 remotes = BOTH;            // the Wii Remotes' own speakers: in the television's sound, and by what the controllers do in the hands (feel.h)
+    bool remotes_heard() const { return remotes == BOTH || remotes == HEARD; }
+    bool remotes_felt() const { return remotes == BOTH || remotes == FELT; }
+    u32 still = 0;                 // the controllers' motors don't turn
+    u32 volume = 0;                // k_volumes (louder.h): 0, the game's own
+    u32 microphone = 0;            // where the games that listen to one hear: mic::Source
     // ---- a Wii U's two screens: how they're laid (k_cafe_layouts), and whether they change places. What's seen here; here too while Toronja Link has somebody; and there
     struct Screens { u32 layout = 0, swapped = 0; };
     static constexpr u32 CAFE_LAYOUTS = 7;

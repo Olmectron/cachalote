@@ -26,7 +26,7 @@ All of them are on the Switch's card.
 
 | File | What's in it | What for |
 |---|---|---|
-| `/cachalote/common.key` | The **Wii's** common key: 16 bytes, or 32 digits | Encrypted Wii discs, and what its shop sold (`.wad`) |
+| `/cachalote/common.key` ([or another name](#names-and-folders-that-work-too)) | The **Wii's** common key: 16 bytes, or 32 digits | Encrypted Wii discs, and what its shop sold (`.wad`, WiiWare and Virtual Console) |
 | `<image's name>.key`, beside the image | That disc's key: 16 bytes, or a text with 32 digits | That Wii U disc |
 | `common.key`, beside the image | The **Wii U's** common key: 16 bytes, or 32 digits | The Wii U discs in that folder |
 | `/cachalote/wiiu-keys.txt` | Text, a key in each line: the Wii U's common key and those of any number of discs | Every Wii U disc |
@@ -41,7 +41,23 @@ because it opens the disc.
 
 ## 1. The Wii's common key
 
-One for all the discs, and for the shop's titles. It goes in `/cachalote/common.key`: a file with its 16 bytes, or a text with their 32 digits.
+One for all the discs, and for the shop's titles. It goes in the card's folder `cachalote`, beside `games`:
+
+```
+/cachalote/common.key
+/cachalote/games/...
+```
+
+It's a file with its 16 bytes, or a text with their 32 digits. The `common-key.bin` that ShowMiiWads and other programs for `.wad` files have is that file: it works as
+it is, with its own name.
+
+### Names and folders that work too
+
+- **Names:** `common.key`, `common-key.bin`, or any other with *common* and *key* in it (also when Windows hides that it's called `common.key.bin`). `ckey.bin`,
+  `key.bin`, `keys.txt`. The copies of a console's keys too, whole: `otp.bin` and BootMii's `keys.bin`
+- **Folders:** `/cachalote`, `/cachalote/keys`, `/cachalote/games`, the card's own folder, `/switch`, `/switch/cachalote`, and the one the game is in
+
+If there are several files, all of them are tried: the right one is known because it opens the game.
 
 **Where it comes from:** a Wii of yours with the Homebrew Channel. Either of these programs copies the console's keys to its card:
 
@@ -50,7 +66,7 @@ One for all the discs, and for the shop's titles. It goes in `/cachalote/common.
 | [xyzzy](https://gamebrew.org/wiki/Xyzzy_Wii) | `/xyzzy/<console>/otp.bin`, and `keys.txt` with each key written | `otp.bin`: 16 bytes from 0x14 |
 | [BootMii](https://wiibrew.org/wiki/BootMii), when it makes a copy of the console's memory | `keys.bin` | 16 bytes from 0x114 (it's the same table, after 256 bytes of text) |
 
-To make the file on a PC, with PowerShell open in the folder that has `otp.bin`:
+Any of those files can be copied to `/cachalote` as it is. To have the key alone, on a PC, with PowerShell open in the folder that has `otp.bin`:
 
 ```powershell
 $b = [IO.File]::ReadAllBytes("$PWD\otp.bin"); [IO.File]::WriteAllBytes("$PWD\common.key", [byte[]]$b[0x14..0x23])
@@ -64,7 +80,7 @@ $b = [IO.File]::ReadAllBytes("$PWD\keys.bin"); [IO.File]::WriteAllBytes("$PWD\co
 
 **Without it:** make an `.rvz` of the disc with Dolphin (*Convert file*). It needs no key here, and takes less of the card. For a `.wad` there's no such way: it needs the key.
 
-Discs sold in Korea may be made with another common key, the Korean one. The file has room for one: for those, it has to be that one.
+Discs sold in Korea may be made with another common key, the Korean one. It goes in a file of its own, `korean.key` (or `kor-key.bin`), beside the other.
 
 ## 2. The Wii U's keys
 
@@ -128,7 +144,7 @@ If it's there for another program, it's the same one.
 
 | It says | It's that |
 |---|---|
-| *Wii discs are encrypted: a 16-byte file with your console's common key is needed* | There's no `/cachalote/common.key`, or it's neither the 16 bytes nor a text with their 32 digits |
+| *Wii discs are encrypted: a 16-byte file with your console's common key is needed* | There's no `/cachalote/common.key`, nor [any other that works](#names-and-folders-that-work-too), or it's neither the 16 bytes nor a text with their 32 digits |
 | *What the Wii's shop sold is encrypted...* | The same file, for a `.wad` |
 | *The common key given doesn't open this disc*, *this one* | The file has another key: the Wii U's, for example, or the disc is a Korean one |
 | *Wii U discs are encrypted: this one's own key is needed* | No key there opens this disc. The one of another region or revision of the same game doesn't |

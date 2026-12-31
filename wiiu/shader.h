@@ -33,3 +33,4 @@ struct PartKey {
 };
 void shader_textures(const Chip &c, PartKey &k);  // dims and kinds
 Shader translate_shader(const Chip &c, const PartKey &k);
+const char *shader_texts();  // which way of writing them this is

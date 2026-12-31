@@ -9,7 +9,7 @@
 namespace {
 constexpr u32 HEAD = 0x40, BLOCK_HEAD = 0x14;  // (before each block, as theirs: programs count on what's left)
 struct Heap {
-    enum { EXP, FRAME, UNIT } kind;
+    enum { EXP, FRAME, UNIT, BLOCKS } kind;
     u32 from, to;
     std::map<u32, u32> free, taken;  // where, bytes
     u32 low, high;                   // a frame's: what's left between them
@@ -155,14 +155,94 @@ u32 MEMAllocFromDefaultHeap(u32 size) { return heap_alloc(size, 0x40); }
 u32 MEMAllocFromDefaultHeapEx(u32 size, s32 align) { return heap_alloc(size, align); }
 void MEMFreeToDefaultHeap(u32 where) { heap_free(where); }
 
+// one that keeps nothing of its own among what it gives
+u32 MEMInitBlockHeap(u32 h, u32 from, u32 to, u32, u32, u32 flags) {
+    Heap &x = heaps[h] = {};
+    x.kind = Heap::BLOCKS, x.from = x.low = from, x.to = x.high = to, x.free[from] = to - from;
+    b32 *const p = at<b32>(h);
+    memset(p, 0, HEAD), p[0] = 0x424C4B48, p[6] = from, p[7] = to, p[12] = flags;
+    return h;
+}
+u32 blocks_take(Heap &x, std::map<u32, u32>::iterator f, u32 where, u32 size) {
+    const auto [from, bytes] = *f;
+    x.free.erase(f);
+    if (where > from) x.free[from] = where - from;
+    if (where + size < from + bytes) x.free[where + size] = from + bytes - where - size;
+    return x.taken[where] = size, where;
+}
+u32 MEMAllocFromBlockHeapAt(u32 h, u32 where, u32 size) {
+    Heap *x = heap(h);
+    if (!x || !size) return 0;
+    auto f = x->free.upper_bound(where);
+    return f == x->free.begin() || (--f, (u64)where + size > (u64)f->first + f->second) ? 0 : blocks_take(*x, f, where, size);
+}
+u32 MEMAllocFromBlockHeapEx(u32 h, u32 size, s32 align) {
+    Heap *x = heap(h);
+    const u32 a = std::max(4, std::abs(align));
+    size = up(std::max(size, 1u), 4);
+    if (!x) return 0;
+    if (align < 0) { for (auto f = x->free.end(); f != x->free.begin();) if (--f; f->second >= size) if (const u32 w = (f->first + f->second - size) & ~(a - 1); w >= f->first) return blocks_take(*x, f, w, size); }
+    else for (auto f = x->free.begin(); f != x->free.end(); ++f) if (const u32 w = up(f->first, a); (u64)w + size <= (u64)f->first + f->second) return blocks_take(*x, f, w, size);
+    return 0;
+}
+void MEMFreeToBlockHeap(u32 h, u32 where) {
+    Heap *x = heap(h);
+    if (!x || !x->taken.contains(where)) return;
+    u32 size = x->taken[where];
+    x->taken.erase(where);
+    if (const auto n = x->free.find(where + size); n != x->free.end()) size += n->second, x->free.erase(n);
+    auto p = x->free.lower_bound(where);
+    if (p != x->free.begin() && (--p, p->first + p->second == where)) p->second += size; else x->free[where] = size;
+}
+u32 MEMGetAllocatableSizeForBlockHeapEx(u32 h, s32 align) {
+    Heap *x = heap(h);
+    u32 most = 0;
+    if (x) for (const auto &[from, size] : x->free) if (const u32 w = up(from, std::max(4, std::abs(align))); w < from + size) most = std::max(most, from + size - w);
+    return most;
+}
+u32 MEMGetTotalFreeSizeForBlockHeap(u32 h) { Heap *x = heap(h); u32 n = 0; if (x) for (const auto &f : x->free) n += f.second; return n; }
+u32 MEMAddBlockHeapTracking(u32, u32, u32) { return 0; }
+u32 MEMGetTrackingLeftInBlockHeap(u32) { return 0x1000; }
+
+u32 MEMCalcHeapSizeForUnitHeap(u32 each, u32 count, s32 align) { const u32 a = std::max(4, align); return up(HEAD, a) + up(std::max(each, 4u), a) * count; }
+u32 MEMGetGroupIDForMBlockExpHeap(u32 where) { return at<b32>(where - BLOCK_HEAD)[2]; }
+u32 MEMCheckForMBlockExpHeap(u32 where, u32 h, u32) { Heap *x = heap(h); return x && x->taken.contains(where); }
+u32 MEMiIsEmptyExpHeap(u32 h) { Heap *x = heap(h); return x && x->taken.empty(); }
+u32 MEMiGetFreeStartForFrmHeap(u32 h) { Heap *x = heap(h); return x ? x->low : 0; }
+u32 MEMiGetFreeEndForFrmHeap(u32 h) { Heap *x = heap(h); return x ? x->high : 0; }
+u32 MEMFindParentHeap(u32 h) { u32 best = 0; for (const auto &[k, x] : heaps) if (k != h && h >= x.from && h < x.to && k > best) best = k; return best; }
+u32 MEMCreateUserHeapHandle(u32 a, u32 size) { return create(a, size, 0, Heap::FRAME); }
+u32 always_nothing() { return 0; }
+
+// lists of things that hold their own links
+struct List { b32 first, last; b16 count, link; };
+b32 *link_of(List *l, u32 x) { return at<b32>(x + l->link); }  // before, after
+void MEMInitList(List *l, u32 link) { l->first = l->last = 0, l->count = 0, l->link = link; }
+void put_between(List *l, u32 before, u32 x, u32 after) {
+    link_of(l, x)[0] = before, link_of(l, x)[1] = after;
+    (before ? link_of(l, before)[1] : l->first) = x, (after ? link_of(l, after)[0] : l->last) = x, l->count += 1;
+}
+void MEMAppendListObject(List *l, u32 x) { put_between(l, l->last, x, 0); }
+void MEMPrependListObject(List *l, u32 x) { put_between(l, 0, x, l->first); }
+void MEMInsertListObject(List *l, u32 before, u32 x) { put_between(l, before ? (u32)link_of(l, before)[0] : (u32)l->last, x, before); }
+void MEMRemoveListObject(List *l, u32 x) {
+    const u32 before = link_of(l, x)[0], after = link_of(l, x)[1];
+    (before ? link_of(l, before)[1] : l->first) = after, (after ? link_of(l, after)[0] : l->last) = before, l->count -= 1;
+    link_of(l, x)[0] = link_of(l, x)[1] = 0;
+}
+u32 MEMGetNextListObject(List *l, u32 x) { return x ? link_of(l, x)[1] : l->first; }
+u32 MEMGetPrevListObject(List *l, u32 x) { return x ? link_of(l, x)[0] : l->last; }
+u32 MEMGetNthListObject(List *l, u32 n) { u32 x = l->first; while (x && n--) x = link_of(l, x)[1]; return x; }
+
 struct Allocator { b32 functions, heap, a, b; };
-u32 via(u32 h, u32 size, s32 align) { Heap *x = heap(h); return !x ? 0 : x->kind == Heap::EXP ? exp_alloc(*x, size, align) : x->kind == Heap::FRAME ? MEMAllocFromFrmHeapEx(h, size, align) : MEMAllocFromUnitHeap(h); }
+u32 via(u32 h, u32 size, s32 align) { Heap *x = heap(h); return !x ? 0 : x->kind == Heap::EXP ? exp_alloc(*x, size, align) : x->kind == Heap::FRAME ? MEMAllocFromFrmHeapEx(h, size, align) : x->kind == Heap::BLOCKS ? MEMAllocFromBlockHeapEx(h, size, align) : MEMAllocFromUnitHeap(h); }
 u32 allocator_alloc(Allocator *a, u32 size) { return a->heap ? via(a->heap, size, (s32)a->a) : heap_alloc(size, (s32)a->a); }
 void allocator_free(Allocator *a, u32 where) {
     Heap *x = heap(a->heap);
     if (!a->heap) heap_free(where);
     else if (x && x->kind == Heap::EXP) exp_free(*x, where);
     else if (x && x->kind == Heap::UNIT) MEMFreeToUnitHeap(a->heap, where);
+    else if (x && x->kind == Heap::BLOCKS) MEMFreeToBlockHeap(a->heap, where);
 }
 void allocator(Allocator *a, u32 h, s32 align) {
     static u32 table;
@@ -184,6 +264,13 @@ const Export k_list[] = {
     OURS(MEMRecordStateForFrmHeap), OURS(MEMFreeByStateToFrmHeap), OURS(MEMAdjustFrmHeap), OURS(MEMResizeForMBlockFrmHeap), OURS(MEMCreateUnitHeapEx), OURS(MEMAllocFromUnitHeap),
     OURS(MEMFreeToUnitHeap), OURS(MEMCountFreeBlockForUnitHeap), NAMED("MEMDestroyUnitHeap", MEMDestroyExpHeap), OURS(MEMGetBaseHeapHandle), OURS(MEMSetBaseHeapHandle),
     OURS(MEMGetArena), OURS(MEMFindContainHeap), OURS(MEMInitAllocatorForDefaultHeap), OURS(MEMInitAllocatorForExpHeap), OURS(MEMInitAllocatorForFrmHeap),
+    OURS(MEMInitBlockHeap), NAMED("MEMDestroyBlockHeap", MEMDestroyExpHeap), OURS(MEMAllocFromBlockHeapAt), OURS(MEMAllocFromBlockHeapEx), OURS(MEMFreeToBlockHeap),
+    OURS(MEMGetAllocatableSizeForBlockHeapEx), OURS(MEMGetTotalFreeSizeForBlockHeap), OURS(MEMAddBlockHeapTracking), OURS(MEMGetTrackingLeftInBlockHeap),
+    NAMED("MEMInitAllocatorForBlockHeap", MEMInitAllocatorForExpHeap), OURS(MEMCalcHeapSizeForUnitHeap), OURS(MEMGetGroupIDForMBlockExpHeap), OURS(MEMCheckForMBlockExpHeap), OURS(MEMiIsEmptyExpHeap),
+    OURS(MEMiGetFreeStartForFrmHeap), OURS(MEMiGetFreeEndForFrmHeap), OURS(MEMFindParentHeap), OURS(MEMCreateUserHeapHandle), NAMED("MEMSetFillValForHeap", always_nothing),
+    NAMED("MEMGetFillValForHeap", always_nothing), NAMED("MEMSetAllocModeForExpHeap", always_nothing), NAMED("MEMGetAllocModeForExpHeap", always_nothing), NAMED("MEMGetAllocDirForMBlockExpHeap", always_nothing),
+    NAMED("MEMUseMarginOfAlignmentForExpHeap", always_nothing), NAMED("MEMDumpHeap", always_nothing), NAMED("CoreInitDefaultHeap", always_nothing), OURS(MEMInitList), OURS(MEMAppendListObject),
+    OURS(MEMPrependListObject), OURS(MEMInsertListObject), OURS(MEMRemoveListObject), OURS(MEMGetNextListObject), OURS(MEMGetPrevListObject), OURS(MEMGetNthListObject),
     OURS(MEMInitAllocatorForUnitHeap), OURS(MEMAllocFromAllocator), OURS(MEMFreeToAllocator),
     {"MEMAllocFromDefaultHeap", ours<MEMAllocFromDefaultHeap>, 4, pointer_to<MEMAllocFromDefaultHeap, 0>},
     {"MEMAllocFromDefaultHeapEx", ours<MEMAllocFromDefaultHeapEx>, 4, pointer_to<MEMAllocFromDefaultHeapEx, 1>},

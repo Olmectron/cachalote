@@ -8,7 +8,7 @@
 
 #include "cpu.h"
 
-constexpr u32 k_translator = 5;  // raise it when the code made changes: what was kept on the card is made again
+constexpr u32 k_translator = 8;  // raise it when the code made changes: what was kept on the card is made again
 
 struct Code {
     u8 *rw = nullptr;       // the code's memory, to write
@@ -22,6 +22,7 @@ struct Code {
         u32 lo, hi; u32 host, host_size;
         std::vector<u32> words;  // the PowerPC code it was made from; none: it's of no use any more
         std::vector<std::pair<u32, u32>> doors;  // of one made before it was needed: where it can be gone into, and where that is in the host's. Nobody knows them until then
+        bool module = false;     // all the code of a part that was linked while the program runs (System::a_module)
     };
     std::vector<Unit> units;
     std::unordered_map<u32, std::vector<u32>> in_page;  // which of them have words in each page of the memory: programs say what changed a line at a time
@@ -41,6 +42,7 @@ struct Code {
     // What each GQR is given most often by the program, when that's a constant, and how often: pairs that go by it are turned into numbers in place,
     // having looked that it's so
     struct { u32 is = 0, times = 0; } usual[8];
+    u32 varies = 0;         // which of them the program also gives something it worked out: a scale for each model, most often
     struct Site { u32 at, away; };  // an access that may turn out not to be to memory, and what to do then: places in words
     std::vector<Site> sites;
     u32 sites_away = 0;     // those that did
@@ -50,7 +52,7 @@ struct Code {
 void code_init(Code &k, u8 *rw, u8 *rx, u32 cap);  // writes the fixed parts
 // Translates the words of [lo, hi), read from `mem` (the physical memory). `entries`: addresses inside that something may jump to by a
 // pointer. Addresses are effective ones. False: no room left.
-bool translate(Code &k, const u8 *mem, u32 lo, u32 hi, const std::vector<u32> &entries);
+bool translate(Code &k, const u8 *mem, u32 lo, u32 hi, const std::vector<u32> &entries, bool part = false);  // (part: others that aren't here call its functions)
 void code_forget(Code &k, u32 lo, u32 hi);  // these addresses' code isn't used again (it stays where it is)
 void code_drop(Code &k, Code::Unit &u);     // nor this unit's, made from what isn't there any more
 // The code from an address found only at run time: what direct branches reach from it, a few thousand instructions at most

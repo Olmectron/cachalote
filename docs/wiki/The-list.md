@@ -11,7 +11,7 @@ What's on the card, with each game's own picture and name. What the program look
 | **A**, or a touch | The chosen game's window; there, A starts it |
 | **X** | Its [settings](Settings.md) |
 | **A stick, pressed** | The next view |
-| **−** | The card's folders |
+| **−** | The card's folders, a USB drive's, and [the network's](USB-and-network.md) |
 | **Y** | The program's own settings |
 | **+** | Leave |
 
@@ -40,7 +40,7 @@ The same game twice, from two regions, has its region after its name. A game of 
 
 It looks in `/cachalote/games` and in the folders right inside it, and no deeper. To look somewhere else too, with nothing to copy again:
 
-1. **−** in the list. The card's folders are shown, and how many games each one has.
+1. **−** in the list. The card is there, a USB drive, and the places on the network; and in each one its folders, and how many games there are.
 2. **A** goes into one, **B** out of it.
 3. **X**: look for games in this one, from now on, and in the folders right inside it.
 
