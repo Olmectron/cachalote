@@ -45,6 +45,7 @@ Since 0.1.2, the one published before it.
 ### Speed
 
 - Nearly all GameCube and Wii games at their full speed at 2x, with the clocks a Switch has in the hands, those that didn't reach it before among them: [how fast](What-works.md#how-fast-switch)
+- On a Switch 2, games stayed at 35 to 40 pictures a second with time to spare. The zip of December 31 has a correction for it
 
 ### Wii U
 

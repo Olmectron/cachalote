@@ -145,9 +145,15 @@ struct Pace {
         // (what the program takes of a field, of the last ones)
         if (const Ticks took = now - began; began && took < 2 * field) busy += (took - busy) / 32;
         if (const Ticks took = (double)(now - began) - waited; began && took < 4 * field) work += (std::max(took, 0.0) - work) / 32;
-        const u64 begins = working ? place(number, now) : 0;
+        u64 begins = 0;
+        if (given_up) own_clock = std::max(own_clock + field, now - field), begins = own_clock > now ? (u64)own_clock : 0;
+        else if (working) begins = place(number, now);
+        trust(now, begins > now ? begins - now : 0);
         return began = std::max(begins, now), begins;
     }
+    // All of this is only to be there just in time. If a program that has time to spare goes slower for it, the screen isn't as it's taken to be (one that
+    // shows each picture when it comes says nothing of when the next one can be): fields begin by a clock of their own, then, sixty a second
+    std::atomic<bool> given_up = false;
     // What was measured since the last time it was asked: from a picture's beginning to the screen, in ticks; how many were late; and how many others were
     // before each
     struct Told { double held, before; u32 late; Ticks lead, guard, each, stray, ahead; };  // (stray: how far one of the screen's times was from where it was awaited)
@@ -160,6 +166,19 @@ struct Pace {
     }
 
 private:
+    void trust(Ticks now, Ticks wait) {
+        waits += wait;
+        if (++fields < 60) return;
+        const Ticks took = now - counted, own = took - waits;
+        const Ticks whole_of = fields * field;
+        // (or faster than it should. By much, two seconds in a row; by little, eight)
+        const bool spare_time = own < 0.9 * whole_of && chip < 0.9 * field, much = (took > 1.08 * whole_of && spare_time) || took < 0.94 * whole_of, little = took > 1.02 * whole_of && spare_time;
+        slower = working && counted && (much || little) ? slower + (much ? 4 : 1) : 0;
+        if (slower >= 8) given_up = true, own_clock = now;
+        counted = now, waits = 0, fields = 0;
+    }
+    Ticks own_clock = 0, counted = 0, waits = 0;  // the last two: sixty fields: since when, and how much of that they were made to wait here
+    u32 fields = 0, slower = 0;
     // The least a picture begins before its time, whatever the last ones needed: each one that's late is one less, and that's seen, so it's what the late ones
     // would have needed. It's given back little by little: when that's soon too much, twice the time goes by before the next try. One that takes half a field
     // more than most do is a load, and says nothing, nor do those behind it: unless there are eight a minute. A program that takes nearly all of a

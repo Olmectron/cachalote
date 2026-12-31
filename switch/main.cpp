@@ -242,7 +242,7 @@ static void stop_painter(Renderer *r) {
 
 // ---- the screen's times, for the pace (pace.h)
 #ifdef __SWITCH2__
-extern void (*g_screen_gives)(const GsvNativeSync &);  // src/gx/paint_dk.cpp
+extern u32 (*g_screen_gives)(const GsvNativeSync &);  // src/gx/paint_dk.cpp
 #endif
 namespace beat {
 std::unique_ptr<Pace> pace;
@@ -288,7 +288,11 @@ void start() {
     if (R_FAILED(rc = gsvSyncCreateEvent(&sync, slot, &event, true))) return gsvSyncFreeSlot(&sync, slot), gsvSyncClose(&sync), LOG("[pace] no event for the screen's times: %08x\n", rc);
     leventInit(&more, false, true), put = taken = 0;
     begin(), run(watch);
-    g_screen_gives = [](const GsvNativeSync &s) { given[put % 8] = s, put++, leventSignal(&more); };
+    g_screen_gives = [](const GsvNativeSync &s) {
+        const u32 there = put - taken;  // (one of them is the one on the screen)
+        given[put % 8] = s, put++, leventSignal(&more);
+        return there ? there - 1 : 0;
+    };
 }
 void stop() {
     if (!pace) return;
@@ -1142,6 +1146,7 @@ static std::string play(Chosen &chosen) {
             LOG("[speed] field %u: %.1f a second, %.2f ms of work each (worst %.1f, %llu over 16.6): sending graphics %.2f, waiting for their reader %.2f (%.2f here; %.1f times told late), who took %.2f, of it drawing %.2f, of it textures %.2f (%u KB read); waiting for the painter %.2f, who paints %.2f; the graphics chip %.2f (to the screen, the last one, %.2f); %u vertices; translating %.2f (%u); %u draws, %u copies, %.1f pictures a second, %.1f of them seen, %u reads back; %u programs, %u textures, %u MB of code, %u accesses in it not to memory, done %.0f times; showing at worst %.1f; sound dry %u times, %u dropped, waited for %.2f ms; looking for its waits %.2f (%.1f times, %u instructions, %.1f times known), %.0f%% of its time saved\n",
                 s.frames, 300e9 / armTicksToNs(ticks - since), each(busy), armTicksToNs(worst) / 1e6, (unsigned long long)late, each(p.walking), each(p.reader), each(last_wait), p.told_late / 300.0, each(p.graphics), each(p.drawing), each(p.textures), (u32)(p.hashed / 300 >> 10), each(r.waited - waited), each(painting - painted - std::min(painting - painted, g_showing.exchange(0))), (r.chip - chip) / 300e6, r.chip_showing / 1e6, p.vertices / 300, each(p.translating), p.translated,
                 p.draws / 300, p.copies / 300, p.pictures * 1e9 / armTicksToNs(ticks - since), (r.drawn - drawn) * 1e9 / armTicksToNs(ticks - since), p.peeks / 300, r.programs.load(), r.textures, s.code.size >> 20, s.code.sites_away, p.away / 300.0, armTicksToNs(g_longest.exchange(0)) / 1e6, sound::dry.exchange(0), sound::full.exchange(0), each(p.mixing), each(p.waits), p.tried / 300.0, p.stepped / 300, p.held / 300.0, p.saved / (3.0 * s.hz() / 60));
+            if (static bool told; beat::pace && beat::pace->given_up && !std::exchange(told, true)) LOG("[pace] by the screen's times the program goes slower than it can: it goes by a clock of its own\n");
             if (beat::pace && g_vsync) {
                 const Pace::Told t = beat::pace->told();
                 LOG("[pace] from the controllers to the screen: %.1f ms, %.2f pictures before; %u late; begins %.1f ms before (%.1f of guard, %.1f ahead), the screen's each %.3f, at most %.2f off\n", armTicksToNs(t.held) / 1e6, t.before, t.late,

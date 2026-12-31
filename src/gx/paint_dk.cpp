@@ -247,15 +247,13 @@ struct Image {
 u32 g_before;
 #ifdef __SWITCH2__
 }  // namespace
-void (*g_screen_gives)(const GsvNativeSync &);  // told of each picture sent: what's reached when the screen leaves it for the next one
+u32 (*g_screen_gives)(const GsvNativeSync &);  // told of each picture sent: what's reached when the screen leaves it for the next one. It says how many are before
 namespace {
 extern "C" Result __real_vi2PresentLayer(Vi2Layer *, u8, u32, const Vi2PresentOptions *, const Vi2Dependency *, u64 *, Vi2Dependency *);
 extern "C" Result __wrap_vi2PresentLayer(Vi2Layer *l, u8 slot, u32 image, const Vi2PresentOptions *o, const Vi2Dependency *made, u64 *slots, Vi2Dependency *given) {
-    static u32 most;
+    // (the slots that are free say less: the one on the screen has its own, and they're given back when the service gets to it)
     const Result r = __real_vi2PresentLayer(l, slot, image, o, made, slots, given);
-    const u32 n = R_SUCCEEDED(r) ? std::popcount(*slots) : 0;
-    most = std::max(most, n), g_before = most - n;
-    if (g_screen_gives && R_SUCCEEDED(r)) g_screen_gives(*given);
+    g_before = g_screen_gives && R_SUCCEEDED(r) ? g_screen_gives(*given) : 0;
     return r;
 }
 #else
@@ -1491,6 +1489,10 @@ struct DkPainter final : Painter {
             if (!screens[k].w) make_image(screens[k], SCREEN_W, SCREEN_H, 1, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_UsagePresent);
             shown[k] = &screens[k].img;
         }
+#ifdef __SWITCH2__
+        // (its own screen can wait for each picture, and does unless it's told not to: then its times are the program's, and the program goes by them)
+        LOG("[dk] the screen is asked to keep its own times: %08x\n", nwindowSetVrr((NWindow *)window, false));
+#endif
         DkSwapchainMaker w;
         dkSwapchainMakerDefaults(&w, dev, window, shown, n);
         if (!(chain = dkSwapchainCreate(&w))) return false;
