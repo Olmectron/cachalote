@@ -267,6 +267,8 @@ u32 System::paged(u32 a, bool write) {
     bool missing;
     u32 p = ppc_mapped(cpu, a, write, missing);
     if (missing && page_in(a, write)) p = ppc_mapped(cpu, a, write, missing);
+    if (const u32 at = p & PHYS & ~4095u; !missing && !paging && is_memory(at) && is_memory(at + 4095))
+        for (u32 k = 0; k <= (u32)write; k++) cpu.kept[k][a >> 12 & (Cpu::PAGES_KEPT - 1)] = {a >> 12, at};
     return p & PHYS;
 }
 bool System::page_in(u32 a, bool write) {
@@ -293,7 +295,7 @@ bool System::page_in(u32 a, bool write) {
     if (static u32 told = 0; !done && told++ < 8) LOG("[paged] the page of %08x didn't come: its handler was at %08x\n", a, cpu.pc);
     const s32 left = cpu.cycles;
     memcpy((void *)&cpu, kept, sizeof kept);
-    cpu.cycles = left, paging = false;
+    cpu.cycles = left, paging = false, cpu.forget_pages();
     if (left < 0) cut = true;  // (time went by, it isn't that the program waits)
     g_spent.paging += ticks_now() - t0, g_spent.paged++;
     return done;

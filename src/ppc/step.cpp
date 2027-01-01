@@ -142,7 +142,7 @@ void spr_set(Cpu &c, u32 n, u32 v) {
             if (v & 2) sys_locked_dma(c), c.spr[n] &= ~2u;
             return;
         case SPR_SDR1:
-            c.spr[n] = v;
+            c.spr[n] = v, c.forget_pages();
             if (v) sys_page_tables(c);
             return;
         case SPR_WPAR: c.spr[n] = v & ~31u; return sys_gather_reset(c);
@@ -367,9 +367,10 @@ bool op31(Cpu &c, Op &o) {
         case 146: c.msr = o.D(); sys_check_interrupts(c); return true;
         case 595: o.D() = c.sr[o.a() & 15]; return true;
         case 659: o.D() = c.sr[o.B() >> 28]; return true;
-        case 210: c.sr[o.a() & 15] = o.D(); return true;
-        case 242: c.sr[o.B() >> 28] = o.D(); return true;
-        case 306: case 370: return true;  // tlbie, tlbsync
+        case 210: c.sr[o.a() & 15] = o.D(), c.forget_pages(); return true;
+        case 242: c.sr[o.B() >> 28] = o.D(), c.forget_pages(); return true;
+        case 306: for (auto &k : c.kept) k[o.B() >> 12 & (c.PAGES_KEPT - 1)] = {}; return true;  // tlbie: all it may be in, whatever the rest of the address is
+        case 370: return true;  // tlbsync
         case 4: return true;  // tw: a trap nobody's program relies on here
         case 310: o.D() = load<u32>(c, ea); return true;   // eciwx, ecowx: never seen, as plain ones
         case 438: store<u32>(c, ea, o.D()); return true;

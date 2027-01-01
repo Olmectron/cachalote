@@ -127,7 +127,8 @@ Effects effects(I i) {
                 case 476: case 124: case 954: case 922: case 26: case 24: case 536: break;
                 case 23: case 55: case 87: case 119: case 279: case 311: case 343: case 375: case 151: case 183: case 215: case 247: case 407: case 439:
                 case 534: case 790: case 662: case 918: case 535: case 567: case 599: case 631: case 663: case 695: case 727: case 759: case 983: break;
-                case 1014: case 86: case 54: case 278: case 246: case 470: case 598: case 854: case 566: case 306: case 370: case 4: break;
+                case 1014: case 86: case 54: case 278: case 246: case 470: case 598: case 854: case 566: case 370: case 4: break;
+                case 306: if (HARDWARE) rare(); break;  // (tlbie: Cpu::kept)
                 case 83: break;
                 case 146: break;
                 case 339: {
@@ -2446,12 +2447,28 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     // Where accesses fault (Code::faults), one that did so once comes here for ever, and it may be a function that copies anything, or what
     // looks into a program's own pages: most of what it does later is to memory, which needs no call
     const auto memorys = [&](bool load, u32 s) {
-        if (!HARDWARE || !k.faults) return;
+        if (!HARDWARE) return;
+        const u32 turned = s == 3 ? REVX : s == 2 ? REV : REV16, v = load ? T0 : T1;
+        // one of the pages kept: the last byte's has to be that of the first one's place, so what's in two pages isn't found
+        const u32 plain = t.here();
+        t.e(tb(TBZ, T0, PAGED_BIT));
+        t.e(push2(14, 15));
+        t.e(ubfx(14, T0, 12, std::countr_zero(Cpu::PAGES_KEPT))), t.e(X | dp(ADD, 14, CTX, 14, LSL, 3)), t.e(ldrx(15, 14, OFF(kept) + (load ? 0 : sizeof(Cpu::kept[0]))));
+        if (s) t.e(add_imm(ADD, 14, T0, (1 << s) - 1));
+        t.e(dp(EOR, 14, 15, s ? 14 : T0, LSR, 12));
+        const u32 not_it = t.here();
+        t.e(CBNZ | 14);
+        t.e(lsrx(15, 15, 32)), t.e(bfxil(15, T0, 0, 12));
+        if (!load && s) t.e(rr(turned, T1, T1));
+        t.e(ls_idx(load, s, v, MEM, 15));
+        if (load && s) t.e(rr(turned, T0, T0));
+        t.e(pop2(14, 15)), t.e(RET);
+        t.patch(not_it, t.here()), t.e(pop2(14, 15));
+        const u32 page = t.here();
+        t.e(B_), t.patch(plain, t.here());
+        if (!k.faults) return t.patch(page, t.here());  // (the others were looked at before they came)
         const u32 hw = t.here();
         t.e(tb(TBNZ, T0, HW_BIT));
-        const u32 page = t.here();
-        t.e(tb(TBNZ, T0, PAGED_BIT));
-        const u32 turned = s == 3 ? REVX : s == 2 ? REV : REV16, v = load ? T0 : T1;
         t.e(logic_imm(AND, T0, T0, PHYS));
         if (!load && s) t.e(rr(turned, T1, T1));
         t.e(ls_idx(load, s, v, MEM, T0));

@@ -68,6 +68,9 @@ forgotten.
   it read zeros, so it loaded something twice, and looked for the second one for ever in a file that had it once. Translated code can't stop in the middle of an instruction, so the program's handler is run
   right there by the reference, to its end: the registers are put back, and the access is done again. It waits for the sound memory's copy with interrupts off, which is all that
   has to happen meanwhile, so the time that takes goes by at once: gone round one instruction at a time it was 3 to 4 ms for each page, and a second where a game brings 250 in a field. The tables' marks for pages read and written are kept too: by them it chooses the page that goes, and whether it has to be taken back. `dcbz` doesn't look at the tables
+- **The pages used last are kept** (`Cpu::kept`), as a processor keeps them: 64 that were read and 64 that were written, which the slow paths of translated code look in before they ask C++. Without them each access walked the
+  tables in C++, 0.16 us on a Switch: Prince of Persia moves lists of its own there by words as it loads, 4.9 million accesses in a field, and stood still for 0.8 s. They're forgotten as a processor's are (`tlbie`, which
+  translated code left out till then, and the segments' and tables' registers), and after each page brought
 
 - **What a loop keeps from one time round to the next.** Each block that's jumped to used to start with nothing known: which registers are floats, and that floating point may be used,
   was found again each time round. Now it's worked out for a whole range, from all the ways to each block (`State`), and a branch makes what's missing only on the way that's taken.

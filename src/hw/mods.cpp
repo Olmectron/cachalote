@@ -34,7 +34,7 @@ void System::Mods::call(u32 a) {
     }
     static bool told;
     if (s.cpu.pc != BACK && !std::exchange(told, true)) LOG("[codes] a function of theirs, at %08x, didn't come back: it was at %08x\n", a, s.cpu.pc);
-    s.cpu = was;
+    s.cpu = was, s.cpu.forget_pages();
 }
 
 void System::use_codes(const codes::Book &b, bool on) {

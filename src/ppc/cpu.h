@@ -39,6 +39,11 @@ struct alignas(16) Cpu {
     bool reserved;       // lwarx's reservation
     u32 reserved_word;   // the Wii U, where another processor may write there meanwhile: what was read
     u32 idle_skips;
+    // The pages of a program's own it used last, as a processor keeps them: those read, and those written (their mark is made the first time). Translated
+    // code looks here before it asks C++, which puts them. By the last bits of the page's number; 0: none
+    static constexpr u32 PAGES_KEPT = 64;
+    struct alignas(8) Page { u32 number, at; } kept[2][PAGES_KEPT];
+    void forget_pages() { for (auto &k : kept) for (Page &p : k) p = {}; }
 };
 
 constexpr u32 TB_CYCLES = 12;          // for each step of the time base, on both consoles
