@@ -616,10 +616,12 @@ int main(int argc, char **argv) {
     if (!letters.empty()) { if (FILE *f = fopen(letters.c_str(), "rb")) ui::g_font = fread(font.data(), 2, font.size(), f) == font.size() ? font.data() : nullptr, fclose(f); }
     std::unique_ptr<Link> other(linked ? new_link(false) : nullptr);
     if (gl && times != 1) s.gx->render->wants = [times, shown = 0u](u32 n) mutable { return shown += !n, Wish{(shown + n) * times, (float)times, times == std::floor(times)}; };
+#ifndef NO_GL
     if (gl && !film.empty()) g_seen = [&, at = 0u, n = 0u]() mutable {
         n = std::exchange(at, s.frames) == s.frames ? n + 1 : 0;
         if (filmed(at, 0)) png(out + "-" + std::to_string(at) + "-" + std::to_string(n) + ".png", g_rgb, W, H);
     };
+#endif
     if (gl) s.gx->render->timeless = true, s.gx->render->between = between, s.gx->render->hurry = hurry, s.gx->render->widen = widen, s.gx->render->sized(0, quarters), s.gx->render->slanted(slanted);
     if (gl && other) s.gx->render->share(other.get());
     static controls::Player who;
