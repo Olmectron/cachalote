@@ -12,6 +12,7 @@ namespace {
 struct Spot { std::string label, value, path; int place = -1; };  // place: of the book's; -2: one more
 enum { NEW_ONE = -2 };
 std::string seen(const std::string &path) {  // "net:/NAS/wii" -> "NAS/wii"
+    if (path.size() > 1 && path[1] == ':') return path;  // (a PC's)
     return path.starts_with("net:/") ? path.substr(5) : path.starts_with("usb:") ? "USB drive" + path.substr(4) : path.substr(path.find(':') + 1);
 }
 }  // namespace
@@ -34,7 +35,8 @@ bool Front::meanwhile(const std::string &title, const std::string &what, const s
 }
 
 void Front::browse() {
-    std::string where = host.drive || host.network ? "" : host.root, from;  // "": the places themselves; from: where it was gone up from
+    const bool several = host.drive || host.network || host.drives;
+    std::string where = several ? "" : host.root, from;  // "": the places themselves; from: where it was gone up from
     std::vector<Spot> v;
     std::string wrong;
     u32 images = 0;
@@ -45,7 +47,9 @@ void Front::browse() {
         if (again) {
             again = false, fresh = true, images = 0, v.clear(), wrong.clear();
             if (where.empty()) {
-                book = places::book(), v.push_back({"The card", "", host.root});
+                book = places::book();
+                if (!host.drives) v.push_back({"The card", "", host.root});
+                else for (const std::string &d : host.drives()) v.push_back({d, "", d});
                 if (host.drive) v.push_back({"USB drive", "", "usb:"});
                 if (host.network) {
                     for (size_t k = 0; k < book.size(); k++) v.push_back({book[k].name, (book[k].passing ? "for now, " : "") + std::string(book[k].kind == places::NXN ? "companion" : places::k_schemes[book[k].kind]) + ", " + (book[k].host == "auto" ? "the first that answers" : book[k].host), "net:/" + book[k].name, (int)k});
@@ -131,8 +135,8 @@ void Front::browse() {
         if (in.down & B) {
             const size_t cut = where.rfind('/');
             from = where;
-            if (where == host.root && !host.drive && !host.network) return;
-            where = where == host.root || cut == std::string::npos || (where.starts_with("net:/") && cut == 4) ? "" : where.substr(0, cut), again = true, here = 0;
+            if (where == host.root && !several) return;
+            where = where == host.root || (host.drives && where.size() == 2) || cut == std::string::npos || (where.starts_with("net:/") && cut == 4) ? "" : where.substr(0, cut), again = true, here = 0;
         }
     }
 }

@@ -95,6 +95,7 @@ struct Makers {
     void hurry() {  // until all those asked for are made
         { std::unique_lock l(mutex); if (going.empty()) return; }
         put(true);
+        const At at(THE_PAINTER, "waits for programs that are being made");
         if (HERE || !started) work();
         { std::unique_lock l(mutex); ended.wait(l, [&] { return going.empty(); }); }
         put(false);
@@ -103,6 +104,7 @@ struct Makers {
         if (!HERE) start();
         if (HERE || !started) return compile(vertex, text, out);
         Part p{vertex, 0, text, {}, true};
+        const At at(THE_PAINTER, "waits for a program");
         put(true);
         {
             std::unique_lock l(mutex);
@@ -266,7 +268,7 @@ extern "C" Result __wrap_bqQueueBuffer(Binder *b, s32 slot, const BqBufferInput 
 #endif
 
 struct DkPainter final : Painter {
-    static constexpr u32 SLOTS = 3, SCREENS = 4, PIECE = 2 << 20, IMAGES = 16384, SAMPLERS = 1024, SCREEN_W = 1920, SCREEN_H = 1080;
+    static constexpr u32 SLOTS = 3, SCREENS = 4, PIECE = 2 << 20, IMAGES = 16384, SAMPLERS = 4096, SCREEN_W = 1920, SCREEN_H = 1080;
     void *const window;
     const std::function<void()> before, after;
     DkDevice dev = nullptr;
@@ -338,7 +340,8 @@ struct DkPainter final : Painter {
     }
 
     // ---- vertices and indexes, written by those who read them from the commands where the chip then has them. In memory that goes through the caches, which
-    // are cleaned here: written past them, one copy more, five megabytes a picture took this thread seven milliseconds
+    // are cleaned here: written past them, one copy more, five megabytes a picture took this thread seven milliseconds. (Cleaned by them as they write, that
+    // was half a millisecond more: what costs is what goes to memory, not who sends it)
     struct Rows final : Store {
         Rows(DkPainter &p, u32 n) : painter(p), each(n) {}
         DkPainter &painter;
@@ -414,7 +417,8 @@ struct DkPainter final : Painter {
     }
     struct { u64 from, to; } stops[8]{};
     u32 stops_at = 0;
-    template <class F> void stopped(F f) {
+    template <class F> void stopped(const char *what, F f) {
+        const At at(THE_PAINTER, what);
         const u64 t0 = armGetSystemTick();
         f(), stops[stops_at++ % 8] = {t0, armGetSystemTick()}, stood += armGetSystemTick() - t0;
     }
@@ -640,21 +644,41 @@ struct DkPainter final : Painter {
         if (b.w) resize(c, b.w, b.h);
         bind_texture(b.unit, c, s);
     }
-    std::vector<u8> plain;
+    // One level's points, or some rows of them. They're made a few rows at a time, in memory that's quick, and from there they go where the chip reads them:
+    // that isn't, but for writing it all in order
+    void give(const DkImageView &v, const Packet &p, const Upload &u, const u8 *from, u32 y, u32 w, u32 h) {
+        static constexpr u32 FEW = 8;  // (rows of a block of any format, or of two)
+        alignas(64) static thread_local u8 some[4 * 1024 * FEW];
+        const Data d = room(4 * w * h, 64);
+        for (u32 k = 0; k < h; k += FEW) {
+            const u32 n = std::min(FEW, h - k);
+            decode_texture(some, from + texture_bytes(u.format, w, k), w, n, u.format, p.raw.data() + u.tlut, u.tlut_format);
+            memcpy(d.cpu + 4 * w * k, some, 4 * w * n);
+        }
+        const DkCopyBuf b = {d.gpu, 0, 0};
+        const DkImageRect r = {0, y, 0, w, h, 1};
+        dkCmdBufCopyBufferToImage(cmd, &b, &v, &r, 0);
+    }
     Image upload(const Packet &p, const Upload &u) {
         Image i;
+        if (u.rows) return i;  // (in its turn)
         make_image(i, u.width, u.height, u.levels, DkImageFormat_RGBA8_Unorm, u.over ? DkImageFlags_UsageRender : 0);
-        plain.resize(std::max<size_t>(plain.size(), 4 * u.width * u.height));
         const u8 *from = p.raw.data() + u.raw;
         DkImageView v = view(i);
         for (u32 l = 0; l < u.levels; l++) {
             const u32 w = std::max(1u, u.width >> l), h = std::max(1u, u.height >> l);
-            decode_texture(plain.data(), from, w, h, u.format, p.raw.data() + u.tlut, u.tlut_format);
             v.mipLevelOffset = l, v.mipLevelCount = 1;
-            fill(v, plain.data(), 4 * w, w, h);
+            give(v, p, u, from, 0, w, h);
             from += texture_bytes(u.format, w, h);
         }
         return i;
+    }
+    bool more_rows = false;  // (after others: what was drawn with the texture needn't be waited for again)
+    void upload_rows(const Packet &p, const Upload &u, bool more) {
+        if (u.id >= textures.size() || !textures[u.id]) return;
+        if (!more_rows) dkCmdBufBarrier(cmd, DkBarrier_Full, 0);
+        give(view(textures[u.id]), p, u, p.raw.data() + u.raw, u.y, u.width, u.rows);
+        if (more_rows = more; !more) dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
     }
     std::vector<u8> larger;  // the levels of those that came from a pack, 0 for the others
     Image replace(const Replaced &r) {
@@ -844,36 +868,8 @@ struct DkPainter final : Painter {
         return make_program(k);
     }
     ShaderKey want[2];  // the last draw's
-    // Whether what's drawn with a program that isn't made yet can be left out: it would be there again a moment later. Not if a copy of it stays, one to a
-    // place where there was none lately (a name or a face that's drawn once), or if the next picture is drawn over this one. A packet ends at a copy
-    // at the latest; when that one isn't in sight yet, what fills the picture is taken for the scene
-    // (faces are drawn by turns in one place, each once: that a place was copied to before says nothing, only that it is in picture after picture)
-    struct Often { u32 last = 0, run = 0; };  // the last picture, and how many before it
-    std::unordered_map<u32, Often> copied;    // by place
-    u32 pictures = 1;
-    static constexpr u32 OFTEN = 20;
-    bool cleared = false;    // the last picture was, once shown
+    Passing passing;
     bool waits = true;       // what's being painted needs its programs now
-    bool often(u32 to) { const auto o = copied.find(to); return o != copied.end() && o->second.run >= OFTEN && pictures - o->second.last <= 2; }
-    bool can_wait(const Packet &p) {
-        const Copied *c = p.copies.empty() ? p.next : &p.copies[0];
-        bool can = cleared;
-        if (c) can = c->shown ? c->clear && c->clear_color : often(c->to);
-        else for (const Draw &d : p.draws) {
-            const auto from = [&](u32 n) { return d.scissor[n] >> 12 & 0x7FF; };
-            can = can && d.fills && from(1) - from(0) > 480;
-        }
-        for (const Copied &x : p.copies) {
-            if (x.shown) {
-                cleared = x.clear && x.clear_color;
-                if (!(++pictures & 1023)) std::erase_if(copied, [&](const auto &o) { return pictures - o.second.last > 2; });
-                continue;
-            }
-            Often &o = copied[x.to];
-            if (o.last != pictures) o.run = pictures - o.last <= 2 ? o.run + 1 : 0, o.last = pictures;
-        }
-        return can;
-    }
     void remember(const std::string &path) {
         const std::string file = path.substr(0, path.rfind('/')) + (SORTS > 1 ? "/shaders2.bin" : "/shaders.bin");
         const u64 ours = fnv(uam_id(), strlen(uam_id()));
@@ -928,15 +924,31 @@ struct DkPainter final : Painter {
     // The draws' uniforms: one buffer, changed on the way from draw to draw
     static constexpr u32 CONSTANTS = (sizeof(Uniforms) + DK_UNIFORM_BUF_ALIGNMENT - 1) & ~(DK_UNIFORM_BUF_ALIGNMENT - 1);
     DkGpuAddr constants = 0;
-    Uniforms told_uniforms;
-    void change(u32 at, u32 n, const void *p) { dkCmdBufPushConstants(cmd, constants, CONSTANTS, at, n, p), memcpy((u8 *)&told_uniforms + at, p, n); }
+    Uniforms told_uniforms;                     // the last that were told whole, and which of their rows were told again since
+    u64 told_again[sizeof(Uniforms) / 16 / 64 + 1]{};
+    void change(u32 at, u32 n, const void *p) {
+        dkCmdBufPushConstants(cmd, constants, CONSTANTS, at, n, p);
+        for (u32 r = at / 16, end = (at + n + 15) / 16; r < end;) {
+            const u32 k = r % 64, rows = std::min(64 - k, end - r);
+            told_again[r / 64] |= ~0ull >> (64 - rows) << k, r += rows;
+        }
+    }
     void uniforms(const Uniforms &u) {
-        if (constants) return Changes::differ(u, told_uniforms, 0, sizeof u, [&](u32 at, u32 n) { change(at, n, (const u8 *)&u + at); });
+        if (constants) {
+            for (u32 w = 0; w < std::size(told_again); w++) for (u64 left = std::exchange(told_again[w], 0); left; left &= left - 1) {  // (what those are now isn't known)
+                u64 row[2];
+                const u32 at = 16 * (64 * w + std::countr_zero(left));
+                memcpy(row, (const u8 *)&u + at, 16), row[0] = ~row[0], memcpy((u8 *)&told_uniforms + at, row, 16);
+            }
+            Changes::differ(u, told_uniforms, 0, sizeof u, [&](u32 at, u32 n) { dkCmdBufPushConstants(cmd, constants, CONSTANTS, at, n, (const u8 *)&u + at); });
+            told_uniforms = u;
+            return;
+        }
         constants = dkMemBlockGetGpuAddr(block(CONSTANTS, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached));
-        change(0, sizeof u, &u);
+        change(0, sizeof u, &u), told_uniforms = u, memset(told_again, 0, sizeof told_again);
     }
     void masks(u32 m) { const DkColorWriteState s = {m}; dkCmdBufBindColorWriteState(cmd, &s); }
-    void cull(DkFace f) { DkRasterizerState s; dkRasterizerStateDefaults(&s), s.cullMode = f, dkCmdBufBindRasterizerState(cmd, &s); }
+    void cull(DkFace f, bool nearer = false) { DkRasterizerState s; dkRasterizerStateDefaults(&s), s.cullMode = f, s.depthClampEnable = nearer, dkCmdBufBindRasterizerState(cmd, &s); }
     void depth_state(bool test, u32 func, bool write) {
         DkDepthStencilState s;
         dkDepthStencilStateDefaults(&s);
@@ -1023,7 +1035,8 @@ struct DkPainter final : Painter {
         if (!drawing) drawing = true, targets(efb, &depth);
         scissor(d.scissor[0], d.scissor[1], d.scissor[2]);
         const u32 z = d.z, blend = d.blend, culled = d.mode ? 0 : d.gen >> 14 & 3;
-        tell_once(S_CULL, culled, [&] { cull(culled == 0 ? DkFace_None : culled == 1 ? DkFace_Back : DkFace_Front); });
+        const bool nearer = d.gen >> 30 & 1;  // (what's before the nearest plane is seen: paint.h)
+        tell_once(S_CULL, culled | nearer << 2, [&] { cull(culled == 0 ? DkFace_None : culled == 1 ? DkFace_Back : DkFace_Front, nearer); });
         const float scale = drawn_at().quarters / 4.0f, off = d.mode ? LINES_UP * scale : 0;
         if (d.mode) tell_once(S_THICK, d.mode << 8 | d.thick, [&] {
             const float thick = std::max(1.0f, d.thick * scale / 6);
@@ -1041,7 +1054,7 @@ struct DkPainter final : Painter {
         tell_once(S_UNIFORMS, 1, [&] { for (const DkStage s : {DkStage_Vertex, DkStage_Fragment}) dkCmdBufBindUniformBuffer(cmd, s, 0, constants, CONSTANTS); });
         tell_once(S_LAYOUT, d.mask, [&] { bind_layout(d.mask); });
         // (each draw's vertexes are bound where they start: a base for the indexes would stay for the draws after it, by a fault of deko3d's)
-        const DkBufExtents v = {place_of(p.vb, d.vb, d.vb_size), d.vb_size};
+        const DkBufExtents v = {place_of(p.rows_of(d), d.vb & ~Packet::OTHERS, d.vb_size), d.vb_size};
         dkCmdBufBindVtxBuffers(cmd, 0, &v, 1);
         dkCmdBufBindIdxBuffer(cmd, DkIdxFormat_Uint16, place_of(p.ib, d.ib, d.ib_count));
         static const DkPrimitive modes[3] = {DkPrimitive_Triangles, DkPrimitive_Lines, DkPrimitive_Points};
@@ -1063,7 +1076,7 @@ struct DkPainter final : Painter {
     }
 
     // ---- the frame buffer's copies, and what's shown
-    Program copy_program{}, show_program{}, mean_program{}, yuv_program{}, over_program{}, tile_program{};
+    Program copy_program{}, show_program{}, show_copy{}, mean_copy{}, yuv_program{}, over_program{}, tile_program{};
     bool note_whole = false;
     struct PassUniforms { float rect[4]; s32 mode[4]; };
     void pass(const Image &to, const Program &p, float x, float w, float h, float y = 0) {  // the whole of `to`, its state set here
@@ -1129,15 +1142,36 @@ struct DkPainter final : Painter {
         dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
     }
+    void goes_on(const Copied &c) {  // the picture that was just copied, in the frame buffer again and at its size of now
+        static constexpr float nothing[4]{};
+        forget(), targets(efb, nullptr), part_box(0, 0, EFB_W, EFB_H), dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, nothing);
+        const Image &t = copies[c.to];
+        if (!t) return;
+        const Part p = drawn_at();
+        const u32 x = p.at(c.x), y = p.at(c.y), w = p.at(c.w), h = p.at(c.h);
+        const PassUniforms u = {{0, 0, 1, 1}, {6}};
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+        pass(efb, copier(6), x, w, h, y), scissor_box(x, y, w, h), bind_texture(PASS_UNIT, t, sampler(0x80, NO_LIMIT, false));
+        dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, put(&u, sizeof u, DK_UNIFORM_BUF_ALIGNMENT), DK_UNIFORM_BUF_ALIGNMENT);
+        dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+        forget();
+    }
     void clear(const Copied &c, bool lent) {
-        if (const u32 q = size.top; all_clear(c) && EFB_W * q / 4 > efb.w) hold(q);
+        bool another = all_clear(c);
+        if (another) {
+            const u32 q = size.top;
+            const bool larger = EFB_W * q / 4 > efb.w;
+            if (larger) hold(q);
+            another = size.cleared() || larger;
+            if (another && !c.clear_color) goes_on(c);
+        }
         targets(efb, &depth);
-        if (all_clear(c) && size.cleared()) part_box(0, 0, EFB_W, EFB_H);
+        if (another) part_box(0, 0, EFB_W, EFB_H);
         else part_box(c.x, c.y, c.x + c.w, c.y + c.h);
         dkCmdBufClearColor(cmd, 0, (c.clear_color ? DkColorMask_RGB : 0) | (c.clear_alpha || lent ? DkColorMask_A : 0), c.color);
         if (c.clear_depth) depth_state(true, 7, true), dkCmdBufClearDepthStencil(cmd, true, c.z, 0, 0);
     }
-    Data read_back(const Image &from, u32 w, u32 h, const PassUniforms &u) {  // (through a picture that isn't compressed: the copier doesn't undo that)
+    Data read_out(const Image &from, u32 w, u32 h, const PassUniforms &u) {  // (through a picture that isn't compressed: the copier doesn't undo that)
         if (plain_target.w != w || plain_target.h != h) drop(plain_target), make_image(plain_target, w, h, 1, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender);
         copy_pass(plain_target, from, sampler(NEAREST, NO_LIMIT, false), u, w, h);
         const Data d = room(4 * w * h, 64);
@@ -1145,9 +1179,13 @@ struct DkPainter final : Painter {
         const DkImageRect r = {0, 0, 0, w, h, 1};
         const DkCopyBuf b = {d.gpu, 0, 0};
         dkCmdBufCopyImageToBuffer(cmd, &v, &r, &b, 0);
-        submit(), dkQueueWaitIdle(queue);
         return d;
     }
+    Data read_back(const Image &from, u32 w, u32 h, const PassUniforms &u) {
+        const Data d = read_out(from, w, h, u);
+        return submit(), dkQueueWaitIdle(queue), d;
+    }
+    std::vector<std::pair<const Look *, Data>> looks;  // those that come one after another are waited for once
     // Tiles of the frame buffer, each to its place in one picture, a point of that for each of the console's; and the rows they're in to memory, where they
     // stay. A point of the console's is drawn as `quarters` fourths of one here, and the first of them is what it's read from: at a whole number of
     // them its middle is asked for, and otherwise a place an eighth of a point inside it, which every such fraction leaves in the same point
@@ -1231,7 +1269,7 @@ struct DkPainter final : Painter {
         if (!shared.mem) shared.mem = block(4 * W * H, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached), make_image(shared.to, W, H, 1, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender);
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
         const u32 h = tall(s);
-        pass(shared.to, s.copy ? show_program : yuv_program, 0, W, h, (H - h) / 2);
+        pass(shared.to, s.copy ? show_copy : yuv_program, 0, W, h, (H - h) / 2);
         if (h < H) { const float dark[4] = {0, 0, 0, 1}; dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, dark); }
         bind_texture(PASS_UNIT, s.copy ? copies[s.addr] : yuv, sampler(s.copy ? LINEAR : NEAREST, NO_LIMIT, false)), dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
@@ -1242,13 +1280,20 @@ struct DkPainter final : Painter {
     }
     // ---- the filter: a program in place of the one that shows a copy
     Program filter_program{};
-    bool filter_made = false;
+    bool filter_made = false, brighter = false;
+    std::string filter_text;
     u32 shown_before = 0, last_shown = 0, number = 0;
     void filter(const std::string &text) {
-        filter_made = false;
+        filter_made = false, filter_text = text;
         if (text.empty()) return;
-        filter_program = {show_program.v, shader(false, k_filter_head + filter_shader(text))};
+        const std::string all = filter_shader(text);
+        filter_program = {show_program.v, shader(false, k_filter_head + (brighter ? brighter_shader(all) : all))};
         if (!(filter_made = filter_program.f->ok)) LOG("[filter] it can't be made: the picture stays as it is\n");
+    }
+    // Those that show a picture, as it is or brighter
+    void make_shown() {
+        const auto made = [&](const char *text) { return Program{show_program.v, shader(false, "layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n" + (brighter ? brighter_shader(text) : std::string(text)))}; };
+        show_copy = made(k_show_text), mean_copy = made(k_mean_text);
     }
     // ---- what's around the picture
     Surround around{};
@@ -1266,6 +1311,7 @@ struct DkPainter final : Painter {
         dkCmdBufBindBlendStates(cmd, 0, &b, 1), color_state(true);
     }
     void show(const Packet &p, const Shown &s) {
+        if (s.brighter != brighter) brighter = s.brighter, make_shown(), filter(std::string(filter_text));
         const bool plain_picture = !s.copy && s.height;
         if (plain_picture) {
             drop(yuv), make_image(yuv, s.width / 2, s.height, 1, DkImageFormat_RGBA8_Unorm, 0);
@@ -1290,7 +1336,7 @@ struct DkPainter final : Painter {
 #endif
         before();
         int n = 0;
-        stopped([&] { n = dkQueueAcquireImage(queue, chain); });
+        stopped("waits for a place on the screen", [&] { n = dkQueueAcquireImage(queue, chain); });
         after();
 #ifdef __SWITCH2__
         const Image &to = canvas;
@@ -1303,7 +1349,7 @@ struct DkPainter final : Painter {
         const bool changed = s.copy && filter_made && filtered(s, copies[s.addr].w, copies[s.addr].h, copies[s.addr].quarters);
         const bool larger = s.copy && 5 * copies[s.addr].w * s.part[2] >= 6 * s.w;
         const ::Place all = s.all();
-        pass(to, changed ? filter_program : larger ? mean_program : s.copy ? show_program : yuv_program, all.x, all.w, all.h, all.y);
+        pass(to, changed ? filter_program : larger ? mean_copy : s.copy ? show_copy : yuv_program, all.x, all.w, all.h, all.y);
         const float dark[4] = {0, 0, 0, 1};
         // Dark only where the picture won't be: writing the whole screen twice is time of the chip's memory
         const auto bare = [&](u32 x, u32 y, u32 w, u32 h) { if (w && h) scissor_box(x, y, w, h), dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, dark); };
@@ -1356,34 +1402,35 @@ struct DkPainter final : Painter {
         slots[slot].busy = true, submit(&slots[slot].fence);
         Sent sent = sent_now(s);
 #ifdef __SWITCH2__
-        before(), stopped([&] { dkQueuePresentImage(queue, chain, n); }), after();  // (there, this waits for the screen)
+        before(), stopped("gives the screen a picture", [&] { dkQueuePresentImage(queue, chain, n); }), after();  // (there, this waits for the screen)
 #else
         dkQueuePresentImage(queue, chain, n);
 #endif
         if (done && (s.began || s.items)) sent.before = g_before, done(sent);
         if (static bool said; !said && dkQueueIsInErrorState(queue)) said = true, LOG("[dk] the chip refused something\n");
 #ifdef __SWITCH2__
-        before(), stopped([&] { next_slot(); }), after();  // (or this: the chip waits for the screen's images itself, and this for the chip)
+        before(), stopped("waits for the chip", [&] { next_slot(); }), after();  // (or this: the chip waits for the screen's images itself, and this for the chip)
 #else
-        stopped([&] { next_slot(); });
+        stopped("waits for the chip", [&] { next_slot(); });
 #endif
     }
 
     void paint(const Packet &p) override {
         if (!ok) return;
-        waits = !can_wait(p) || patient || first;
+        waits = !passing.can_wait(p) || patient || first;
         use_store(p.vb), use_store(p.ib);
         prepare(p.keys, waits), first = false, write_new(false);
         for (u32 k = 0; k < 2; k++) if (!program[k] && want[k].n) program[k] = program_for(want[k]);  // (null only after it was wanted)
         if (!p.uploads.empty() || !p.replaced.empty()) {
             ready.clear(), theirs.clear();
             for (const Replaced &r : p.replaced) theirs.push_back(replace(r));
-            for (const Upload &u : p.uploads) ready.push_back(upload(p, u));
+            for (const Upload &u : p.uploads) ready.push_back(upload(p, u));  // (a texture's rows, at their place among the drawings)
             dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
         }
         for (const Op &o : p.ops) switch (o.kind) {
             case Op::UPLOAD: {
                 const u32 id = p.uploads[o.at].id;
+                if (p.uploads[o.at].rows) { upload_rows(p, p.uploads[o.at], &o != &p.ops.back() && (&o)[1].kind == Op::UPLOAD && p.uploads[(&o)[1].at].rows); break; }
                 if (textures.size() <= id) textures.resize(id + 64), texture_descs.resize(id + 64);
                 drop(textures[id]), textures[id] = ready[o.at], texture_descs[id] = ready[o.at].desc;
                 if (id < larger.size()) larger[id] = 0;
@@ -1430,8 +1477,12 @@ struct DkPainter final : Painter {
                 const Look &l = p.looks[o.at];
                 const Image &i = copies[l.addr];
                 if (!*l.w) *l.w = i.w, *l.h = i.h;
-                const u8 *d = read_back(i, *l.w, *l.h, {{0, 0, l.across, l.down}, {6}}).cpu;
-                l.to->assign(d, d + 4 * *l.w * *l.h);
+                if (!looks.empty()) dkCmdBufBarrier(cmd, DkBarrier_Full, 0);  // (the picture they all go through is done with)
+                looks.push_back({&l, read_out(i, *l.w, *l.h, {{0, 0, l.across, l.down}, {6}})});
+                if (&o != &p.ops.back() && (&o)[1].kind == Op::LOOK) break;
+                submit(), dkQueueWaitIdle(queue);
+                for (const auto &[of, d] : looks) of->to->assign(d.cpu, d.cpu + 4 * *of->w * *of->h);
+                looks.clear();
                 break;
             }
             case Op::FILTER: filter(p.texts[o.at]); break;
@@ -1444,7 +1495,7 @@ struct DkPainter final : Painter {
     static void error(void *, const char *where, DkResult r, const char *what) { LOG("[dk] %s: %d, %s\n", where, (int)r, what); }
     DkPainter(u32 quarters, void *screen, std::function<void()> b, std::function<void()> a) : window(screen), before(b), after(a) {
         by_changes = true;
-        size.start(quarters), writer.background = true, writer.waited = &not_waited;
+        size.start(quarters), writer.background = true, writer.waited = &not_waited, writer.who = THE_PAINTER;
         DkDeviceMaker m;
         dkDeviceMakerDefaults(&m);
         m.cbDebug = error, m.cbAlloc = ChipMemory::take, m.cbFree = ChipMemory::give, m.flags = DkDeviceFlags_DepthMinusOneToOne | DkDeviceFlags_OriginLowerLeft;  // (as OpenGL has them)
@@ -1504,11 +1555,11 @@ struct DkPainter final : Painter {
         // The frame buffer's formats when it's copied: as paint.cpp has it
         copy_program = {v, shader(false, copy_text("modes.x"))};
         show_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_show_text)};
-        mean_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_mean_text)};
+        make_shown();
         yuv_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_yuv_text)};
         over_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_over_text)};
         tile_program = {v, shader(false, std::string("layout(binding = 8) uniform sampler2D map;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 frag;\n") + k_tile_text)};
-        return v->ok && tile_program.f->ok && copy_program.f->ok && show_program.f->ok && mean_program.f->ok && yuv_program.f->ok && over_program.f->ok;
+        return v->ok && tile_program.f->ok && copy_program.f->ok && show_program.f->ok && mean_copy.f->ok && yuv_program.f->ok && over_program.f->ok;
     }
     ~DkPainter() override {
         take_made(), write_new(true), writer.finish();
@@ -1523,6 +1574,13 @@ struct DkPainter final : Painter {
     }
 };
 }  // namespace
+
+// The chip has stopped: what the system says of why (the library tells it: third_party/deko3d and drako3d, source/gpu_error.cpp). Nothing more is drawn after
+extern "C" void dk_gpu_error(const NvNotification *n, const NvError *e) {
+    LOG("[dk] the chip has stopped: status %u, info %x %x; %s (%u): %08x %08x %08x %08x %08x\n", n->status, n->info32, n->info16,
+        e->type == 1 ? "a page that isn't there (what, address, write if 2)" : e->type == 2 ? "a value it refuses (irq, method, data, value)" : e->type == 4 ? "it took too long" : "?", e->type,
+        e->info[0], e->info[1], e->info[2], e->info[3], e->info[4]);
+}
 
 Painter *new_dk_painter(u32 quarters, void *window, const std::function<void()> &before, const std::function<void()> &after) {
     auto p = std::make_unique<DkPainter>(quarters, window, before, after);

@@ -1,5 +1,4 @@
-// Files from the internet, for the covers (icon/cover.h). As Toronja Loader has them.
-#ifndef __SWITCH2__
+// Files from the internet, for the covers (icon/cover.h) and the newer versions of the program (net/update.h). As Toronja Loader has them.
 #include <switch.h>
 
 #include <fcntl.h>
@@ -32,12 +31,16 @@ bool online() {  // (what the console says, at once)
     u32 strength;
     const Result r = nifmGetInternetConnectionStatus(&type, &strength, &status);
     nifmExit();
-    return R_SUCCEEDED(r) && status == NifmInternetConnectionStatus_Connected;
+    const bool is = R_SUCCEEDED(r) && status == NifmInternetConnectionStatus_Connected;
+    if (R_FAILED(r)) LOG("[net] the console isn't on any network (%08x)\n", r);
+    else LOG("[net] the console is on a network by %s, %s (%d)\n", type == NifmInternetConnectionType_WiFi ? "Wi-Fi" : "cable", is ? "connected" : "not connected yet", (int)status);
+    return is;
 }
 
 // Files by https, by the console's own ssl service, which knows whom to trust
 struct Https final : icon::Net {
     bool made = false, ssl = false, context = false, open = false;
+    u32 sockets = 0;              // (they're closed again if nobody else has asked for them since)
     std::string host;
     int fd = -1;
     std::atomic<u32> looking{0};  // a name is being looked up: what cancels it
@@ -90,7 +93,7 @@ struct Https final : icon::Net {
         close();
         if (!made) {
             made = true;
-            if (!switch_sockets()) return why = "there are no sockets", false;
+            if (!switch_sockets(&sockets)) return why = "there are no sockets", false;
             Result r = sslInitialize(2);
             if (R_FAILED(r)) return why = failed("no ssl", r), false;
             ssl = true;
@@ -116,7 +119,11 @@ struct Https final : icon::Net {
         return true;
     }
     bool ask(const std::string &path, icon::HttpAnswer &a, std::string &why) {
-        const std::string q = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: Cachalote\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
+        std::string q = (as.empty() ? "GET " : "POST ") + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: Cachalote\r\nAccept: " + (as.empty() ? "*/*" : "application/json") + "\r\nConnection: keep-alive\r\n";
+        if (up_to) q += "Range: bytes=" + std::to_string(from) + "-" + std::to_string(up_to - 1) + "\r\n";
+        if (!pass.empty()) q += "Authorization: " + pass + "\r\n";
+        if (!as.empty()) q += "Content-Type: " + as + "\r\nContent-Length: " + std::to_string(posts.size()) + "\r\n";
+        q += "\r\n" + posts;
         for (size_t at = 0; at < q.size();) {
             u32 n = 0;
             if (!until("it couldn't be asked for", [&] { return sslConnectionWrite(&conn, q.data() + at, (u32)(q.size() - at), &n); }, why)) return false;
@@ -134,6 +141,7 @@ struct Https final : icon::Net {
         close();
         if (context) sslContextClose(&ctx);
         if (ssl) sslExit();
+        if (sockets) switch_sockets_close(sockets);
     }
     void stop() override {  // (a name being looked up doesn't ask)
         stopped = true;
@@ -142,22 +150,26 @@ struct Https final : icon::Net {
     // A server's files come over the same connection as long as it lets
     int get(const std::string &name, const std::string &path, std::string &body, std::string &why) override {
         const u64 began = now_ms();
-        for (int again = 0; again < 2; again++) {
-            const bool kept = host == name;
+        const std::string shown = path.substr(0, path.find('?'));  // (what comes after may be a pass)
+        int is = 0;
+        for (int again = 0; again < 2 && !is; again++) {
+            const bool kept = host == name && as.empty();  // (what's sent is never sent twice)
             icon::HttpAnswer a;
             if ((kept || start(name, why)) && ask(path, a, why)) {
-                LOG("[net] %d %s%s: %zu bytes, %d ms\n", a.status, name.c_str(), path.c_str(), a.body.size(), (int)(now_ms() - began));
+                LOG("[net] %d %s%s: %zu bytes, %d ms\n", a.status, name.c_str(), shown.c_str(), a.body.size(), (int)(now_ms() - began));
                 if (!a.keep) close();
-                return body.swap(a.body), a.status;
+                body.swap(a.body), moved = a.moved, is = a.status;
+                break;
             }
             close();
             if (!kept || stopped) break;  // (one that was kept may have been closed at the other end meanwhile: another, once)
         }
-        return LOG("[net] %s%s: %s\n", name.c_str(), path.c_str(), why.c_str()), 0;
+        if (!is) LOG("[net] %s%s: %s\n", name.c_str(), shown.c_str(), why.c_str());
+        from = up_to = 0, posts.clear(), as.clear(), pass.clear();
+        return is;
     }
 };
 
 }  // namespace
 
 std::unique_ptr<icon::Net> icon::new_net() { return online() ? std::make_unique<Https>() : nullptr; }
-#endif

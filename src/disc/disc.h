@@ -1,5 +1,6 @@
 // Discs: an image file read as the drive would, whatever its format; and what's on a disc.
 #pragma once
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@ struct Disc {
     struct Title { u32 high; std::vector<u8> list, ticket; };
     std::unique_ptr<Title> installed;
     virtual const std::vector<u8> *content(u32) { return nullptr; }  // (null: it isn't there, or can't be read)
+    virtual void begin() {}  // its program does: whatever is better read before it's asked for
 };
 
 // Opens an image: ISO/GCM, CISO, WBFS, RVZ (its Wii discs' data isn't encrypted), or a title to install (WAD). A Wii disc's data is encrypted with keys the user has to supply from their own console:
@@ -32,5 +34,6 @@ std::unique_ptr<Disc> open_disc(const std::string &path, const std::string &comm
 // What tells a disc from another: a sum of its header and its main program
 u64 disc_sum(Disc &d);
 
+std::array<u8, 20> sha1(const u8 *p, size_t size);
 // AES-128 in CBC mode, decrypting, for Wii partitions
 void aes_decrypt(const u8 key[16], u8 iv[16], const u8 *from, u8 *to, u32 n);

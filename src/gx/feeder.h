@@ -6,7 +6,7 @@
 #include "gx.h"
 
 struct Feeder {
-    explicit Feeder(System &s) : sys(s) { reader.quick = true, reader.starts = plat_reader_starts, reader.waited = &g_spent.reader, reader.part = vertices, reader.of = &s; }
+    explicit Feeder(System &s) : sys(s) { reader.quick = true, reader.starts = plat_reader_starts, reader.waited = &g_spent.reader, reader.part = vertices, reader.of = &s, reader.name = "waits for the reader"; }
     System &sys;
     Worker reader;                       // (without its `background` all is read at once)
     ~Feeder() { free(block); }

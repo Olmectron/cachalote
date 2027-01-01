@@ -27,9 +27,9 @@ if [ -n "$GBA" ]; then
 else
     OUT_OF() { echo $OUT/$(echo ${1%.cpp} | tr / _).o; }
 fi
-OURS="$(ls switch/*.cpp wiiu/about.cpp wiiu/zar.cpp wiiu/disc.cpp)"  # (of the Wii U, what the list says of its games: another program runs them, carried in this one's file)
+OURS="$(ls switch/*.cpp n64/*.cpp wiiu/about.cpp wiiu/zar.cpp wiiu/disc.cpp)"  # (of the Wii U, what the list says of its games: another program runs them, carried in this one's file)
 # (what consoles that play together must have alike: net/together.h)
-echo "extern const char k_build[]; const char k_build[] = \"$(cat src/common.h src/disc/* src/gx/* src/hw/* src/net/* src/ppc/* | cksum | tr ' ' -)\";" > $OUT/build_id.cpp
+echo "extern const char k_build[]; const char k_build[] = \"$(cat src/common.h src/disc/* src/gx/* src/hw/* src/net/* src/ppc/* n64/*.* | cksum | tr ' ' -)\";" > $OUT/build_id.cpp
 $CXX $FLAGS -c $OUT/build_id.cpp -o $OUT/build_id.o
 L=($OUT/build_id.o)
 for f in $THEIRS; do
@@ -38,7 +38,7 @@ for f in $THEIRS; do
 done | xargs -P ${JOBS:-4} -I{} sh -c '{}'
 for f in src/*/*.cpp $OURS; do
     o=$(OUT_OF $f); L+=($o)
-    if [ ! -e $o ] || [ -n "$(find src switch wiiu/*.h $f -newer $o \( -name '*.h' -o -path $f \))" ]; then echo "$CXX $FLAGS -c $f -o $o"; fi
+    if [ ! -e $o ] || [ -n "$(find src switch n64 wiiu/*.h $f -newer $o \( -name '*.h' -o -path $f \))" ]; then echo "$CXX $FLAGS -c $f -o $o"; fi
 done | xargs -P ${JOBS:-4} -I{} sh -c '{}'
 for f in src/*/*.cpp $OURS $THEIRS; do L+=($(OUT_OF $f)); done
 if [ $TARGET = switch2 ]; then LIBS="-Wl,--wrap=vi2PresentLayer $LIBS"; else LIBS="-Wl,--wrap=bqQueueBuffer,--wrap=viOpenDisplay $LIBS"; fi  # (how many pictures wait: src/gx/paint_dk.cpp; the screen: `beat` in switch/main.cpp)

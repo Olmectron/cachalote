@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 #include "../hw/system.h"
+#include "feeder.h"
 #include "render.h"
 
 Gx::Gx(System &s) : sys(s), share([](void *g, const Vertices &v) { ((Gx *)g)->read_vertices(v); }, this) { bp[0xFE] = 0xFFFFFF; }
@@ -66,9 +68,11 @@ bool Gx::play(const std::vector<u8> &all) {
 }
 
 void Gx::feed(const u8 *p, u32 n) {
+    piece++;
     u8 *b = (u8 *)malloc(n);
     memcpy(b, p, n), feed_own(b, n);
 }
+u64 Gx::handed() const { return sys.feeder && sys.feeder->reader.background ? sys.feeder->reader.so_far() : piece; }
 void Gx::feed_own(u8 *p, u32 n) {
     if (recording) record_changes();
     if (!carry.empty()) {  // the rest of a command comes first
@@ -187,6 +191,22 @@ static constexpr auto k_of_xf = [] {
 }();
 
 void Gx::load_xf(u32 r, u32 n, const u8 *p) {
+    if (n <= 16 && r + n <= 0x5F4) {  // (matrices: nearly all there is, a few words at a time and hundreds of times a picture)
+        typedef u8 B16 __attribute__((vector_size(16)));
+        typedef u32 U4 __attribute__((vector_size(16)));
+        constexpr B16 turned = {3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12};
+        U4 v[4], other = {};
+        u32 k = 0, rest = 0;
+        for (; k + 4 <= n; k += 4) {
+            B16 b; U4 was;
+            memcpy(&b, p + 4 * k, 16), memcpy(&was, xf + r + k, 16);
+            v[k / 4] = (U4)__builtin_shuffle(b, turned), other |= v[k / 4] ^ was;
+        }
+        for (; k < n; k++) v[k / 4][k % 4] = be32(p + 4 * k), rest |= v[k / 4][k % 4] ^ std::bit_cast<u32>(xf[r + k]);
+        if (!(other[0] | other[1] | other[2] | other[3] | rest)) return;
+        flush(), memcpy(xf + r, v, 4 * n), dirty_xf = true, xf_new |= 1ull << (r >> 5) | 1ull << ((r + n - 1) >> 5);
+        return;
+    }
     for (u32 k = 0; k < n; k++, r++, p += 4) {
         const u32 v = be32(p);
         if (r >= 0x680 && r < 0x1000) continue;  // (nothing's there)
@@ -235,13 +255,17 @@ void Gx::load_bp(u32 w) {
             if (render) { const u64 t0 = ticks_now(); render->copy(*this), g_spent.drawing += ticks_now() - t0, g_spent.copies++, g_spent.pictures += bp[0x52] >> 14 & 1; }
             return;
         case 0x65: {
-            flush();
             const u32 from = sys.bus(bp[0x64] << 5), to = (v & 0x3FF) << 9, n = (v >> 10 & 0x7FF) << 5;
-            if (to + n <= sizeof tmem / 2 && sys.is_ram(from, n)) memcpy(tmem + 0x80000 + to, sys.ram(from), n);
-            texture_time++;
+            if (to + n > sizeof tmem / 2 || !sys.is_ram(from, n) || !memcmp(tmem + 0x80000 + to, sys.ram(from), n)) return;  // (the same again, as a rule)
+            flush(), memcpy(tmem + 0x80000 + to, sys.ram(from), n), texture_time++, palettes++;
             return;
         }
-        case 0x66: flush(), texture_time++; return;
+        case 0x66: texture_time++, said_in = piece; return;
+        case 0x55: case 0x56:
+            flush(), bp[r] = v;
+            box.side[r == 0x55 ? 0 : 2] = v & 0x3FF, box.side[r == 0x55 ? 1 : 3] = v >> 10 & 0x3FF;
+            if (r == 0x55) box.left = ++box.unasked <= 8 ? 4096 : 0;
+            return;
     }
     if (same) return;
     flush();
@@ -407,7 +431,7 @@ void Gx::primitive(u32 cmd, const u8 *p, u32 count) {
     const Plan &r = plan(cmd & 7);
     const u32 kind = cmd >> 3 & 7, want = kind < 5 ? 0 : kind < 7 ? 1 : 2;
     vertices += count, g_spent.vertices += count;
-    if (!render) return;
+    if (!render && !box.left) return;
     if (layout.mask != r.mask || mode != want || waiting + count > 65535 || ib.size() - ib_from > 200000) {
         flush();
         if (layout.mask != r.mask) layout = layout_of(r.mask), fresh |= OF_KEY;
@@ -477,7 +501,63 @@ void Gx::read_vertices(const Vertices &w) {
     }
 }
 
+// The rectangle grows by what's about to be drawn: what of each triangle is before the eye, on the screen and inside of the scissor's. The chip looks at groups of
+// two by two points. It counts only the points it writes: a figure's own, and not what's transparent around it, which here is counted
+void Gx::into_box() {
+    box.left--;
+    const u32 cull = bp[0] >> 14 & 3, corners = mode == 0 ? 3 : mode == 1 ? 2 : 1;
+    if (!layout.size || (cull == 3 && mode == 0)) return;
+    share.all();
+    const auto reg = [&](u32 r) { return std::bit_cast<float>(xf_reg[r]); };
+    const float sx = reg(0x1A), sy = reg(0x1B), ox = reg(0x1D) - 342, oy = reg(0x1E) - 342, p[6] = {reg(0x20), reg(0x21), reg(0x22), reg(0x23), reg(0x24), reg(0x25)};
+    const bool straight = xf_reg[0x26] & 1;
+    const int off_x = (int)(bp[0x59] & 0x3FF) * 2, off_y = (int)(bp[0x59] >> 10 & 0x3FF) * 2;
+    const int edge[4] = {std::max((int)(bp[0x20] >> 12 & 0x7FF) - off_x, 0), std::min((int)(bp[0x21] >> 12 & 0x7FF) - off_x, (int)EFB_W - 1),
+                         std::max((int)(bp[0x20] & 0x7FF) - off_y, 0), std::min((int)(bp[0x21] & 0x7FF) - off_y, (int)EFB_H - 1)};
+    const float wide = mode ? (bp[0x22] >> (mode == 2 ? 8 : 0) & 255) / 12.0f : 0;  // (a line's or a point's, half of it: it's told in sixths)
+    struct At { float x, y, w; };
+    const auto seen = [&](u32 v) {
+        const u8 *const from = vb.data() + vb_from + v * layout.size;
+        float a[3], e[3];
+        memcpy(a, from, 12);
+        const float *m = xf + 4 * ((layout.mask & V_MTX ? from[layout.at[1]] : mtx_a) & 63);
+        for (u32 r = 0; r < 3; r++) e[r] = m[4 * r] * a[0] + m[4 * r + 1] * a[1] + m[4 * r + 2] * a[2] + m[4 * r + 3];
+        const float w = straight ? 1 : -e[2], by_x = straight ? 1 : e[2], x = p[0] * e[0] + p[1] * by_x, y = p[2] * e[1] + p[3] * by_x;
+        return At{x * sx + w * ox, y * sy + w * oy, w};
+    };
+    constexpr float NEAR = 1e-4f;
+    for (size_t k = ib_from; k + corners <= ib.size(); k += corners) {
+        At in[3], out[6];
+        u32 n = 0;
+        for (u32 c = 0; c < corners; c++) in[c] = seen(ib[k + c]);
+        for (u32 c = 0; c < corners; c++) {
+            const At &a = in[c], &b = in[(c + 1) % corners];
+            if (a.w >= NEAR) out[n++] = a;
+            if ((a.w >= NEAR) != (b.w >= NEAR)) { const float t = (NEAR - a.w) / (b.w - a.w); out[n++] = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, NEAR}; }
+        }
+        if (!n) continue;
+        float least[2] = {1e9f, 1e9f}, most[2] = {-1e9f, -1e9f}, area = 0;
+        for (u32 c = 0; c < n; c++) out[c].x /= out[c].w, out[c].y /= out[c].w;
+        for (u32 c = 0; c < n; c++) {
+            const At &a = out[c], &b = out[(c + 1) % n];
+            area += a.x * b.y - b.x * a.y;
+            least[0] = std::min(least[0], a.x), least[1] = std::min(least[1], a.y), most[0] = std::max(most[0], a.x), most[1] = std::max(most[1], a.y);
+        }
+        if (mode == 0 && (area == 0 || (cull == 1 && area < 0) || (cull == 2 && area > 0))) continue;
+        for (u32 c = 0; c < 2; c++) {  // (the points whose middle is inside)
+            const int from = std::max((int)std::ceil(std::clamp(least[c] - wide, -2000.0f, 2000.0f) - 0.5f), edge[2 * c]);
+            const int to = std::min((int)std::ceil(std::clamp(most[c] + wide, -2000.0f, 2000.0f) - 0.5f) - 1, edge[2 * c + 1]);
+            least[c] = from, most[c] = to;
+        }
+        if (least[0] > most[0] || least[1] > most[1]) continue;
+        for (u32 c = 0; c < 2; c++)
+            box.side[2 * c] = std::min(box.side[2 * c], (u32)least[c] & ~1u), box.side[2 * c + 1] = std::max(box.side[2 * c + 1], (u32)most[c] | 1);
+    }
+}
+
 void Gx::flush() {
+    if (box.left && ib.size() > ib_from) into_box();
+    if (!render) share.all(), vb.clear(), ib.clear();
     if (ib.size() > ib_from && render) { const u64 t0 = ticks_now(); render->draw(*this), g_spent.drawing += ticks_now() - t0, g_spent.draws++; }
     vb_from = vb.size(), ib_from = ib.size(), waiting = 0;
 }

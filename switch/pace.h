@@ -46,6 +46,12 @@ struct Pace {
     std::atomic<bool> fills = false;
     std::atomic<u32> limit = 1;           // how many there are to be in a field at most, or 0: as many as the screen's times
     std::atomic<bool> by_itself = false;  // fields don't begin by `next`, but by a clock of the program's own
+    // Then: how long that clock's fields are, and what the program took of one, its waits for the painter aside. (Both in ticks)
+    void by_clock(Ticks long_, Ticks took) {
+        std::lock_guard l(mutex);
+        its_own = long_;
+        if (took < 4 * field) work += (std::max(took, 0.0) - work) / 32;
+    }
     // A field's picture is shown now (0), or will be so many fields after the last one: by which of the screen's times it can be there, and how many of them
     // there are from one field to the next. That goes by a line through the last ones, as `screen` does: each comes a bit sooner or later
     Wish wish(u64 now, u32 fields) {
@@ -60,6 +66,10 @@ struct Pace {
             worst = std::clamp(now - line, worst * 0.99, field);  // (those of a field with much to paint come later than the others, each time)
             // (nearly as many each time: always as many, then, and one more now and then)
             // The program has to be slower by itself: one that only waits for its pictures to be shown would be held by those made for it, for good
+            if (by_itself) {
+                behind = work > (behind ? 0.98 : 1.01) * its_own;
+                if (its_own > 0 && !behind) turn = std::min(turn, its_own);
+            }
             const double times = turn / each;
             slow = by_itself || work > (slow ? 0.98 : 1.01) * field;
             whole = slow ? std::max(step, std::lround(times)) : step, free = slow && times > step && std::abs(times - whole) > (free ? 0.008 : 0.02) * whole;
@@ -195,7 +205,8 @@ private:
             for (u32 k = 0; k < PART; k++) last[k] = costs[(cost_at - 1 - k % n) % COSTS];
             std::nth_element(last, middle, last + PART);
             const bool load = cost > (two() ? usually : (Ticks)*middle) + field / 2;
-            if (load && number - odd > 60) loads = 1 + loads * std::exp(-(double)(number - odd) / 3600);
+            // (one after another without an end aren't loads, but what the program is like now: a film, some of whose pictures take much longer)
+            if (load && number - told_of > RUN) loads = 1 + loads * std::exp(-(double)(number - told_of) / 3600), told_of = number;
             if (load) odd = number;
             if (load ? loads > 8 : number - odd > 8) {
                 if (number - tried < patience && tried) patience = std::min(2 * patience, 8 * PATIENCE);
@@ -249,7 +260,7 @@ private:
         const Side &dear = sides[sides[1].cost() > sides[0].cost()], &cheap = sides[sides[1].cost() <= sides[0].cost()];
         return cheap.cost() < 0.6 * dear.least();
     }
-    static constexpr u32 FIRST = 16, AIMS = 64, COSTS = 512, PART = 256, PARTS = 14, PATIENCE = 3600;  // (the last one in pictures: a minute)
+    static constexpr u32 FIRST = 16, AIMS = 64, COSTS = 512, PART = 256, PARTS = 14, PATIENCE = 3600, RUN = 30;  // (the last one in pictures: a minute)
     // a sixtieth of a second; how long before the screen takes it a picture must be done, at least; what's left over; and that first as it was found to be
     const Ticks field, least_guard, spare;
     Ticks guard;
@@ -262,14 +273,15 @@ private:
     long step = 1;  // the screen's times for each picture
     Ticks turn = field, line = 0, worst = 0, asked = 0, until = 0, extra = 0;  // from one showing to the next, the last one as they usually are, and how much later some come; as it was; from it until the chip is done; and how much sooner all begin (`fills`)
     Ticks work = 0;  // the program's own, in each field
-    bool free = false, slow = false;
+    bool free = false, slow = false, behind = false;  // behind: a clock of its own, and it can't keep to it
+    Ticks its_own = 0;
     long whole = 1;
     u32 needed = 0, times_late = 0, rate_was = 0, strays = 0, twos = 0;
     std::mutex mutex;
     Ticks at = 0, stray = 0, gaps[FIRST];
     s64 count = 0, shown = 0, aimed = 0, excused = 0, aim[AIMS]{};
     u32 seen = 0, astray = 0, shown_number = 0, cost_at = 0, doubts = 0, pictures = 0, late = 0, queued = 0;
-    u32 since = 0, tried = 0, odd = 0, patience = PATIENCE;  // `learn`: pictures' numbers
+    u32 since = 0, tried = 0, odd = 0, told_of = 0, patience = PATIENCE;  // `learn`: pictures' numbers
     double loads = 0;  // about how many in the last minute
     double held = 0;
     Ticks began_before[AIMS]{};

@@ -11,6 +11,8 @@
 #include <random>
 #include <vector>
 
+// A film's, thirty pictures a second of which each needs another time: measured, in hundredths of a field
+static const unsigned char k_film[] = {172,86,92,17,167,20,149,18,170,82,163,61,78,12,165,18,152,19,170,87,166,70,78,14,165,18,150,18,175,85,165,86,87,15,165,20,150,19,173,87,164,62,78,12,164,18,153,20,172,83,164,66,79,14,165,19,149,19,172,87,169,86,91,13,165,20,149,19,170,85,164,62,77,11,164,20,149,20,169,87,160,74,78,13,166,21,146,18,171,85,163,88,88,11,165,21,152,19,170,83,162,69,79,12,164,18,151,19,171,83,159,54,78,11,162,20,145,19,176,89,176,86,95,15,167,21,148,19,170,83,164,66,77,12,163,18,149,20,169,85,164,58,80,12,160,18,147,19,172,86,163,88,90,15,163,20,146,18,168,86,158,61,77,12,161,18,148,18,169,83,161,66,81,11,162,18,147,19,173,86,169,84,94,17,163,19,145,18,169,83,159,60,78,11,162,19,150,20,166,87,160,63,79,11,162,18,145,19,173,84,163,87,91,13,163,20,145,18,166,85,161,58,76,11,161,18,146,20,165,84,159,85,90,14,158,21,154,20,170,87,169,75,77,12,163,20,153,19,164,82,161,86,82,11,156,35,154,23,167,86,155,84,103,12,164,43,151,18,164,82,158,73,76,12,164,37,162,31,166,86,155,82,89,14,160,33,157,23,165,83,160,87,110,11,160,28,162,25,166,84,165,84,106,13,161,29,155,85,159,82,155,40,78,10,149,84,148,20,79,11,153,82,154,66,78,10,153,86,159,82,90,17,158,84,157,87,104,13,165,88,157,80,80,13,160,82,157,80,77,11,155,85,167,19,79,12,164,83,136,20};
 struct Case {
     const char *name;
     double hz, work, wavers, paint, chip;  // milliseconds, but for the first
@@ -21,6 +23,7 @@ struct Case {
     double tail = 0;                       // one in 25 takes longer, by this much in the middle: many by little, few by much
     int rests = 0;                         // so many fields of each three times as many with half the work: a pause, a menu
     double cheap = 0, cheap_chip = 0;      // a program that draws thirty a second: the work and the chip's time of every other field, which only shows it again
+    bool film = false;                     // the work is a film's
 };
 static const Case k_cases[] = {
     {"light, as soon as it can", 60, 4, 0.5, 2, 2, 0, 0, 0, 0, 0}, {"light", 60, 4, 0.5, 2, 2, 0, 0, 0, 10, 0}, {"light, a hasty screen", 60, 4, 0.5, 2, 2, 0, 0, 2, 11, 10},
@@ -40,6 +43,7 @@ static const Case k_cases[] = {
     {"thirty, much work", 60, 28, 0.6, 8, 8, 0, 0, 0, 60, 60, 0, 0, 0, 2.6, 1}, {"thirty, too much work", 60, 33, 0.6, 8, 8, 0, 0, 0, 70, 1000, 0, 0, 0, 2.6, 1},
     {"thirty, more", 60, 36, 0.6, 8, 8, 0, 0, 0, 70, 1900, 0, 0, 0, 2.6, 1}, {"thirty, work and chip", 60, 24, 0.6, 9, 26, 0, 0, 0, 80, 100, 0, 0, 0, 3, 1},
     {"a light one with a tail", 60, 5, 0.4, 2.5, 4, 0, 0, 0, 18, 8, 0.5, 1.5},
+    {"a film, as soon as it can", 60, 0, 0, 1, 1.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, true}, {"a film", 60, 0, 0, 1, 1.5, 0, 0, 0, 80, 60, 0, 0, 0, 0, 0, true},
 };
 int main() {
     constexpr double SECOND = 19.2e6, MS = SECOND / 1000;
@@ -66,7 +70,7 @@ int main() {
         const auto tell_until = [&](double now) { for (; when(told) + 0.1 * MS <= now; told++) if (any(dice) > 0.002) pace.screen(when(told) + any(dice) * 0.1 * MS); };
         for (u32 number = 1; number < 12000; number++) {
             const bool cheap = c.cheap && number % 2;
-            const double each_work = cheap ? c.cheap : c.work, each_chip = cheap ? c.cheap_chip : c.chip, each_paint = cheap ? 0.4 : c.paint;
+            const double each_work = c.film ? k_film[number % sizeof(k_film)] / 6.0 : cheap ? c.cheap : c.work, each_chip = cheap ? c.cheap_chip : c.chip, each_paint = cheap ? 0.4 : c.paint;
             const double much = c.rests && number / c.rests % 3 == 2 ? 0.5 : 1;
             tell_until(t);
             if (const u64 at = c.most_ms ? pace.next(number, t) : 0; at > t) t = at;

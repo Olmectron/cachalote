@@ -29,6 +29,7 @@ never full of others', and each save stays a file of its own.
 | Wii | *User folder*, `Wii`, `title`, `00010000`; or right button on the game, *Open Wii Save Folder* | The same place in `/cachalote/Wii` |
 | | A `data.bin`, from a Wii's SD card: *Tools, Import Wii Save* in Dolphin first | |
 | Wii U | Right button on the game in Cemu, *Save directory* | The same place in `/cachalote/wiiu/mlc01` |
+| Nintendo 64 | `.eep`, `.sra` or `.fla`, as most programs have them | `/cachalote/N64`, with the name of the game's file |
 
 The whole `GC`, `Wii` or `mlc01/usr/save` folder can go at once: here each game takes its own.
 
@@ -43,7 +44,7 @@ name: when you've seen that all is there, it can be deleted. An earlier version 
 
 ## Keep them safe
 
-- **Copy `/cachalote/GC`, `/cachalote/Wii`, `/cachalote/wiiu/mlc01/usr/save` and `/cachalote/saves` to a PC now and then.** Cards for these consoles wear out, and this is all that can't be made again
+- **Copy `/cachalote/GC`, `/cachalote/Wii`, `/cachalote/N64`, `/cachalote/wiiu/mlc01/usr/save` and `/cachalote/saves` to a PC now and then.** Cards for these consoles wear out, and this is all that can't be made again
 - Leave the game with **+ and −**, or by its own menu, before you turn the console off. What it saved goes to the card at once, and is written so that a cut leaves it as it was or as it should be; but a
   game that says *don't turn off the power* means it here too
 - A save that's deleted in a GameCube game stays in its folder, with `.deleted` at the end of its name. Take that off and it's back

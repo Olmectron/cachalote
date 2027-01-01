@@ -8,6 +8,7 @@ screen's turns. It's off until you turn it on: in a game, **+ and −**, then **
 - [Which one](#which-one)
 - [What to expect](#what-to-expect)
 - [When to leave it off](#when-to-leave-it-off)
+- [European games of 50](#european-games-of-50)
 - [For 120](#for-120)
 - [Is it doing something?](#is-it-doing-something)
 - [How it's done](#how-its-done)
@@ -40,6 +41,20 @@ It's for GameCube and Wii games. A Wii U game doesn't have it.
 - If the graphics chip is full already. Go down one in *Resolution* first: [how large it's drawn](Picture.md#how-large-its-drawn)
 
 It's at its best in adventures and in games of 30 that are calm to play.
+
+## European games of 50
+
+Many European discs ask at the start whether to go at 60: say yes, and there's nothing else to do. Those that only go at 50 have two ways to the 60 of a screen, both in *Graphics*:
+
+| | What it does | For |
+|---|---|---|
+| **Frames in between**, *To 60* | The game goes at its own speed, and the pictures it shows are made for the screen's sixty turns | Any of them. The speed is the one it was sold with |
+| **50 Hz games at 60** | The game itself makes sixty pictures a second in place of fifty | Those made for 60 and only slowed down for Europe, which have their own speed back. Others go a fifth faster than they should |
+
+With *50 Hz games at 60* nothing is made up, and it answers to the buttons sooner than at 50, but there's a fifth more work for the console. How to know which kind a game is: if its people and its clock go too fast, it had been made for
+50 already, and *Frames in between* is the one for it. The music and the voices sound as they did; in some games they may no longer go along with the pictures of a scene.
+
+The row is only there in games of Europe, and it does nothing while one goes at 60 by itself. With others, by wireless or the network, all go at the game's own speed.
 
 ## For 120
 

@@ -28,6 +28,15 @@ static void glBufferStorage(GLenum kind, GLsizeiptr size, const void *p, GLbitfi
 #include <memory>
 #include <unordered_map>
 
+#ifdef DESKTOP
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
+
+#include "../../desktop/desktop.h"
+#endif
+
 namespace {
 GLuint make(GLenum kind, const std::string &text) {
     const GLuint s = glCreateShader(kind);
@@ -59,6 +68,85 @@ GLuint link(const std::string &v, const std::string &f) {
     glDeleteShader(a), glDeleteShader(b);
     return p;
 }
+
+GLuint link(const ShaderKey &k) {
+    const GLuint p = link(vertex_shader(k), fragment_shader(k));
+    glUseProgram(p);
+    glUniformBlockBinding(p, glGetUniformBlockIndex(p, "U"), 0);
+    for (u32 t = 0; t < 8; t++) {
+        char name[8];
+        snprintf(name, sizeof name, "map[%u]", t);
+        glUniform1i(glGetUniformLocation(p, name), t);
+    }
+    return p;
+}
+
+// Programs made on other threads, where the system gives them an OpenGL that shares with the painter's: some take a driver a fiftieth of a second, and a
+// scene begins with thirty that are new. Elsewhere the painter makes each when it's needed
+struct Makers {
+#ifdef DESKTOP
+    struct Made { ShaderKey key; GLuint id; };
+    void start() {
+        const u32 most = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
+        for (u32 k = 0; k < most; k++) if (desktop::Beside *const b = desktop::beside()) helpers.emplace_back([this, b] { run(b); });
+        LOG("[gl] %zu threads make programs\n", helpers.size());
+    }
+    bool any() const { return !helpers.empty(); }
+    void post(const ShaderKey &k, bool soon) {
+        std::unique_lock l(mutex);
+        if (!asked.insert(k).second) {  // (from other times, and now it's needed)
+            const auto it = soon ? std::find(todo.begin(), todo.end(), k) : todo.end();
+            if (it == todo.end()) return;
+            todo.erase(it);
+        }
+        if (soon) todo.push_front(k);
+        else todo.push_back(k);
+        wake.notify_one();
+    }
+    // Those that are done, for the painter to have. all: once each of these is
+    template <class F> void take(const std::vector<ShaderKey> *all, F give) {
+        std::unique_lock l(mutex);
+        if (all) ended.wait(l, [&] { return std::none_of(all->begin(), all->end(), [&](const ShaderKey &k) { return asked.contains(k); }); });
+        for (const Made &m : made) give(m.key, m.id);
+        made.clear();
+    }
+    ~Makers() {
+        { std::unique_lock l(mutex); over = true, wake.notify_all(); }
+        for (std::thread &t : helpers) t.join();
+    }
+
+private:
+    std::vector<std::thread> helpers;
+    std::mutex mutex;
+    std::condition_variable wake, ended;
+    std::deque<ShaderKey> todo;
+    std::unordered_set<ShaderKey, ShaderKeyHash> asked;  // and not made yet
+    std::vector<Made> made;
+    bool over = false;
+    void run(desktop::Beside *b) {
+        desktop::use(b);
+        // Each draws a triangle of no size: some drivers don't make what the graphics chip runs before
+        GLuint vao = 0, uniforms = 0;
+        const std::vector<u8> none(sizeof(Uniforms));
+        glGenVertexArrays(1, &vao), glBindVertexArray(vao), glGenBuffers(1, &uniforms), glBindBuffer(GL_UNIFORM_BUFFER, uniforms);
+        glBufferData(GL_UNIFORM_BUFFER, none.size(), none.data(), GL_STATIC_DRAW), glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniforms);
+        std::unique_lock l(mutex);
+        while (wake.wait(l, [&] { return over || !todo.empty(); }), !over) {
+            const ShaderKey k = todo.front();
+            todo.pop_front(), l.unlock();
+            const GLuint p = link(k);
+            glDrawArrays(GL_TRIANGLES, 0, 3), glUseProgram(0), glFinish();  // (once it's finished here, it's there for the others)
+            l.lock(), made.push_back({k, p}), asked.erase(k), ended.notify_all();
+        }
+        l.unlock(), desktop::leave(b);
+    }
+#else
+    void start() {}
+    bool any() const { return false; }
+    void post(const ShaderKey &, bool) {}
+    template <class F> void take(const std::vector<ShaderKey> *, F) {}
+#endif
+};
 
 struct Target {
     GLuint tex = 0, fbo = 0;
@@ -126,13 +214,13 @@ struct GlPainter final : Painter {
     Target efb;
     Stream ubo, vbo, ibo;
     GLint ubo_align = 256;
-    GLuint efb_depth = 0, empty_vao = 0, black = 0, copy_program = 0, show_program = 0, mean_program = 0, yuv_program = 0, over_program = 0, tile_program = 0, yuv_tex = 0;
+    GLuint efb_depth = 0, empty_vao = 0, black = 0, copy_program = 0, show_program = 0, show_copy = 0, mean_copy = 0, yuv_program = 0, over_program = 0, tile_program = 0, yuv_tex = 0;
     GLint copy_rect = 0, copy_mode = 0;
     struct Program { GLuint id; };
     std::unordered_map<ShaderKey, Program, ShaderKeyHash> made;
     GLuint program[2]{};  // the first pass's and the alpha's, for the registers as they are
     // What OpenGL has been told, not to say it again; ~0: not known
-    enum { S_SCISSOR, S_CULL, S_DEPTH, S_RANGE, S_BLEND, S_MASK, S_PROGRAM, S_VAO, S_THICK, STATES };
+    enum { S_SCISSOR, S_CULL, S_DEPTH, S_RANGE, S_BLEND, S_MASK, S_PROGRAM, S_VAO, S_THICK, S_NEAR, STATES };
     u64 told[STATES];
     bool drawing = false;  // the frame buffer and what goes with it are set
     template <class F> void tell_once(u32 what, u64 v, F f) { if (told[what] != v) told[what] = v, f(); }
@@ -160,11 +248,12 @@ struct GlPainter final : Painter {
         copy_program = link(k_full_v, std::string("uniform sampler2D map; uniform vec4 rect; uniform int mode; in vec2 uv; out vec4 frag;\n") + k_copy_text);
         copy_rect = glGetUniformLocation(copy_program, "rect"), copy_mode = glGetUniformLocation(copy_program, "mode");
         show_program = link(k_full_v, std::string("uniform sampler2D map; in vec2 uv; out vec4 frag;\n") + k_show_text);
-        mean_program = link(k_full_v, std::string("uniform sampler2D map; in vec2 uv; out vec4 frag;\n") + k_mean_text);
+        make_shown();
         over_program = link(k_full_v, std::string("uniform sampler2D map; in vec2 uv; out vec4 frag;\n") + k_over_text);
         tile_program = link(k_full_v, std::string("uniform sampler2D map; in vec2 uv; out vec4 frag;\n") + k_tile_text);
         yuv_program = link(k_full_v, std::string("uniform sampler2D map; in vec2 uv; out vec4 frag;\n") + k_yuv_text);
         glGenTextures(1, &yuv_tex);
+        makers.start();
     }
 
     void hold(u32 quarters) {  // a frame buffer of that size
@@ -257,8 +346,9 @@ struct GlPainter final : Painter {
         GLuint &x = textures[u.id];
         if (!x) glGenTextures(1, &x);
         glActiveTexture(GL_TEXTURE15), glBindTexture(GL_TEXTURE_2D, x);  // (not one of the eight the draws use: they stay as they were left)
-        std::vector<u8> out(4 * u.width * u.height);
+        std::vector<u8> out(4 * u.width * (u.rows ? u.rows : u.height));
         const u8 *from = p.raw.data() + u.raw;
+        if (u.rows) return decode_texture(out.data(), from, u.width, u.rows, u.format, p.raw.data() + u.tlut, u.tlut_format), glTexSubImage2D(GL_TEXTURE_2D, 0, 0, u.y, u.width, u.rows, GL_RGBA, GL_UNSIGNED_BYTE, out.data());
         for (u32 l = 0; l < u.levels; l++) {
             const u32 w = std::max(1u, u.width >> l), h = std::max(1u, u.height >> l);
             decode_texture(out.data(), from, w, h, u.format, p.raw.data() + u.tlut, u.tlut_format);
@@ -289,14 +379,40 @@ struct GlPainter final : Painter {
         const GLuint now = program[alpha_pass];
         tell_once(S_PROGRAM, now, [&] { glUseProgram(now); });
     }
-    GLuint program_for(const ShaderKey &k) {
-        if (keys && !made.contains(k)) fwrite(&k.n, 4, 1, keys), fwrite(k.v, 4, k.n, keys), fflush(keys);
+    GLuint program_for(const ShaderKey &k) {  // 0: it's being made
+        if (makers.any()) {
+            const auto it = made.find(k);
+            return it == made.end() ? 0 : it->second.id;
+        }
+        note(k);
         return make_program(k);
     }
     FILE *keys = nullptr;
+    std::unordered_set<ShaderKey, ShaderKeyHash> noted;
+    void note(const ShaderKey &k) {  // for other times
+        if (keys && !made.contains(k) && noted.insert(k).second) fwrite(&k.n, 4, 1, keys), fwrite(k.v, 4, k.n, keys), fflush(keys);
+    }
+    Makers makers;
+    Passing passing;
+    ShaderKey want[2];  // the last draw's
+    bool first = true;
+    void prepare(const Packet &p) {  // the programs that are new in it: made before it's painted, or some pictures later if it isn't to wait
+        if (!makers.any()) return;
+        const bool waits = !passing.can_wait(p) || patient || std::exchange(first, false);
+        bool some = false;
+        const auto have = [&](const ShaderKey &k, GLuint id) { made[k] = {id}, programs++; };
+        makers.take(nullptr, have);
+        for (const ShaderKey &k : p.keys) if (!made.contains(k)) note(k), makers.post(k, true), some = true;
+        if (some && waits) makers.take(&p.keys, have);
+        for (u32 k = 0; k < 2; k++) if (!program[k] && want[k].n) program[k] = program_for(want[k]);
+    }
     void remember(const std::string &path) {
         const std::vector<ShaderKey> known = read_keys(path, keys);
         if (!keys) return;
+        if (makers.any()) {
+            for (const ShaderKey &k : known) if (noted.insert(k); !made.contains(k)) makers.post(k, false);
+            return LOG("[gl] %zu programs from other times\n", known.size());
+        }
         const u64 t0 = ticks_now();
         // Each is made to draw a triangle of no size: only then does the driver make what the graphics chip runs
         glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo), glViewport(0, 0, efb.w, efb.h);
@@ -318,14 +434,7 @@ struct GlPainter final : Painter {
         auto [it, fresh] = made.try_emplace(k);
         if (fresh) {
             programs++;
-            const GLuint p = it->second.id = link(vertex_shader(k), fragment_shader(k));
-            glUseProgram(p), told[S_PROGRAM] = p;
-            glUniformBlockBinding(p, glGetUniformBlockIndex(p, "U"), 0);
-            for (u32 t = 0; t < 8; t++) {
-                char name[8];
-                snprintf(name, sizeof name, "map[%u]", t);
-                glUniform1i(glGetUniformLocation(p, name), t);
-            }
+            told[S_PROGRAM] = it->second.id = link(k);
         }
         return it->second.id;
     }
@@ -356,13 +465,14 @@ struct GlPainter final : Painter {
     }
     void draw(const Packet &p, const Draw &d) {
         const auto state = [&] {
-            for (u32 k = 0; k < 2; k++) if (d.key[k] >= 0) program[k] = program_for(p.keys[d.key[k]]);
+            for (u32 k = 0; k < 2; k++) if (d.key[k] >= 0) program[k] = program_for(want[k] = p.keys[d.key[k]]);
             if (d.uniforms >= 0) glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo.id, ubo.put(&p.uniforms[d.uniforms], sizeof(Uniforms), ubo_align), sizeof(Uniforms));
         };
         if (!d.ib_count) return state();
         if (!drawing) drawing = true, glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo), glViewport(0, 0, drawn_at().at(EFB_W), drawn_at().at(EFB_H)), glEnable(GL_SCISSOR_TEST);
         scissor(d.scissor[0], d.scissor[1], d.scissor[2]);
         const u32 z = d.z, blend = d.blend, cull = d.gen >> 14 & 3;
+        tell_once(S_NEAR, d.gen >> 30 & 1, [&] { d.gen >> 30 & 1 ? glEnable(GL_DEPTH_CLAMP) : glDisable(GL_DEPTH_CLAMP); });
         tell_once(S_CULL, d.mode ? 0 : cull, [&] {
             if (cull && d.mode == 0) glEnable(GL_CULL_FACE), glCullFace(cull == 1 ? GL_BACK : GL_FRONT), glFrontFace(GL_CCW);
             else glDisable(GL_CULL_FACE);
@@ -409,7 +519,8 @@ struct GlPainter final : Painter {
             }
         });
         state();
-        const u32 base = vbo.put(p.vb.data() + d.vb, d.vb_size, d.size) / d.size;
+        if (!program[0] || (d.constant && !program[1])) return void(missing++);  // (soon)
+        const u32 base = vbo.put(p.rows_of(d).data() + (d.vb & ~Packet::OTHERS), d.vb_size, d.size) / d.size;
         tell_once(S_VAO, d.mask, [&] { bind_layout(layout_of(d.mask)); });
         const void *indexes = (const void *)(size_t)ibo.put(p.ib.data() + d.ib, 2 * d.ib_count, 2);
         static const GLenum modes[3] = {GL_TRIANGLES, GL_LINES, GL_POINTS};
@@ -443,11 +554,28 @@ struct GlPainter final : Painter {
         const float px = size.now / 4.0f / efb.w, py = size.now / 4.0f / efb.h;
         copy_part(t, std::max(1u, as.at(c.cols)), std::max(1u, as.at(c.rows)), {c.x * px, c.y * py, c.w * px, c.h * py}, c.mode);
     }
+    void goes_on(const Copied &c) {  // the picture that was just copied, in the frame buffer again and at its size of now
+        const Target &t = copies[c.to];
+        const Part p = {size.now};
+        const u32 x = p.at(c.x), y = p.at(c.y);
+        glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo), glDisable(GL_SCISSOR_TEST), glColorMask(true, true, true, true);
+        glClearColor(0, 0, 0, 0), glClear(GL_COLOR_BUFFER_BIT);
+        if (!t.tex) return;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
+        glBlitFramebuffer(0, 0, t.w, t.h, x, y, x + p.at(c.w), y + p.at(c.h), GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    }
     void clear(const Copied &c) {
-        if (const u32 q = size.top; all_clear(c) && EFB_W * q / 4 > efb.w) hold(q);
+        bool another = all_clear(c);
+        if (another) {
+            const u32 q = size.top;
+            const bool larger = EFB_W * q / 4 > efb.w;
+            if (larger) hold(q);
+            another = size.cleared() || larger;
+            if (another && !c.clear_color) goes_on(c);
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, efb.fbo);
         glEnable(GL_SCISSOR_TEST);
-        if (all_clear(c) && size.cleared()) part_box(0, 0, EFB_W, EFB_H);
+        if (another) part_box(0, 0, EFB_W, EFB_H);
         else part_box(c.x, c.y, c.x + c.w, c.y + c.h);
         glClearColor(c.color[0], c.color[1], c.color[2], c.color[3]), glClearDepth(c.z);
         glColorMask(c.clear_color, c.clear_color, c.clear_color, c.clear_alpha), glDepthMask(c.clear_depth);
@@ -529,15 +657,25 @@ struct GlPainter final : Painter {
     }
     // ---- the filter: a program in place of the one that shows a copy
     GLuint filter_program = 0;
+    std::string filter_text;
     u32 shown_before = 0, last_shown = 0, number = 0;
     void filter(const std::string &text) {
         if (filter_program) glDeleteProgram(filter_program), filter_program = 0;
+        filter_text = text;
         if (text.empty()) return;
-        filter_program = link(k_full_v, "uniform sampler2D map, old; uniform vec4 shape; uniform int number; in vec2 uv; out vec4 frag;\n" + filter_shader(text));
+        const std::string all = filter_shader(text);
+        filter_program = link(k_full_v, "uniform sampler2D map, old; uniform vec4 shape; uniform int number; in vec2 uv; out vec4 frag;\n" + (brighter ? brighter_shader(all) : all));
         GLint good = 0;
         glGetProgramiv(filter_program, GL_LINK_STATUS, &good);
         if (!good) return LOG("[filter] it can't be made: the picture stays as it is\n"), glDeleteProgram(filter_program), filter_program = 0, void();
         glUseProgram(filter_program), glUniform1i(glGetUniformLocation(filter_program, "map"), 0), glUniform1i(glGetUniformLocation(filter_program, "old"), 1), forget();
+    }
+    // Those that show a picture, as it is or brighter
+    bool brighter = false;
+    void make_shown() {
+        for (GLuint *const o : {&show_copy, &mean_copy}) if (*o) glDeleteProgram(*o);
+        const auto made = [&](const char *text) { return link(k_full_v, "uniform sampler2D map; in vec2 uv; out vec4 frag;\n" + (brighter ? brighter_shader(text) : text)); };
+        show_copy = made(k_show_text), mean_copy = made(k_mean_text);
     }
     void use_filter(const Shown &s) {
         const Target &t = copies[s.addr];
@@ -567,6 +705,7 @@ struct GlPainter final : Painter {
     }
     void show(const Packet &p, const Shown &s) {
         forget();
+        if (s.brighter != brighter) brighter = s.brighter, make_shown(), filter(std::string(filter_text));
         glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(s.x, s.y, s.w, s.h);
         const Place all = s.all();
         glDisable(GL_SCISSOR_TEST), glDisable(GL_BLEND), glDisable(GL_DEPTH_TEST), glDisable(GL_CULL_FACE), glDisable(GL_COLOR_LOGIC_OP), glColorMask(true, true, true, true);
@@ -579,7 +718,7 @@ struct GlPainter final : Painter {
             if (last_shown != s.addr) shown_before = last_shown, last_shown = s.addr;
             if (s.cut()) glViewport(all.x, all.y, all.w, all.h), glScissor(s.x, s.y, s.w, s.h), glEnable(GL_SCISSOR_TEST);
             if (filter_program && filtered(s, copies[s.addr].w, copies[s.addr].h, copies[s.addr].quarters)) use_filter(s);
-            else glUseProgram(5 * copies[s.addr].w * s.part[2] >= 6 * s.w ? mean_program : show_program);
+            else glUseProgram(5 * copies[s.addr].w * s.part[2] >= 6 * s.w ? mean_copy : show_copy);
             glDrawArrays(GL_TRIANGLES, 0, 3), glDisable(GL_SCISSOR_TEST);
         } else if (s.height) {
             glBindTexture(GL_TEXTURE_2D, yuv_tex);
@@ -589,7 +728,7 @@ struct GlPainter final : Painter {
             filter(GL_NEAREST), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
             glUseProgram(yuv_program), glDrawArrays(GL_TRIANGLES, 0, 3);
         }
-        if (sharing && (s.copy || s.height)) share(s.copy ? show_program : yuv_program, tall(s));
+        if (sharing && (s.copy || s.height)) share(s.copy ? show_copy : yuv_program, tall(s));
         if (around.w) show_around();
         for (u32 k = 0; k < tiles.n; k++) if (tile_tex[k]) {
             const Place &a = tiles.at[k];
@@ -628,7 +767,7 @@ struct GlPainter final : Painter {
     void stop_timer(bool shown) { if (std::exchange(timing, false)) glEndQuery(GL_TIME_ELAPSED), timers.back().shown = shown; }
 
     void paint(const Packet &p) override {
-        start_timer();
+        prepare(p), start_timer();
         for (const Op &o : p.ops) switch (o.kind) {
             case Op::UPLOAD: upload(p, p.uploads[o.at]); break;
             case Op::REPLACE: replace(p.replaced[o.at]); break;

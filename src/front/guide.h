@@ -7,7 +7,7 @@
 
 struct Guide {
     enum Asked { STAY, BACK, SETTINGS };
-    Guide(const Options &o, bool wii, bool cafe, const Holder &h, const std::string &game);
+    Guide(const Options &o, bool wii, bool cafe, const Holder &h, const std::string &game, bool cartridge = false);
     Asked keys(const Input &in);    // sixty times a second
     const u32 *picture(u32 held);   // 1280x720, as it is now; held: what the player holds, as the controls have it
     controls::Kind kind() const { return is; }
@@ -40,4 +40,4 @@ private:
     void ways();
 };
 // Until it's closed. True: on to the settings. False with `ends`: the program must end
-bool show_guide(const FrontHost &host, const Options &o, bool wii, bool cafe, const std::string &game, const std::function<void(const u32 *)> &show, bool &ends);
+bool show_guide(const FrontHost &host, const Options &o, bool wii, bool cafe, const std::string &game, const std::function<void(const u32 *)> &show, bool &ends, bool cartridge = false);

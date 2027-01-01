@@ -7,7 +7,9 @@
 #include "../hw/platform.h"
 #include "../version.h"
 #include "cartridges.h"
+#include "reports.h"
 #include "settings.h"
+#include "updates.h"
 #include "../mods/textures.h"
 
 using namespace controls;
@@ -40,6 +42,8 @@ Front::Front(const Stage &st, const FrontHost &h) : stage(st), host(h), picture(
     g_font = host.font, games.home = host.home;
     for (const char *d : {"", "/games", "/settings", "/cache"}) mkdir((host.home + d).c_str(), 0777);
     theme::load(theme_file(host), host.other_theme);
+    if (Updates::can(host)) updates = std::make_unique<Updates>(host);
+    reports = std::make_unique<Reports>(host);
 }
 Front::~Front() { games.stop(); }
 
@@ -107,7 +111,7 @@ void Front::fill() {
         e.name = g.name, e.picture = g.picture, e.warn = g.state == Game::BAD;
         // (the same game twice: from where each is)
         if (g.id.size() > 3) for (const Game &o : games.all) if (&o != &g && o.name == g.name) { e.name += " (" + region(g.id[3]) + ")"; break; }
-        const std::string console = g.program ? "Program" : g.cafe ? "Wii U" : g.wii ? "Wii" : "GameCube";
+        const std::string console = g.program ? "Program" : g.cartridge ? "Nintendo 64" : g.cafe ? "Wii U" : g.wii ? "Wii" : "GameCube";
         e.note = g.state == Game::BAD ? g.why : g.state == Game::UNKNOWN && !g.program ? "" : console + (g.maker.empty() ? "" : "  " + g.maker);
         if (g.state == Game::KNOWN) {
             e.facts.push_back({"Console", g.program ? "a program" : console});
@@ -135,6 +139,9 @@ std::string Front::choose() {
     }
     games.look(), games.read(host.font), fill(), go_to(last);
     bool sought = at_now() != last;  // (it may be in a folder that takes long to be looked in)
+    if (!reports->failed.empty()) tell_failed();
+    if (over) return "";
+    if (updates) updates->begin();
     for (;;) {
         const int n = (int)games.all.size();
         int &how = theme::chosen().view;
@@ -143,7 +150,10 @@ std::string Front::choose() {
             head("Cachalote", n ? std::to_string(at + 1) + " of " + std::to_string(n) : "");
             if (!n) {
                 int y = 120;
-                for (const std::string &l : wrapped("No games were found.\n\nPut your own discs' images in the card's cachalote/games folder: .rvz, .iso, .gcm, .ciso, .wbfs or .wad files, .wua for the Wii U, and programs, .dol and .elf.\n\n"
+                for (const std::string &l : wrapped(k_desk ? "No games were found.\n\nPut your own discs' images in the games folder, beside this program: .rvz, .iso, .gcm, .ciso, .wbfs or .wad files, and programs, .dol and .elf.\n\n"
+                                                             "With  -  you can choose another folder where they are already.\n\n"
+                                                             "On the keyboard, A is Enter or A, and B is Escape or Backspace; X, Y, + and - are themselves."
+                                                           : "No games were found.\n\nPut your own discs' images in the card's cachalote/games folder: .rvz, .iso, .gcm, .ciso, .wbfs or .wad files, .wua for the Wii U, and programs, .dol and .elf.\n\n"
                                                     "With  -  you can choose another folder where they are already: of the card, of a drive on USB, or of a computer or a NAS on the network."))
                     c.text(40, y, l.c_str(), S_TEXT), y += 28;
             }
@@ -152,6 +162,13 @@ std::string Front::choose() {
             foot(n ? "+  Leave     -  Folders     R3  View     Y  Settings     X  Options     A  Choose" : "+  Leave     -  Folders     Y  Settings");
         }
         if (!next()) return "";
+        if (const update::Release *const r = updates ? updates->news() : nullptr) {
+            const update::Release now = *r;
+            if (version(now, true)) bring_version(now);
+            if (over) return "";
+            in.held = ~0u;
+            continue;
+        }
         const std::string here = at_now();
         if (sought && (in.down || in.moves || in.tap_x >= 0)) sought = false;
         if (games.take(stage)) { fill(), go_to(here); if (sought) { const int was = at; go_to(last); if (at_now() == last) sought = false; else at = was; } }
@@ -202,6 +219,10 @@ int Front::own_settings() {
     ui::Screen m;
     Scroll scroll;
     m.title = "Settings", m.corner = k_corner, m.sections = {"Games list", "Theme", "Own colours"}, m.buttons = {"Back"};
+    const int p_updates = updates ? (int)m.sections.size() : -1;
+    if (updates) m.sections.push_back("Updates");
+    const int p_logs = (int)m.sections.size();
+    m.sections.push_back("Logs");
     Chosen &t = chosen();
     const auto done = [&](int r) { return theme::save(theme_file(host)), r; };
     Hsv hsv{};
@@ -212,7 +233,7 @@ int Front::own_settings() {
             if (m.section == 0) {
                 m.rows = {{"View", list::k_views[t.view]}, {"Look for games again", ""}, {"Look in another folder", ""}};
                 if (host.miis) m.rows.push_back({"Make or change Miis", ""});
-                m.about.push_back({row == 3 ? "In the console's own editor. The Wii's games find in their list the ones made there, when they start." : row == 0 ? std::string(list::k_views_about[t.view]) + " In the list, pressing a stick changes it too." : row == 1 ? "After copying more of them, or taking some away." : "To choose where else on the card the games are."});
+                m.about.push_back({row == 3 ? "In the console's own editor. The Wii's games find in their list the ones made there, when they start." : row == 0 ? std::string(list::k_views_about[t.view]) + " In the list, pressing a stick changes it too." : row == 1 ? "After copying more of them, or taking some away." : k_desk ? "To choose where else the games are." : "To choose where else on the card the games are."});
             } else if (m.section == 1) {
                 for (int i = 0; i < k_count; i++) {
                     ui::Row r;
@@ -227,7 +248,9 @@ int Front::own_settings() {
                 }
                 m.rows.push_back({"Back to the theme's own", ""});
                 m.about.push_back({row < 12 ? std::string(k_part_about[row / 3]) + " Letters that wouldn't be read on it are made lighter or darker by themselves." : "Takes all of these colours away: the theme's are used."});
-            } else m.about.push_back({"To the list of games."});
+            } else if (m.section == p_updates) updates_rows(m, row);
+            else if (m.section == p_logs) logs_rows(m, row);
+            else m.about.push_back({"To the list of games."});
             m.item = std::clamp(m.item, 0, std::max(0, (int)m.rows.size() - 1));
             m.help = m.in_rows ? (m.section == 2 ? "Left/Right  Change      B  Back" : "A  Choose      B  Back") : "A  OK      B  Back";
             scroll.fit(m), zones.clear(), theme::paint(c.px), ui::draw(c, m);
@@ -265,7 +288,11 @@ int Front::own_settings() {
         if (in.moves & (UP | DOWN)) m.item = (m.item + (in.moves & UP ? n - 1 : 1)) % n;
         else if (!step) step = in.moves & LEFT ? -1 : in.moves & RIGHT ? 1 : 0;
         if (m.section == 2 && m.item != was && m.item < 12 && (m.item / 3 != was / 3 || was >= 12)) hsv = to_hsv(t.colour(m.item / 3));
-        if (m.section == 0) {
+        if (m.section == p_updates || m.section == p_logs) {
+            m.section == p_logs ? logs_pressed(m.item, down & A, step) : updates_pressed(m.item, down & A, step);
+            if (over) return done(0);
+            if (down & A) in.held = ~0u;
+        } else if (m.section == 0) {
             if (m.item == 0 && (step || down & A)) t.view = (t.view + list::VIEWS + (step ? step : 1)) % list::VIEWS, view.renew();
             if (m.item == 3 && down & A) host.miis(), in.held = ~0u;
             else if (m.item && down & A) return done(m.item);
@@ -286,9 +313,9 @@ int Front::own_settings() {
 bool Front::settings(const Game &g) {
     Options o = options_of(host, g.path, g.cafe);
     Cheats cheats;
-    if (!g.id.empty() && !g.cafe) cheats.book.open(host.home, g.id), cheats.pack = !Textures::folders(host.home, g.id).empty();
+    if (!g.id.empty() && !g.cafe && !g.cartridge) cheats.book.open(host.home, g.id), cheats.pack = !Textures::folders(host.home, g.id).empty();
     const int asked = settings(host, o, g.path, g.wii || g.program || g.cafe, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); },
-        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe, {languages_of(g)}, g.id.empty() || g.cafe ? nullptr : &cheats);
+        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe, {languages_of(g), !g.cafe && !g.cartridge && of_fifty(g.id), -1, -1, -1, g.cartridge}, g.id.empty() || g.cafe || g.cartridge ? nullptr : &cheats);
     fresh = true, in.held = ~0u;  // (the button that closed it isn't for what's under it)
     return asked == Menu::START && !over;
 }
@@ -341,7 +368,7 @@ void Front::bar(int pressed, const Game &g) {
         }
         c.text(ix + 50, iy - 16, label, ink, 2), badge(c, x + w - 36, y + 7 + d, key, ink, colour);
     };
-    if (host.link && !g.cafe) wide(BACK_W, THIRD - 6, SETTINGS, S_ROW, S_ROW_TEXT, "Settings", 'Y'), wide(BACK_W + THIRD, THIRD - 6, OTHERS, S_ROW, S_ROW_TEXT, "Together", 'X'), wide(BACK_W + 2 * THIRD, THIRD - 6, START, S_HI, S_INK, "Start", 'A');
+    if (host.link && !g.cafe && !g.cartridge) wide(BACK_W, THIRD - 6, SETTINGS, S_ROW, S_ROW_TEXT, "Settings", 'Y'), wide(BACK_W + THIRD, THIRD - 6, OTHERS, S_ROW, S_ROW_TEXT, "Together", 'X'), wide(BACK_W + 2 * THIRD, THIRD - 6, START, S_HI, S_INK, "Start", 'A');
     else wide(BACK_W, MIDDLE - BACK_W - 6, SETTINGS, S_ROW, S_ROW_TEXT, "Settings", 'Y'), wide(MIDDLE, 1280 - MIDDLE - 8, START, S_HI, S_INK, "Start", 'A');
 }
 // A game whose disc has nothing that moves: its picture on a plate of glass that floats, its name over it and its maker's lines under it
@@ -370,7 +397,7 @@ bool Front::window(const Game &g) {
     std::string why;
     // read on another thread: a card's discs take a while
     std::future<std::unique_ptr<Shown>> coming;
-    if (!g.program) coming = std::async(std::launch::async, [&, path = g.path] {
+    if (!g.program && !g.cartridge) coming = std::async(std::launch::async, [&, path = g.path] {
         plat_worker_starts();
         auto s = std::make_unique<Shown>();
         std::string w;
@@ -390,7 +417,7 @@ bool Front::window(const Game &g) {
     u32 heard = 0, seen = 0;
     int pressed = NO_BUTTON, was = -2;
     bool started = false;
-    const bool link = host.link && !g.cafe;
+    const bool link = host.link && !g.cafe && !g.cartridge;
     for (u32 frame = 0;; frame++) {
         if (coming.valid() && coming.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             s = coming.get();

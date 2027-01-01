@@ -35,6 +35,7 @@ constexpr u32 MIXED = 0x800;   // a frame buffer with six bits of each: the colo
 constexpr u32 NO_ALPHA = 0x1000;  // and the alpha isn't written: only the blending sees it
 constexpr u32 STRAIGHT = 0x2000;  // nothing in it is farther than the rest: its parts are found without a division
 constexpr u32 FOG_BY_PLACE = 0x4000;  // fog_by_place: how far into the fog a point is goes in a straight line between its vertices
+constexpr u32 UNASKED = 0x8000;  // nobody sees its alpha: it isn't written, nor is anything blended by it. What's read only for that isn't
 constexpr u32 SAME_DIVISOR = 1u << 20;  // in K_TEX: it's divided by the same as an earlier one, whose number is in the three bits above
 constexpr u32 MAY_BE_0 = 1u << 24;  // and too: what divides it may be 0, for a whole drawing maybe (a flat one, with a matrix that takes its depth): that's a 1, as the console has it
 constexpr u32 AT_VERTEX = 1u << 25;  // and too: each vertex says by which matrix, and those for textures divide by 1: that's done there
@@ -81,6 +82,11 @@ const char *const k_show_text = "void main() { frag = vec4(texture(map, vec2(uv.
 // A picture larger than it's shown: the mean of all that falls in each of the screen's pixels, of four places between its own
 const char *const k_mean_text = "void main() { vec2 a = vec2(uv.x, 1.0 - uv.y), d = vec2(abs(dFdx(uv.x)), abs(dFdy(uv.y))) * 0.25;\n"
                                 "frag = vec4((texture(map, a + d).rgb + texture(map, a - d).rgb + texture(map, a + vec2(d.x, -d.y)).rgb + texture(map, a + vec2(-d.x, d.y)).rgb) * 0.25, 1.0); }\n";
+std::string brighter_shader(std::string text) {
+    static constexpr char is[] = "void main()";
+    text.replace(text.find(is), sizeof is - 1, "void as_it_is()");
+    return text + "void main() { as_it_is(); frag = vec4(sqrt(frag.rgb), frag.a); }\n";
+}
 std::string filter_shader(const std::string &text) {
     return "#define PICTURE (shape.xy)\n#define SCALE (shape.zw)\n#define FRAME number\n"
            "vec2 middle(vec2 p) { return (floor(clamp(p, vec2(0.0), shape.xy - 1.0)) + 0.5) / shape.xy; }\n"
@@ -137,8 +143,10 @@ static bool can_be_quick(const ShaderKey &k) {  // what takes colors for places 
     }
     return true;
 }
+constexpr u32 CHIP = 1u << 31;  // in K_GEN: another console's chip makes its colors (Gx::chip, whose words end the key)
 static ShaderKey renewed(ShaderKey k) {  // (keys of before this was in them, or of the other way)
-    k.v[K_OUT] = g_quick_colors && can_be_quick(k) ? k.v[K_OUT] | QUICK : k.v[K_OUT] & ~(QUICK | STRAIGHT | MIXED | NO_ALPHA | FOG_BY_PLACE);
+    if (k.v[K_GEN] & CHIP) return k;
+    k.v[K_OUT] = g_quick_colors && can_be_quick(k) ? k.v[K_OUT] | QUICK : k.v[K_OUT] & ~(QUICK | STRAIGHT | MIXED | NO_ALPHA | FOG_BY_PLACE | UNASKED);
     if (!(k.v[K_OUT] & QUICK)) for (u32 t = 0; t < 8; t++) k.v[K_TEX + t] &= SAME_DIVISOR - 1;
     if (k.n > K_POST + 8 && k.v[K_DUAL]) for (u32 t = 0; t < 8; t++) if (t < k.v[K_TEXGENS] && (k.v[K_POST + t] & 0x13F) == NOTHING_AT) k.v[K_POST + t] |= SAME_AFTER;
     return k;
@@ -266,7 +274,24 @@ float fog_by_place(const Gx &g) {
     return fog.a / e;
 }
 
+// One of another chip's: its vertices are made as any other's, with a color and up to two places in textures that only their matrices change
+static ShaderKey chip_key(const Gx &g) {
+    ShaderKey k;
+    const u32 gens = std::min(g.xf_reg[0x3F] & 15, 2u), stages = std::max(gens, 1u);
+    k.add(g.layout.mask), k.add(CHIP | (stages - 1) << 10 | gens), k.add(1);
+    for (u32 c = 0; c < 4; c++) k.add(!(c & 1));
+    k.add(gens), k.add(0);
+    for (u32 t = 0; t < 8; t++) k.add(t < gens ? g.xf_reg[0x40 + t] & 0x3FFFF : 0);
+    for (u32 t = 0; t < 8; t++) k.add(0);
+    k.add(QUICK | (g.xf_reg[0x26] & 1 ? STRAIGHT : 0));
+    for (u32 n = K_OUT + 1; n < K_STAGES; n++) k.add(0);
+    for (u32 n = 0; n < stages; n++) k.add(0), k.add(0), k.add(gens ? n | n << 3 | 1 << 6 : 0), k.add(0);
+    for (const u32 x : g.chip) k.add(x);
+    return k;
+}
+
 ShaderKey shader_key(const Gx &g, bool alpha_pass) {
+    if (g.chip[0]) return chip_key(g);
     ShaderKey k;
     const u32 gen = g.bp[0], chans = std::min(g.xf_reg[0x09] & 3, 2u), gens = std::min(g.xf_reg[0x3F] & 15, 8u), stages = (gen >> 10 & 15) + 1, inds = std::min(gen >> 16 & 7, 4u);
     k.add(g.layout.mask), k.add((gen & 0x73C00) | (gen & 15)), k.add(chans);
@@ -295,7 +320,8 @@ ShaderKey shader_key(const Gx &g, bool alpha_pass) {
     }
     if (g_quick_colors && can_be_quick(k)) {
         const u32 blend = g.bp[0x41], six = (g.bp[0x43] & 7) != 1 ? 0 : (blend >> 11 & 1 || (blend & 1 && (blend & 0x7E0) != 0x100) ? MIXED : 0) | (blend >> 4 & 1 ? 0 : NO_ALPHA);
-        k.v[K_OUT] |= QUICK | (g.xf_reg[0x26] & 1 ? STRAIGHT : 0) | (fog_by_place(g) > 0 ? FOG_BY_PLACE : 0) | six;
+        const bool asked = alpha_pass || (blend >> 4 & 1 && (g.bp[0x43] & 7) == 1) || ((blend & 0x801) == 1 && ((blend >> 8 & 6) == 4 || (blend >> 5 & 6) == 4));
+        k.v[K_OUT] |= QUICK | (asked ? 0 : UNASKED) | (g.xf_reg[0x26] & 1 ? STRAIGHT : 0) | (fog_by_place(g) > 0 ? FOG_BY_PLACE : 0) | six;
         const u64 one = divisors(g);
         for (u32 t = 0; t < gens; t++) {
             if (one >> t & 1) g.vcd_lo >> (t + 1) & 1 ? k.v[K_TEX + t] |= AT_VERTEX : k.v[K_TEX + t] &= ~2u;
@@ -437,11 +463,12 @@ static std::string quick_shader(const ShaderKey &k) {
     o("MAPS uniform sampler2D map[8];\nWAY(0) out vec4 frag;\n");
     // whole(), below(): as the exact ones'. lowest(): the lowest eight bits of a number with more. cut(): of the nearest whole number, the highest six of eight and the highest two
     // again below. It's cut to a multiple of four by what it's added to, where those are four apart; and the two come by themselves when that's a bit more than
-    // itself again, for what it's written to takes the nearest
+    // itself again, for what it's written to takes the nearest. (The one and a half that's taken away is in the block: a compiler put it together with the large
+    // number, where it's lost, and the nearest multiple was taken instead of the one below)
     for (const char *type : {"float", "vec3"}) {
         o("%s whole(%s v) { EXACT %s r = v + 12582912.0; return r - fog.w; }\n", type, type, type);
         o("%s lowest(%s v) { %s n = whole(v * 255.0); EXACT %s r = n / 256.0 - fog_color.w; return (n - 256.0 * whole(r)) * 0.003921568627; }\n", type, type, type, type);
-        if ((out & 7) == 1) o("%s cut(%s v) { EXACT %s r = v * 255.0 - 1.5; r = r + 50331648.0; r = r - fog_unit.w; return r * 0.003982843137 - 0.001838235294; }\n", type, type, type);
+        if ((out & 7) == 1) o("%s cut(%s v) { EXACT %s r = v * 255.0 - fog_by.y; r = r + 50331648.0; r = r - fog_unit.w; return r * 0.003982843137 - 0.001838235294; }\n", type, type, type);
     }
     o("void main() {\n");
     // the textures: each with the coordinate it's asked for with, once
@@ -634,11 +661,99 @@ static std::string quick_shader(const ShaderKey &k) {
     if (kind) o("  r.rgb = mix(r.rgb, fog_unit.rgb, fg);\n");
     if (out >> 4 & 1) o("  r.a = alpha_ref.z * 0.003921568627;\n");
     const bool six = (out & 7) == 1;
-    o("  frag = vec4(%s, %s);\n}\n", six && !(out & MIXED) ? "cut(r.rgb)" : "r.rgb", six && !(out & NO_ALPHA) ? "cut(r.a)" : "r.a");
+    o("  frag = vec4(%s, %s);\n}\n", six && !(out & MIXED) ? "cut(r.rgb)" : "r.rgb", six && !(out & NO_ALPHA) && !(out >> 4 & 1) ? "cut(r.a)" : out & UNASKED ? "1.0" : "r.a");
+    return o.s;
+}
+
+// The Nintendo 64's (n64/rdp.cpp says what the words are): its combiner, which makes (a - b) * c + d once or twice, and the part of its blender that doesn't need what's
+// drawn already. 255 is 1
+static std::string chip_shader(const ShaderKey &k) {
+    Text o;
+    const u32 *const w = &k.v[k.n - 4], gens = k.v[K_TEXGENS];
+    const bool twice = w[0] >> 1 & 1, as_it_is = w[0] >> 2 & 1;
+    const char *const way = k.v[K_OUT] & STRAIGHT ? "EVEN " : "";
+    o("%s", k_block);
+    o("WAY(0) %sin vec4 c0;\nWAY(1) %sin vec4 c1;\n", way, way);
+    for (u32 t = 0; t < gens; t++) o("WAY(%u) %sin vec2 t%u;\n", 2 + t, way, t);
+    o("MAPS uniform sampler2D map[8];\nWAY(0) out vec4 frag;\n");
+    o("float chance() { return fract(sin(dot(floor(gl_FragCoord.xy * 0.5), vec2(12.9898, 78.233)) + unit_konst[0].w * 40.0) * 43758.5453); }\n");
+    o("void main() {\n");
+    for (u32 t = 0; t < gens; t++) o("  vec4 s%u = texture(map[%u], t%u);\n", t, t, t);
+    for (u32 t = gens; t < 2; t++) o("  vec4 s%u = vec4(0.0);\n", t);
+    o("  vec4 shade = clamp(c0, 0.0, 1.0), r = vec4(0.0);\n");
+    if (as_it_is) o("  r = s0;\n");
+    else for (u32 n = 0; n <= twice; n++) {
+        const u32 hi = w[1], lo = w[2];
+        // (each second cycle has the other texture first)
+        const char *const first = n ? "s1" : "s0", *const second = n ? "s0" : "s1";
+        const auto color = [&](u32 x, u32 which) -> std::string {  // which: a, b, c, d
+            const bool c = which == 2;
+            switch (x) {
+                case 0: return n ? "r.rgb" : "vec3(0.0)";
+                case 1: return form("%s.rgb", first);
+                case 2: return form("%s.rgb", second);
+                case 3: return "unit_color[0].rgb";
+                case 4: return "shade.rgb";
+                case 5: return "unit_color[1].rgb";
+                case 6: return which == 1 ? "unit_konst[1].rgb" : c ? "unit_konst[2].rgb" : "vec3(1.0)";
+                case 7: return which == 0 ? "vec3(chance())" : which == 1 ? "unit_konst[0].yyy" : c && n ? "r.aaa" : "vec3(0.0)";
+            }
+            if (!c || x > 15) return "vec3(0.0)";
+            static const char *const more[8] = {"", "", "unit_color[0].aaa", "shade.aaa", "unit_color[1].aaa", "unit_konst[3].xxx", "unit_konst[0].xxx", "unit_konst[0].zzz"};
+            return x == 8 ? form("%s.aaa", first) : x == 9 ? form("%s.aaa", second) : more[x - 8];
+        };
+        const auto alpha = [&](u32 x, bool c) -> std::string {
+            switch (x) {
+                case 0: return c ? "unit_konst[3].x" : n ? "r.a" : "0.0";
+                case 1: return form("%s.a", first);
+                case 2: return form("%s.a", second);
+                case 3: return "unit_color[0].a";
+                case 4: return "shade.a";
+                case 5: return "unit_color[1].a";
+                case 6: return c ? "unit_konst[0].x" : "1.0";
+            }
+            return "0.0";
+        };
+        const auto all = [](const std::string &a, const std::string &b, const std::string &c, const std::string &d, bool three) {
+            const std::string none = three ? "vec3(0.0)" : "0.0", one = three ? "vec3(1.0)" : "1.0";
+            if (c == none || a == b) return d;
+            const std::string by = c == one ? "" : " * " + c;
+            if (b == d && b != none) return "mix(" + b + ", " + a + ", " + c + ")";
+            const std::string way = b == none ? a + by : a == none ? "-" + b + by : "(" + a + " - " + b + ")" + by;
+            return d == none ? way : way + " + " + d;
+        };
+        const u32 at[2][4] = {{hi >> 20 & 15, lo >> 28, hi >> 15 & 31, lo >> 15 & 7}, {hi >> 5 & 15, lo >> 24 & 15, hi & 31, lo >> 6 & 7}};
+        const u32 aa[2][4] = {{hi >> 12 & 7, lo >> 12 & 7, hi >> 9 & 7, lo >> 9 & 7}, {lo >> 21 & 7, lo >> 3 & 7, lo >> 18 & 7, lo & 7}};
+        const auto &x = at[n], &y = aa[n];
+        o("  r = vec4(%s, %s);\n", all(color(x[0], 0), color(x[1], 1), color(x[2], 2), color(x[3], 3), true).c_str(), all(alpha(y[0], false), alpha(y[1], false), alpha(y[2], true), alpha(y[3], false), false).c_str());
+        if (!n && twice) o("  r = clamp(r, -0.5, 1.5);\n");  // (one bit more than eight, and a sign)
+    }
+    o("  r = clamp(r, 0.0, 1.0);\n");
+    const u32 test = w[0] >> 4 & 3, covers = w[0] >> 6 & 3;
+    if (test == 1) o("  if (r.a < unit_color[3].a - 0.002) discard;\n");
+    else if (test == 2) o("  if (r.a < chance()) discard;\n");
+    if (covers) o("  if (r.a < %s) discard;\n", covers == 1 ? "0.5" : "0.125");
+    // the blender: its first step, if there are two, and what of the last one is done here
+    static const char *const from[4] = {"r.rgb", "r.rgb", "unit_color[3].rgb", "unit_color[2].rgb"}, *const by[4] = {"r.a", "unit_color[2].a", "shade.a", "0.0"};
+    const auto blended = [&](u32 m) {
+        const u32 p = m & 3, a = m >> 2 & 3, q = m >> 4 & 3, b = m >> 6 & 3;
+        const std::string x = a == 3 ? "" : form("%s * %s", from[p], by[a]);
+        if (b == 0) return a == 3 ? std::string(from[q]) : form("mix(%s, %s, %s)", from[q], from[p], by[a]);
+        if (b == 3) return x.empty() ? std::string("vec3(0.0)") : x;
+        return x.empty() ? std::string(from[q]) : x + " + " + from[q];
+    };
+    if (w[3] >> 8 & 1) o("  r.rgb = %s;\n", blended(w[3] & 255).c_str());
+    const u32 last = w[3] >> 9 & 255, how = w[3] >> 17 & 7;
+    if (how == 1) o("  r.rgb = %s;\n", blended(last).c_str());
+    else if (how == 2) o("  r = vec4(%s, %s);\n", from[last & 3], by[last >> 2 & 3]);       // (over what's there, by this alpha)
+    else if (how == 3) o("  r = vec4(%s, %s);\n", from[last >> 4 & 3], by[last >> 2 & 3]);  // (what's there by this alpha, and this over it)
+    if (w[0] >> 8 & 1) o("  r.a = 1.0;\n");
+    o("  frag = r;\n}\n");
     return o.s;
 }
 
 std::string fragment_shader(const ShaderKey &k) {
+    if (k.v[K_GEN] & CHIP) return chip_shader(k);
     if (k.v[K_OUT] & QUICK) return quick_shader(k);
     Text o;
     const u32 gen = k.v[K_GEN], gens = k.v[K_TEXGENS], stages = (gen >> 10 & 15) + 1, inds = std::min(gen >> 16 & 7, 4u);
@@ -893,7 +1008,7 @@ void fill_uniforms(const Gx &g, Uniforms &u, u64 matrices, u32 registers) {
     if (is(Gx::OF_IND)) for (u32 m = 0; m < 3; m++) {
         const auto s11 = [](u32 v) { return (s32)(v << 21) >> 21; };
         const u32 a = g.bp[6 + 3 * m], b = g.bp[7 + 3 * m], c = g.bp[8 + 3 * m], scale = (a >> 22 & 3) | (b >> 22 & 3) << 2 | (c >> 22 & 3) << 4;
-        const u32 e = scale > 48 ? scale - 32 : scale;  // (it moves the offset so many places less 17 to the left, and 32 of them are none)
+        const u32 e = scale & 31;  // (it moves the offset so many places less 17 to the left. Programs give a sixth bit, which the chip doesn't look at)
         u.ind[2 * m][0] = s11(a), u.ind[2 * m][1] = s11(b), u.ind[2 * m][2] = s11(c), u.ind[2 * m][3] = e << 24;
         u.ind[2 * m + 1][0] = s11(a >> 11), u.ind[2 * m + 1][1] = s11(b >> 11), u.ind[2 * m + 1][2] = s11(c >> 11), u.ind[2 * m + 1][3] = 0;
         for (u32 j = 2 * m; j < 2 * m + 2; j++) {
@@ -906,12 +1021,12 @@ void fill_uniforms(const Gx &g, Uniforms &u, u64 matrices, u32 registers) {
         const u32 a = g.xf_reg[0x18], b = g.xf_reg[0x19];
         for (u32 k = 0; k < 9; k++) u.index[k / 4][k % 4] = (k < 5 ? a >> 6 * k : b >> 6 * (k - 5)) & 63;
     }
-    if (is(Gx::OF_ALPHA)) u.alpha_ref[0] = g.bp[0xF3] & 255, u.alpha_ref[1] = g.bp[0xF3] >> 8 & 255, u.alpha_ref[2] = g.bp[0x42] & 255, u.alpha_ref[3] = g.bp[0xF4] & 0xFFFFFF;
+    if (is(Gx::OF_ALPHA)) u.alpha_ref[0] = g.bp[0xF3] & 255, u.alpha_ref[1] = g.bp[0xF3] >> 8 & 255, u.alpha_ref[2] = (g.bp[0x42] & 0xFC) | (g.bp[0x42] >> 6 & 3), u.alpha_ref[3] = g.bp[0xF4] & 0xFFFFFF;
     if (is(Gx::OF_ALPHA)) for (u32 k = 0; k < 4; k++) u.alpha_unit[k] = (u.alpha_ref[k / 2] + (k & 1 ? 0.5f : -0.5f)) * (1 / 255.0f);
     if (!is(Gx::OF_FOG)) return;
     const Fog fog = fog_of(g);
     u.fog[0] = fog.a, u.fog[1] = fog.b, u.fog[2] = fog.c, u.fog[3] = 12582912;  // (whole())
-    u.fog_by[0] = fog_by_place(g), u.fog_by[1] = u.fog_by[2] = u.fog_by[3] = 0;
+    u.fog_by[0] = fog_by_place(g), u.fog_by[1] = 1.5f /* (cut()) */, u.fog_by[2] = u.fog_by[3] = 0;
     for (u32 k = 0; k < 4; k++) u.fog_color[k] = k < 3 ? g.bp[0xF2] >> (16 - 8 * k) & 255 : 0.498f;  // (below())
     for (u32 k = 0; k < 4; k++) u.fog_unit[k] = k < 3 ? u.fog_color[k] * (1 / 255.0f) : 50331648;  // (cut())
 }

@@ -88,4 +88,4 @@ The sound waits about as long as the picture, a hundredth or two.
 ## If it's still slow
 
 It may be the game: some are heavier than what a Switch can do, and it's being worked on. [What works](What-works.md#how-fast-switch) has what's been measured. If yours isn't there, tell which game and
-region it is, where it happens, and what the corner says: [Telling of a problem](Problems.md#telling-of-a-problem).
+region it is, where it happens, and what the corner says: [Telling of a problem](Logs.md).

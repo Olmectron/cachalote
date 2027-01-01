@@ -57,7 +57,7 @@ As they come, with a full controller (a Pro Controller, two Joy-Cons, or the con
 | **Right stick** | C stick | the pointer | the pointer | [lifts it to point](#pointing) | right stick |
 | **Cross** | cross | cross | cross | cross | cross |
 | **Left stick, pressed** | | HOME | HOME | HOME | HOME |
-| **Right stick, pressed** | | pointer to the middle | pointer to the middle | "this is level", and lifts it to point | |
+| **Right stick, pressed** | | pointer to the middle | pointer to the middle | "this is level", and lifts it to point: press it, or hold it while you point | |
 
 A GameCube controller, by its adapter, is one, with its triggers.
 

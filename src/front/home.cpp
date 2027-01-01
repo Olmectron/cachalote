@@ -63,7 +63,7 @@ struct Finder {
             if (g.cafe) for (CafeImage &i : cafe_images(g.path, home)) add({i.what, (int)i.w, (int)i.h, std::move(i.px), false, i.w == i.h ? Shot::CHOSEN : Shot::CHANNEL});
             for (const std::string &f : files) if (!stop) add(own_picture(home + "/icons", f));
             std::string why;
-            if (const auto d = stop || g.cafe ? nullptr : open_disc(g.path, home + "/common.key", why)) {
+            if (const auto d = stop || g.cafe || g.cartridge ? nullptr : open_disc(g.path, home + "/common.key", why)) {
                 for (Shot &s : icon::of_saves(home, *d)) add(std::move(s));
                 Banner b;
                 if (!stop && read_banner(*d, b)) {
@@ -78,13 +78,14 @@ struct Finder {
         if (net) covers = true, threads.emplace_back([=, this] {
             plat_worker_starts();
             std::string why;
-            const int n = icon::find_covers(g.id, g.cafe, *net, [&](icon::Cover &&c) {
+            const auto one = [&](icon::Cover &&c) {
                 Shot s{c.what, 0, 0, {}, false, Shot::COVER};
                 std::string no;
                 if (!picture::read((const u8 *)c.file.data(), c.file.size(), s.w, s.h, s.px, no)) return LOG("[icon] %s: %s\n", c.what.c_str(), no.c_str());
                 if (c.open && s.w > s.h) only_front(s);
                 add(s.w > 512 || s.h > 512 ? icon::small_of(s, 512, 512) : std::move(s));
-            }, why);
+            };
+            const int n = g.cartridge ? icon::find_covers_64(g.file, g.id, *net, one, why) : icon::find_covers(g.id, g.cafe, *net, one, why);
             LOG("[icon] %d covers %s\n", n, why.c_str()), covers = false;
         });
     }
@@ -253,7 +254,7 @@ bool Front::to_home(const Game &g, bool asked) {
         return host.icon_there(id);
     }
     ToHome h;
-    const std::string console = g.cafe ? "Wii U" : g.wii ? "Wii" : "GameCube";
+    const std::string console = g.cafe ? "Wii U" : g.cartridge ? "Nintendo 64" : g.wii ? "Wii" : "GameCube";
     h.cut = {id, g.name, g.maker.empty() ? console : g.maker, g.path};
     if (g.wii && !g.picture.empty()) h.shots.push_back({"Its channel, small", (int)list::PIC_W, (int)list::PIC_H, g.picture, false, Shot::ICON});
     if (Shot s{"The last picture you saw of it", 0, 0, {}, false, Shot::SEEN}; picture::read(icon::seen_file(host.home, g.path), s.w, s.h, s.px, why)) h.shots.push_back(std::move(s));

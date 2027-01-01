@@ -11,9 +11,10 @@ struct Shader {
     u32 stage = 0;
     u32 blocks[16]{};                     // how many numbers of 4 each block may be read, 0: it isn't
     u32 constants = 0;                    // the same of the registers
-    struct Tex { u8 unit, sampler, dim, kind; bool shadow; };  // kind: 0 float, 1 signed, 2 unsigned
+    struct Tex { u8 unit, sampler, dim, kind; bool shadow, points = false; };  // kind: 0 float, 1 signed, 2 unsigned; points: its size or its points are asked for, one by one
     std::vector<Tex> textures;
-    u32 outputs = 0;                      // of a pixel's: colours by bits, bit 8: depth
+    static constexpr u32 PLACE = 0x200;
+    u32 outputs = 0;                      // of a pixel's: colours by bits, bit 8: depth; and PLACE: it asks where on the picture it is
     bool discards = false;
     std::string wrong;                    // what it has that isn't known
 };

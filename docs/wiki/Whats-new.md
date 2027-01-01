@@ -1,6 +1,51 @@
 # What's new
 
-The newest first. To update, put the new `cachalote.nro` where the old one is: games, saves and settings stay. Downloads: [Releases](https://github.com/Olmectron/cachalote/releases).
+The newest first. To update, put the new `cachalote.nro` where the old one is, or [let the program do it](Updates.md): games, saves and settings stay. Downloads: [Releases](https://github.com/Olmectron/cachalote/releases).
+
+## 0.2.0
+
+Since 0.1.4.
+
+### Nintendo 64
+
+- **Its games**, experimental: `.z64`, `.v64`, `.n64`, or in a `.zip`, in the same folder and the same list. With the sizes, the filters, 16:9 and the frames in between of the rest. [How](Nintendo-64.md)
+- **Rumble Pak and Controller Pak**, both at once, and a **Transfer Pak** that takes a Game Boy's game and its save from Toronja Loader's list, or from any folder
+
+### Updates and logs
+
+- **The program brings its own newer versions**: with internet, the list says when there's one, and installs it if you want. It can be turned off, and any version can be installed, or the last one brought back: [how](Updates.md)
+- **A game that stopped by itself can be told of** with a phone: the list asks, and nothing is sent without you. The log of one that only went wrong can be kept too, from the game's own settings: [how](Logs.md)
+- The logs go to the card far less often, and can be written only when something fails, or never
+
+### On a PC
+
+- **A program for Windows**, experimental: GameCube, Wii and Nintendo 64 games, with the same folders as the console's card. [How](Windows.md)
+
+### Speed
+
+- Games that went below their speed at 2x with the clocks a Switch has in the hands stay at it: those that do a lot for each thing they draw, those whose pictures take nearly all of a field, and European ones of 50
+- Films that went a few pictures slow for a while go at their pace, and menus that stopped for a moment as something was loaded don't
+- **Dynamic resolution** works in more GameCube and Wii games, and in [Wii U games](Wii-U.md) too
+- Titles from the shop start without standing still for a second or two
+
+### The picture
+
+- **Frames in between**: steadier, no longer coming and going with a game near its limit, and for European games of 50 pictures a second as well
+- **[50 Hz games at 60](Frames-in-between.md#european-games-of-50)**: a European game that only has 50 makes 60 itself
+- In 16:9, figures of some games were bent, or a few of their pieces were elsewhere. Only the camera is changed now. And what a game keeps just past the picture's sides, as the stars of a closed menu, stays out of sight
+- Messages written with the console's own letters are as wide as they should be: in some games their lines were cut at both sides
+- Bubbles and splashes of paint, boxes that were empty and figures with their arms open came out wrong in some games
+
+### Games that stopped
+
+- Some didn't start, stayed in black, or waited for ever at their first save, at a race's second lap or as a chapter began. They go on
+- Games that found a disc that isn't a factory's, minutes later, and stopped with an error
+
+### In the hands
+
+- Shaking the remote with a button is always seen by the game
+- Held sideways, the remote is lifted to point for as long as its button is held, too: [how](Wii-Remote.md#held-sideways)
+- The list of buttons opens as it was left, a full controller's or a single Joy-Con's, or as what's in your hands
 
 ## 0.1.4
 

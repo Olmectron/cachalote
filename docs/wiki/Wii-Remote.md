@@ -95,6 +95,7 @@ Some games go from one way of holding it to the other all the time: sideways to 
 
 - **To point**: move the right stick, press it, or touch the screen. The remote is lifted, with the buttons of the one that points (**A** is A, **B** is B; **X** and **ZL** still are A and B too). With *Moving points* on, your
   controller moves it from there
+- **With a button held**, if you like that better: hold the right stick pressed, or the button of yours you choose for *This is level; lifts it to point*. It's lifted while you hold it, and goes back as you let go
 - **To go back**: just walk. It's sideways again as soon as you use the left stick or the cross, or three seconds after you stopped pointing. While B is held it stays where it is, as many games turn the view with it
 - **Its front to the ceiling**, as some ask for to rest or to reload: hold **ZR**, and press the button the game wants
 - If the game doesn't ask for the pointer at that moment, none of this gets in the way: the remote stays as it is

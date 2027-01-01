@@ -32,6 +32,7 @@ struct Pad {  // a standard controller, as the serial interface sends it
     bool connected = false;
     u16 buttons = 0;
     u8 x = 128, y = 128, cx = 128, cy = 128, l = 0, r = 0;
+    u8 c = 0;  // a Nintendo 64's four yellow buttons: 1 up, 2 down, 4 left, 8 right
 };
 
 struct WiiPad {  // a Wii Remote, and what's plugged into it
@@ -90,12 +91,20 @@ struct Same {
     virtual u32 peek(System &s, u32 at) = 0;     // a pixel read back: each console's chip draws it its own way
 };
 
+// Another console in the place of this one's program (n64/deck.h): the renderer, the controllers and the sound are this one's
+struct OtherConsole {
+    virtual ~OtherConsole() = default;
+    virtual void field() = 0;            // to its next picture
+    virtual double seconds() const = 0;  // how long a field of its takes
+};
+
 struct System {
     explicit System(bool wii);
     ~System();
     Cpu cpu{};
     Code code;
     const bool wii;
+    std::unique_ptr<OtherConsole> other;  // set: nothing of its own runs
     u8 *mem = nullptr;     // Cpu::mem
     u8 *aram = nullptr;    // the GameCube's 16 MB of audio memory
     Gx *gx = nullptr;
@@ -139,6 +148,7 @@ struct System {
     void exception(u32 vector);
     void update_interrupts();
     void irq(u32 bit, bool on);
+    u32 paged(u32 addr);  // where it is, for one past the memory
     u32 read(u32 addr, u32 size);
     u32 list_status(bool taken);  // the command processor's; taken: with whether all of it was read
     void write(u32 addr, u64 v, u32 size);
@@ -162,7 +172,16 @@ struct System {
     u32 nowhere = 0;         // how many times it went on where there's no memory
     bool another_program();  // of the disc's, at its start
     bool a_module(u32 pc);   // of the program's, with that address in its code: all of it is translated
-    std::unordered_map<u32, u32> modules_lost;  // where they begin, and how many times what was there was changed
+    struct Making { Whole whole; u64 job = 0, since = 0; u32 id = 0; };
+    std::deque<std::unique_ptr<Making>> making;  // or is being, on `aside`
+    bool drop_pieces(u32 lo, u32 hi);            // of that code. False: it's inside the program's own
+    void modules_made();
+    // Where they begin; which one was there; how many times what was in it was changed, for as long as it's there, and in which field the last time; and for
+    // how many fields it's then made by pieces
+    struct Lost { u32 id = 0, times = 0; u64 at = 0; u32 rest = 600; };
+    std::unordered_map<u32, Lost> modules_lost;
+    u32 module_at(u32 lo) const;  // which one has code that begins there; 0: none
+    void module_lost(u32 lo, u32 id, u32 times = 1);
     struct Start { u64 at; u32 size, entry; bool packed; };
     std::vector<Start> starts;  // of each of the disc's programs: its place there, its size if it's packed, and where it starts
     const Disc *starts_of = nullptr;
@@ -197,7 +216,7 @@ struct System {
     u16 pe[0x20]{};
     void pe_event(bool finish, u32 token);
     // What the graphics chip will tell, in its order: when it gets there it has worked `cost` cycles more, after what it was doing
-    struct PeEvent { u64 at; bool finish; u32 token; u64 job, cost; };  // job: the reader's, which has it
+    struct PeEvent { u64 at; bool finish; u32 token; u64 job, cost, asked; };  // job: the reader's, which has it; asked: when
     std::deque<PeEvent> pe_waiting;
     u64 pe_busy = 0;  // until then
     u64 pe_late = 0;  // how long the first of them is late
@@ -209,12 +228,24 @@ struct System {
     // For a program this console can't keep up with, the processor is made slower (Cpu::slower)
     struct { u64 real = 0; double work = 0, waits = 0; u32 asked = 0, fields = 0; bool on = false; } pace;  // (real: when this field began. The host adds to it what it sleeps)
     void keep_up();
+    // A program with two frame buffers can go in two ways. It draws a picture as soon as it's made, which is over before the field is, and waits for the next one;
+    // or the chip got there late once, the other buffer is still seen until the field's end, and from then on each is drawn while the next is made. It goes
+    // on as it began. The first way leaves this console waiting for its own reader with nothing else to do; so if there's no time for that, one end of the
+    // drawing is told after the next field has begun, as if the chip had been late. It's one picture that's seen twice, and six milliseconds less a field
+    struct {
+        bool due = false, looks = false, never = false;  // the next end is to be late; one was, and it's being seen what for
+        u32 fields = 0, tries = 0;                        // since the last one, and those that weren't good for anything
+        u64 waited = 0;                                   // ticks, in this field, for an end of a picture that wasn't begun with the field, with nothing else to do
+        double waits = 0, before = 0;                     // of a field's time, and how much it was before it
+    } late_end;
+    void look_at_ends();
+    u64 next_field() const;  // when it begins
 
     u16 vi[0x40]{};
     u32 vi_line = 1;
     u64 vi_line_at = 0;
     void video_event();
-    void beam_event(bool second);
+    void beam_event();
     u32 vi_lines() const;
     u64 vi_line_time() const;
     u32 now_1970() const;          // the clock's time, in seconds since 1970
@@ -228,6 +259,7 @@ struct System {
     u32 language = language::ENGLISH;  // the one its settings say. The same: once, as they start
     void speak(u32 l);         // before it starts
     u32 languages() const { return disc ? languages_of(*disc) : 0; }
+    bool quick = false;        // one that shows 50 pictures a second has as many as the others, each of its lines that much shorter
     bool widen = false;        // a GameCube's scenes are drawn wider: the program isn't to leave out what's at the sides
     void widen_program();
     void set_widen(bool on);   // at any time: the player chose another shape
@@ -270,7 +302,7 @@ struct System {
         std::unique_ptr<saves::Card> folder;  // the same; it, or that file
         u8 command = 0, status = 0x41;
         u32 pos = 0, addr = 0;
-        bool interrupt = false, dirty = false;
+        bool writing = false, interrupt = false, dirty = false;
         u32 quiet = 0;  // fields since the last write
     } cards[2];
     std::unique_ptr<struct Mic> mic;  // the microphone, in the second card's place: mic.h
@@ -311,6 +343,7 @@ struct System {
 
     struct Ipc;
     Worker worker, keeper;  // one reads the disc, the other writes what's kept
+    Worker aside;           // and this one translates what's large (a_module)
     Worker mixer;           // the sound processor's work (Dsp::mixed)
     u64 disc_job = 0;
     u64 slow_job = 0, slow_since = 0;

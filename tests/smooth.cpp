@@ -8,8 +8,10 @@
 #include <random>
 void log_line(const char *, ...) {}
 void code_flush(Code &, u32, u32) {}
+void plat_window() {}
 u8 *plat_memory() { return nullptr; }
 void plat_worker_starts() {}
+void plat_slow_starts() {}
 void plat_reader_starts() {}
 void plat_joy_starts() {}
 void plat_share_starts() {}
@@ -52,6 +54,8 @@ struct Case {
     bool uneven = false;              // all its work is in the fields that draw, and next to none in the others
     u32 most_turns = 400;             // allowed: from having them to not having them, or back (each one that fills a gap is two)
     double breathes = 0;              // the chip's goes up and down by so much, in turns of six seconds: another view
+    bool asks = false;                // it looks at what it has drawn: once a picture it waits until all that was sent is painted
+    double most_lost = 9999;          // allowed: fields that begin late, of those that have time for all, in 100 seconds
 };
 static const Case k_cases[] = {
     {"sixty", 60, 9, 4, 6, 1, 0, 0, 0, 0.05, 5}, {"thirty, without", 60, 9, 4, 6, 2, 0, 0, 0, 1, 9999, 0, 0, false, true}, {"thirty", 60, 9, 4, 6, 2, 0, 0, 0, 0.05, 10}, {"twenty", 60, 9, 4, 6, 3, 0, 0, 0, 0.05, 20},
@@ -63,10 +67,13 @@ static const Case k_cases[] = {
     {"too slow, without", 60, 19, 4, 6, 1, 0, 0, 0, 1, 9999, 0, 0, false, true}, {"too slow", 60, 19, 4, 6, 1, 0, 0, 0, 0.12, 60}, {"slower", 60, 21, 4, 6, 1, 0, 0, 0, 0.12, 60}, {"and slower", 60, 25, 4, 6, 1, 0, 0, 0, 0.12, 60},
     {"at half its speed", 60, 33.4, 4, 6, 1, 0, 0, 0, 0.12, 60}, {"thirty, too slow", 60, 20, 4, 6, 2, 0, 0, 0, 0.12, 60}, {"too slow at 120", 120, 20, 3, 3, 1, 0, 0, 0, 0.12, 200},
     {"thirty at 120, up to sixty", 120, 9, 3, 3, 2, 0, 0, 0, 0.27, 6050, 0, 0, false, false, 1}, {"too slow at 120, up to sixty", 120, 20, 3, 3, 1, 0, 0, 0, 0.32, 7400, 0, 0, false, false, 1},
-    {"fifty", 60, 9, 4, 6, 1, 0, 0, 0, 0.05, 20, 0, 0, true}, {"twenty-five", 60, 9, 4, 6, 2, 0, 0, 0, 0.05, 20, 0, 0, true},
+    {"fifty", 60, 9, 4, 6, 1, 0, 0, 0, 0.05, 20, 0, 0, true}, {"fifty, and painting them is dear", 60, 9, 12, 9, 1, 0, 0, 0, 0.3, 1200, 0, 0, true}, {"fifty, for one and for two by turns", 60, 9, 4, 6, 1, 0, 0, 2, 0.5, 20, 0, 0, true, false, 0, false, 9999},
+    {"fifty, by turns, without", 60, 9, 11, 9, 1, 0, 0, 2, 1, 9999, 0, 0, true, true}, {"fifty, by turns, and dear", 60, 9, 11, 9, 1, 0, 0, 2, 0.5, 1200, 0, 0, true, false, 0, false, 9999},
+    {"fifty, and it stops now and then", 60, 9, 11, 9, 1, 700, 180, 2, 0.55, 2500, 0, 0, true, false, 0, false, 9999, 0, false, 100}, {"twenty-five", 60, 9, 4, 6, 2, 0, 0, 0, 0.05, 20, 0, 0, true},
     {"thirty, all in one field", 60, 10, 5, 6, 2, 0, 0, 0, 0.1, 30, 0, 0, false, false, 1, true}, {"and the chip with much to do", 60, 10, 10, 12.6, 2, 0, 0, 0, 0.1, 30, 0, 0, false, false, 1, true},
     {"and now more, now less", 60, 10, 10, 13, 2, 0, 0, 0, 0.5, 2760, 0, 0, false, false, 1, true, 12, 3}, {"about as much as there's time for", 60, 10, 8, 14.5, 2, 0, 0, 0, 0.5, 2760, 0, 0, false, false, 1, true, 12, 1.5},
     {"a heavy one, without", 60, 10, 10, 13, 2, 0, 0, 0, 1, 9999, 0, 0, false, true, 1, true, 200, 3}, {"a heavy one, its work too", 60, 10, 10, 13, 2, 0, 0, 0, 0.5, 2760, 3, 0, false, false, 1, true, 12, 3},
+    {"thirty, and it looks at it", 60, 9, 9.6, 9.5, 2, 0, 0, 0, 0.1, 30, 0.7, 0, false, false, 1, true, 12, 0.7, true, 60}, {"with more to do now and then", 60, 9, 9.6, 9.5, 2, 75, 4, 0, 0.1, 160, 0.7, 0, false, false, 1, true, 12, 0.7, true, 160},
     {"loads", 60, 9, 4, 6, 1, 0, 0, 0, 0.05, 400, 0, 300}, {"thirty with loads", 60, 9, 4, 6, 2, 0, 0, 0, 0.05, 400, 0, 300},
 };
 int main(int n_args, char **args) {
@@ -83,6 +90,7 @@ int main(int n_args, char **args) {
         Pace pace(SECOND);
         pace.fills = !c.plain, pace.limit = c.limit;
         Between b;
+        if (c.fifty) b.field_ns = 2e7;
         const double each = SECOND / c.hz, field = SECOND / 60;
         double painter = 0, chip = 0, t = 0, lag = 0, last_began = 0, held = 0, painted_ms = 0, worked = 0;
         bool telling = false, has = false;
@@ -108,15 +116,18 @@ int main(int n_args, char **args) {
         u32 to = 0x1000, latest = 0, until = c.every, n = 0;
         const u32 screens = c.plain ? 3 : getenv("SCREENS") ? atoi(getenv("SCREENS")) : 4;
         u32 made_by_now = 0;
+        double began_at = 0;
         double lasted = c.chip * MS, kinds[2]{0.5 * MS, c.chip * MS};
         for (u32 k = 1; k < 6600; k++) {
             tell_until(t), telling = tell && k > first && k < first + 40;
-            if (c.fifty) { if (t < k * SECOND / 50) t = k * SECOND / 50; pace.by_itself = true; }
+            if (c.fifty) { if (t < k * SECOND / 50) t = k * SECOND / 50; pace.by_itself = true, pace.by_clock(SECOND / 50, c.work * MS); }
             else if (const u64 at = pace.next(k, t, held); at > t) t = at;
             tell_until(t);
             const double chip_takes = c.chip + c.breathes * std::sin(k * 6.283 / 360);
+            if (k == 1200) began_at = t;
             const double began = t, much = (!c.uneven ? c.work : until == 1 ? c.work * c.every - 1 : 1) + 0.3 * bell(dice) + c.waves * std::sin(k * 6.283 / 480) + (c.one_in && k % c.one_in == 0 ? c.more : 0) + (c.sleeps && k % 1500 == 0 ? c.sleeps : 0);
             held = std::max(0.0, painter - field - t);
+            if (c.asks && until == 1) held = std::max(held, painter - t);
             const double done = t + held + much * MS;
             std::unique_ptr<Packet> p;
             const bool draws = !--until;
@@ -168,7 +179,8 @@ int main(int n_args, char **args) {
             for (u32 i = 0; i < window; i++) off += std::abs(seen[k + i] - o - a * i), again += seen[k + i] == seen[k + i - 1], many++;
         }
         off /= many;
-        const bool is = off <= c.most_off && again <= c.most_again && turns <= c.most_turns;
+        const double lost = (t - began_at) / (c.fifty ? SECOND / 50 : field) - 5400;  // (of the last ninety seconds)
+        const bool is = off <= c.most_off && again <= c.most_again && turns <= c.most_turns && lost <= c.most_lost;
         good &= is;
         if (is && seed > 1) continue;
         const Pace::Told says = pace.told();

@@ -8,8 +8,8 @@
 #include <cstdlib>
 
 namespace controls {
-const char *const k_kinds[KINDS] = {"GameCube controller", "Wii Remote + Nunchuk", "Wii Remote, pointing", "Wii Remote, sideways", "Classic Controller Pro", "Game Boy Advance, built in", "Game Boy Advance, another console", "Nothing", "Wii U GamePad", "Wii U Pro Controller"};
-const char *const k_kind_keys[KINDS] = {"gamecube", "nunchuk", "remote", "sideways", "classic", "advance", "away", "nothing", "gamepad", "pro"};
+const char *const k_kinds[KINDS] = {"GameCube controller", "Wii Remote + Nunchuk", "Wii Remote, pointing", "Wii Remote, sideways", "Classic Controller Pro", "Game Boy Advance, built in", "Game Boy Advance, another console", "Nothing", "Wii U GamePad", "Wii U Pro Controller", "Nintendo 64 controller"};
+const char *const k_kind_keys[KINDS] = {"gamecube", "nunchuk", "remote", "sideways", "classic", "advance", "away", "nothing", "gamepad", "pro", "n64"};
 const char *const k_sticks[3] = {"left stick", "right stick", "none"};
 
 static constexpr const char *k_names[BUTTONS] = {"A", "B", "X", "Y", "Up", "Down", "Left", "Right", "L", "R", "+", "-", "ZL", "ZR", "L3", "R3", "LS-up", "LS-down", "LS-left", "LS-right", "RS-up", "RS-down", "RS-left", "RS-right", "Shake", "Touch", "Click", "Click-2"};
@@ -43,15 +43,19 @@ static const Action k_advance[] = {{"A", "a", A, A}, {"B", "b", B, B}, {"Select"
     {"Pad up", "up", UP, 0}, {"Pad down", "down", DOWN, 0}, {"Pad left", "left", LEFT, 0}, {"Pad right", "right", RIGHT, 0}, {"Left stick, pressed", "l3", L3, 0}, {"Right stick, pressed", "r3", R3, 0}
 static const Action k_gamepad[] = {BOTH, {"A finger on its screen", "point", L3, 0}, {"The finger touches", "touch", ZR, 0}, {"Blow into the microphone", "blow", 0, 0}}, k_pro[] = {BOTH};
 #undef BOTH
+// (its stick goes as far as the thumb takes it; its four yellow buttons are a second stick's as well)
+enum { N_C_UP = 6, N_PAD = 10 };
+static const Action k_n64[] = {{"A", "a", A, A}, {"B", "b", B, B}, {"Start", "start", PLUS, PLUS}, {"Z", "z", ZL | ZR, L}, {"L", "l", L, L3}, {"R", "r", R, R},
+    {"C up", "c-up", X, X}, {"C down", "c-down", 0, 0}, {"C left", "c-left", Y, Y}, {"C right", "c-right", 0, 0}, {"Pad up", "up", UP, 0}, {"Pad down", "down", DOWN, 0}, {"Pad left", "left", LEFT, 0}, {"Pad right", "right", RIGHT, 0}};
 #define LIST(k) {k, (u32)std::size(k)}
 Actions actions(Kind k) {
-    static const Actions all[KINDS] = {LIST(k_gamecube), LIST(k_nunchuk), LIST(k_remote), LIST(k_sideways), LIST(k_classic), LIST(k_advance), {nullptr, 0}, {nullptr, 0}, LIST(k_gamepad), LIST(k_pro)};
+    static const Actions all[KINDS] = {LIST(k_gamecube), LIST(k_nunchuk), LIST(k_remote), LIST(k_sideways), LIST(k_classic), LIST(k_advance), {nullptr, 0}, {nullptr, 0}, LIST(k_gamepad), LIST(k_pro), LIST(k_n64)};
     return all[k];
 }
 Sticks sticks(Kind k) {
-    static const StickOf gamecube[] = {{"Control Stick", "stick", LEFT_STICK}, {"C Stick", "c-stick", RIGHT_STICK}}, nunchuk[] = {{"Nunchuk's stick", "stick", LEFT_STICK}, {"Moves where it points", "pointer", RIGHT_STICK}, {"Swings the remote", "swing", NO_STICK}},
+    static const StickOf n64[] = {{"Control Stick", "stick", LEFT_STICK}, {"C buttons", "c-stick", RIGHT_STICK}}, gamecube[] = {{"Control Stick", "stick", LEFT_STICK}, {"C Stick", "c-stick", RIGHT_STICK}}, nunchuk[] = {{"Nunchuk's stick", "stick", LEFT_STICK}, {"Moves where it points", "pointer", RIGHT_STICK}, {"Swings the remote", "swing", NO_STICK}},
         remote[] = {{"Moves where it points", "pointer", RIGHT_STICK}, {"Swings the remote", "swing", RIGHT_STICK}, {"Pushes and pulls it", "push", LEFT_STICK}}, sideways[] = {{"Tilts the remote", "swing", NO_STICK}, {"Lifts it to point", "pointer", RIGHT_STICK}}, classic[] = {{"Left stick", "left-stick", LEFT_STICK}, {"Right stick", "right-stick", RIGHT_STICK}};
-    static const Sticks all[KINDS] = {LIST(gamecube), LIST(nunchuk), LIST(remote), LIST(sideways), LIST(classic), {nullptr, 0}, {nullptr, 0}, {nullptr, 0}, LIST(classic), LIST(classic)};
+    static const Sticks all[KINDS] = {LIST(gamecube), LIST(nunchuk), LIST(remote), LIST(sideways), LIST(classic), {nullptr, 0}, {nullptr, 0}, {nullptr, 0}, LIST(classic), LIST(classic), LIST(n64)};
     return all[k];
 }
 
@@ -298,6 +302,22 @@ void Player::gamecube(const Settings &s, Hand h, Pad &to) {
     };
     to.l = down(G_L, G_L_HALF, ZL, h.trigger[0]), to.r = down(G_R, G_R_HALF, ZR, h.trigger[1]);
 }
+void Player::n64(const Settings &s, Hand h, Pad &to) {
+    to = {}, to.connected = h.here;
+    if (!h.here) return;
+    const u32 b = held(h, 1 / 60.0f), *m = s.map[N64][h.single];
+    static const u16 k_to[] = {Pad::A, Pad::B, Pad::START, Pad::L, Pad::Z, Pad::R}, k_pad[] = {Pad::UP, Pad::DOWN, Pad::LEFT, Pad::RIGHT};
+    for (u32 j = 0; j < 6; j++) if (b & m[j]) to.buttons |= k_to[j];
+    float l[2], r[2];
+    stick_of(s, N64, 0, h, l), stick_of(s, N64, 1, h, r);
+    const bool way[4] = {r[1] > 0.5f, r[1] < -0.5f, r[0] < -0.5f, r[0] > 0.5f};
+    for (u32 j = 0; j < 4; j++) {
+        if (way[j] || b & m[N_C_UP + j]) to.c |= 1 << j;
+        if (b & m[N_PAD + j]) to.buttons |= k_pad[j];
+    }
+    const auto axis = [](float v) { return (u8)std::clamp(128 + (int)(v * 100), 0, 255); };
+    to.x = axis(l[0]), to.y = axis(l[1]);
+}
 u32 Player::advance(const Settings &s, Hand h) {
     if (!h.here) return 0;
     const u32 b = held(h, 1 / 60.0f), *m = s.map[ADVANCE][h.single];
@@ -314,6 +334,10 @@ static void lowered(float *v, float level) {  // as it is for who holds it with 
     const float c = std::cos(level), z = std::sin(level), y = v[1] * c - v[2] * z;
     v[2] = v[1] * z + v[2] * c, v[1] = y;
 }
+// Shaken by a button: seven times a second there and back, as a hand would. Quicker than that, programs that look at it once or twice a field see now something
+// and now nothing; and it's there and back once at least, or a short press wasn't seen at all
+constexpr u32 THERE_AND_BACK = 30;
+static float shaking(u32 k) { return -std::cos(6.2832f * (float)k / THERE_AND_BACK); }
 static void force(u8 motion, const float *down, const float *low, float level, bool sideways, bool push, u32 pushes, float *to) {
     float f[3] = {0, 0, 1};  // right, forward, up
     if (motion) {
@@ -321,7 +345,7 @@ static void force(u8 motion, const float *down, const float *low, float level, b
         lowered(f, level);
         if (motion == 1) f[2] += 1;
     }
-    if (push) f[0] += pushes / 5 & 1 ? 2.5f : -2.5f, f[2] += pushes / 5 & 1 ? 2.5f : -2.5f;
+    if (push) f[0] += 2.5f * shaking(pushes), f[2] += 2.5f * shaking(pushes);
     if (sideways) to[0] = -f[1], to[1] = f[0], to[2] = f[2];  // (its front is to the left, and its left towards who holds it)
     else to[0] = -f[0], to[1] = -f[1], to[2] = f[2];
 }
@@ -331,8 +355,8 @@ void Player::wii(const Settings &s, Kind k, Hand h, WiiPad &to) {
     if (!to.connected) return;
     constexpr float dt = 0.005f;
     // Held sideways it sees no screen, and some programs ask for it now and then, if they ask what it sees at all: a stick or a finger that points lifts
-    // it, or its button held, and it's one that points, its buttons too. It goes back as soon as its player walks, or three seconds after; not with B held,
-    // which is how some of them turn what's looked at. Another button stands it up
+    // it, or its button held, and it's one that points, its buttons too. It goes back as soon as its player walks, or three seconds after, or as its button is let go
+    // if it was held; not with B held, which is how some of them turn what's looked at. Another button stands it up
     const Kind as = k;
     u32 b = held(h, dt), more = 0;
     bool stands = false, asked = false;
@@ -343,7 +367,9 @@ void Player::wii(const Settings &s, Kind k, Hand h, WiiPad &to) {
         stands = b & own[W_STAND], asked = b & own[W_CENTRE];
         if ((h.touching || h.slid[0] || h.slid[1] || std::hypot(p[0], p[1]) > 0.3f || asked) && !blind) lifted = 600;
         else if (blind || b & (own[W_UP] | own[W_DOWN] | own[W_LEFT] | own[W_RIGHT])) lifted = 0;
+        else if (lifted && !asked && asking > 60) lifted = 0;  // (its button is let go, and it wasn't only pressed)
         else if (lifted && !(b & own[W_B])) lifted--;
+        asking = asked ? asking + 1 : 0;
         if (lifted && !up) point[0] = point[1] = away[0] = away[1] = 0;
         if (lifted || stands) {  // (its own A and B are still those)
             k = REMOTE, more = (b & own[W_A] ? WiiPad::A : 0) | (b & own[W_B] ? WiiPad::B : 0);
@@ -384,7 +410,10 @@ void Player::wii(const Settings &s, Kind k, Hand h, WiiPad &to) {
     if (settling && h.motion.here) settling--;
     recentred = centre;
     const float at_rest[3] = {0, 0, -1};
-    const bool push = on(W_SHAKE), push_left = k == NUNCHUK && on(W_SHAKE_NUNCHUK);
+    const bool shakes[2] = {on(W_SHAKE), k == NUNCHUK && on(W_SHAKE_NUNCHUK)};
+    for (u32 j = 0; j < 2; j++) if (shakes[j]) shake_ends[j] = std::max(shake_ends[j], pushes ? 1u : THERE_AND_BACK);
+    const bool push = shake_ends[0], push_left = shake_ends[1];
+    for (u32 &e : shake_ends) if (e) e--;
     pushes = push || push_left ? pushes + 1 : 0;
     const float *down = h.motion.here ? h.motion.down : at_rest, *slow = h.motion.here ? low : at_rest;
     const float lean = h.motion.here && !h.points ? level : 0;
@@ -394,7 +423,7 @@ void Player::wii(const Settings &s, Kind k, Hand h, WiiPad &to) {
         lowered(w, lean);
         to.turn[0] = k == SIDEWAYS ? w[1] : w[0], to.turn[1] = k == SIDEWAYS ? -w[0] : w[1], to.turn[2] = w[2];
     }
-    if (push) to.turn[0] += pushes / 5 & 1 ? 1.0f : -1.0f;
+    if (push) to.turn[0] += shaking(pushes);
     if (k == NUNCHUK) {
         to.plugged = WiiPad::NUNCHUK, to.c = on(W_C), to.z = on(W_Z);
         float l[2];

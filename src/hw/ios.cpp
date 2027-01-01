@@ -269,6 +269,9 @@ s32 System::Ipc::drive(System &s, u32 what, u32 in, u32 out, u32 room) {
         }
         case 0x88: case 0x7A: if (o && room >= 4) put32(o, what == 0x88 ? there ? 2 : 1 : there ? 0 : 1); return 1;
         case 0xE0: if (o && room >= 4) put32(o, std::exchange(s.di_error, 0)); return 1;
+        // What's burnt at the center of every disc from the factory: nothing, and a one. Programs from 2009 on read it when they start, and one that finds something else says
+        // nothing then: it says that there was an error, and stops for good, from three to ten minutes later
+        case 0xDA: if (o) for (u32 k = 0; k < room; k++) o[k] = k == 51; return 1;
         case 0xA4: return s.di_error = 0x00052000, 2;                   // (its films' key: a game's disc has none)
         case 0x8A: case 0x86: case 0x8C: case 0xAB: case 0xE3: case 0x79: return 1;
     }

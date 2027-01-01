@@ -114,6 +114,11 @@ struct Gx {
     Share share;  // the vertices' reading: `vb` and `ib` have them all after share.all()
     u32 peek(u32 at);
     void poke(u32 at, u32 v);
+    // The rectangle of what was drawn since the program said where to start (0x55, 0x56), which it may ask for: to copy a figure it has just drawn, say. It's
+    // found out only for programs that ask, for the vertices have to be followed to the screen here: after a few starts that nobody asked about, or too much drawn
+    // since one, no more. The sides are left, right, top, bottom
+    struct Box { u32 side[4]{1023, 0, 1023, 0}; u32 unasked = 0, left = 0; } box;
+    u32 box_side(u32 k) { box.unasked = 0; return box.side[k]; }
 
     // (from here to `dirty_xf`, what a recording starts with)
     u32 bp[256]{};
@@ -125,12 +130,19 @@ struct Gx {
     u32 light_color[8]{};
     s16 tev_color[4][4]{}, tev_const[4][4]{};  // RGBA
     u8 tmem[1 << 20]{};                 // only palettes live here: textures are read where they are
-    u32 texture_time = 0;               // goes up when the program says textures changed
+    u32 texture_time = 0, palettes = 0;  // goes up when the program says textures changed; when it brings a palette
+    // It may say so before each thing it draws, hundreds of times a picture. What it had changed by then was there when that piece of its commands was handed over,
+    // so a texture that was looked at later than that is as it says: `handed` then, against `said_in`
+    u64 piece = 0, said_in = 0;         // of its commands, by number: the one that's read, and the one where it said so last
+    u64 handed() const;                 // the last one that has come
     bool dirty_xf = true;    // the matrices and lights
     // The registers, by what comes of them: parts of the programs' uniforms, in their order there, and what program it is
     enum : u32 { OF_LIGHT = 1, OF_PROJ = 2, OF_VIEW = 4, OF_TEX = 8, OF_TEV = 16, OF_IND = 32, OF_ALPHA = 64, OF_INDEX = 128, OF_FOG = 256, OF_UNIFORMS = 511, OF_KEY = 512, OF_ALL = 1023 };
     u32 fresh = OF_ALL;
     u64 xf_new = ~0ull;  // which matrices and lights: 32 words a bit
+    // Another console's chip drawing with this one's registers (n64/rdp.cpp): how it makes a point's color in place of the combiners' (`chip_shader`). The first
+    // is 0 if there's none
+    u32 chip[4]{};
     u32 draws = 0, vertices = 0, tellings = 0;  // tellings: the commands to tell the program something, which the Feeder counts too
     // A recording: the registers and the memory at one moment, then the commands from there on, and before each piece of them what changed in the memory
     // since the one before (NOW_THERE: where, how much, and it), for the lists and the vertices are made anew. What the translated code draws under an
@@ -161,6 +173,7 @@ private:
     const Plan &plan(u32 fmt);
     void primitive(u32 cmd, const u8 *p, u32 count);
     void read_vertices(const Vertices &v);
+    void into_box();
     template <class T> T *room(Pile<T> &to, size_t n);
     void keep(u8 *p);
     // What the vertices that wait to be read point to: a few places each, used in turn

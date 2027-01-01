@@ -12,8 +12,9 @@ void Feeder::hand_over() {
         sys.gx->feed(block, filled), g_spent.graphics += ticks_now() - t0, filled = 0;
         return;
     }
-    reader.post([this, b = block, n = filled] {
+    reader.post([this, b = block, n = filled, job = reader.count() + 1] {
         const u64 t0 = ticks_now();
+        sys.gx->piece = job;
         sys.gx->feed_own(b, n);
         g_spent.graphics += ticks_now() - t0;
     });
@@ -90,34 +91,13 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
         else if (r == 0x52) cost += 2000, (over = v >> 14 & 1) ? sys.picture_copied(copy_to) : copied(copy_to);
         else if (r == 0x47 || r == 0x48) sys.pe_later(false, (v & 0xFFFF) | (r == 0x48) << 16, cost), cost = 0, tellings++;
     };
-    while (p < end) {
-        if (w.skip) {
-            const u64 k = std::min<u64>(w.skip, end - p);
-            p += k, w.skip -= k;
-            continue;
-        }
-        const u32 c = w.have ? w.head[0] : *p;
-        if (c == 0x61 && !w.have && end - p >= 5) { painting(p), p += 5; continue; }  // (they come in rows)
-        if (!c && !w.have) {  // (so do those that do nothing, to a list's end)
-            for (u64 v; end - p >= 8 && (memcpy(&v, p, 8), !v);) p += 8;
-            while (p < end && !*p) p++;
-            continue;
-        }
-        // a command's first bytes, all that's needed of it here
-        static const u8 firsts[16] = {1, 6, 5, 1, 5, 5, 5, 5, 9, 1, 1, 1, 5, 1, 1, 1};
-        const u32 need = c >= 0x80 ? 3 : firsts[c >> 3];
-        const u8 *h = p;
-        if (!w.have && (u32)(end - p) >= need) p += need;
-        else {
-            while (w.have < need && p < end) w.head[w.have++] = *p++;
-            if (w.have < need) return;
-            h = w.head, w.have = 0;
-        }
+    // What a command does, from its first bytes; it gives how many more it has, to be skipped
+    const auto take = [&](u32 c, const u8 *h) -> u64 {
         if (c >= 0x80) {
             const u32 f = c & 7, count = be16(h + 1);
             over = false;
-            w.formats |= 1u << f, w.needs |= (3 | 0x01010100u >> 6 << f) & ~w.set, w.skip = (u64)count * (sizes[f] ? sizes[f] : vertex_size(f)), cost += 24 * count + 24;
-            continue;
+            w.formats |= 1u << f, w.needs |= (3 | 0x01010100u >> 6 << f) & ~w.set, cost += 24 * count + 24;
+            return (u64)count * (sizes[f] ? sizes[f] : vertex_size(f));
         }
         switch (c >> 3) {
             case 1: {
@@ -128,7 +108,7 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
                 if (w.list) w.set |= 1u << n, h == w.head ? void(w.more = true) : void(w.at[n] = h - w.list);
                 break;
             }
-            case 2: w.skip = 4 * (be16(h + 1) + 1), cost += w.skip; break;
+            case 2: { const u32 more = 4 * (be16(h + 1) + 1); cost += more; return more; }
             case 8: {
                 const u32 from = sys.bus(be32(h + 1)), size = be32(h + 5);
                 w.more = true, over = false;
@@ -183,5 +163,42 @@ void Feeder::walk(Walk &w, const u8 *p, u32 n, u32 depth) {
             }
             case 12: painting(h); break;
         }
+        return 0;
+    };
+    static const u8 k_firsts[16] = {1, 6, 5, 1, 5, 5, 5, 5, 9, 1, 1, 1, 5, 1, 1, 1};  // a command's first bytes, all that's needed of it here
+    const auto firsts = [](u32 c) -> u32 { return c >= 0x80 ? 3 : k_firsts[c >> 3]; };
+    const auto skip = [&](u64 more) {  // (false: it goes on in what comes next)
+        const u64 here = std::min<u64>(more, end - p);
+        p += here, w.skip = more - here;
+        return !w.skip;
+    };
+    // What was left in the middle by what came before
+    if (w.skip && !skip(w.skip)) return;
+    if (w.have) {
+        const u32 need = firsts(w.head[0]);
+        while (w.have < need && p < end) w.head[w.have++] = *p++;
+        if (w.have < need) return;
+        w.have = 0;
+        if (!skip(take(w.head[0], w.head))) return;
+    }
+    while (p < end) {
+        const u32 c = *p, left = end - p;
+        if (c == 0x61 && left >= 5) {  // (they come in rows, and nearly all say nothing here)
+            u32 rows = 0;
+            for (; end - p >= 5 && *p == 0x61 && p[1] - 0x45u >= 14 && p[1] != 0xFE; p += 5) rows++;
+            if (rows) mask = 0xFFFFFF, cost += 6 * rows;
+            else painting(p), p += 5;
+            continue;
+        }
+        if (!c) {  // (so do those that do nothing, to a list's end)
+            for (u64 v; end - p >= 8 && (memcpy(&v, p, 8), !v);) p += 8;
+            while (p < end && !*p) p++;
+            continue;
+        }
+        const u32 need = firsts(c);
+        if (left < need) { memcpy(w.head, p, w.have = left); return; }
+        const u8 *const h = p;
+        p += need;
+        if (!skip(take(c, h))) return;
     }
 }

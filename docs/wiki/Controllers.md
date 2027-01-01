@@ -38,7 +38,7 @@ raises a shield halfway, [another button](Controls.md#triggers-part-of-the-way) 
 *Buttons*, and:
 
 1. **Buttons of the...**: the kind the game sees. Each kind has its own list, and it's for all the players who have that one.
-2. **Held as**: *A full controller*, or *A single Joy-Con*, which has a list of its own.
+2. **Held as**: which list is seen, *A full controller*'s or *A single Joy-Con*'s. What's in your hands uses its own by itself: this changes nothing else.
 3. The row, **A**, and press the new one. Several pressed together, and any of them does it.
 
 | On a row | |

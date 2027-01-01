@@ -11,11 +11,17 @@ struct Options {
     // Among those to choose are the ones that a screen of 720 lines and one of 1080 have a line for each of
     u32 handheld = 0, docked = 0;
     static constexpr u32 SIZES[] = {0, 4, 6, 7, 8, 9, 10, 12, 16};
+#ifdef DESKTOP
+    static inline u32 by_screen = 8;  // (what a PC's screen is worth: always "in the dock")
+    static u32 usual(bool) { return by_screen; }
+#else
     static constexpr u32 usual(bool in_dock) { return in_dock ? 8 : 6; }
+#endif
     u32 quarters(bool in_dock) const { const u32 q = in_dock ? docked : handheld; return q ? q : usual(in_dock); }
     u32 show_fps = 0, show_size = 0, show_stats = 0;  // front/readings.h
     u32 link = 0;                  // Toronja Link: 0 no, 1 by the network, 2 from console to console
     u32 between = 0;               // pictures in between: 1 up to sixty a second, 2 as many as the screen has times, a hundred and twenty
+    u32 quick = 0;                 // a European game of 50 pictures a second goes at 60 (System::quick)
     u32 exact = 0;                 // colors rounded at each of the chip's stages, as it does (g_quick_colors: where they aren't)
     u32 patient = 0;               // the picture waits for effects that are new
     u32 skip = 0;                  // when it's late, pictures left out
@@ -37,6 +43,10 @@ struct Options {
     // ---- Game Boy Advances, on the ports whose players have one (controls::Settings::kind)
     u32 wireless = 1;              // others' come from console to console, or by the network, as theirs do by themselves
     std::string cartridge[4];      // the files of this console's own, "": none
+    // ---- what's plugged in a Nintendo 64's controllers (n64/machine.h), and a Transfer Pak's Game Boy game: that one is `cartridge` there, and this its save
+    enum Plugged : u32 { BOTH_PAKS, RUMBLE, MEMORY, TRANSFER, NO_PAK, PAKS };
+    u32 pak[4]{};
+    std::string kept[4];
     u32 layout[4]{};               // how they're seen, by how many there are (front/screens.h)
     u32 mirrored = 0, unheard = 0;
     JoyPlan plan(bool wii) const;

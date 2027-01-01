@@ -24,7 +24,11 @@
 
 #ifdef __SWITCH__
 static bool g_sockets;
-bool switch_sockets() {
+static u32 g_asked;  // how many times they were
+static std::mutex g_opening;
+bool switch_sockets(u32 *mine) {
+    const std::lock_guard l(g_opening);
+    ++g_asked;
     if (g_sockets) return true;
     // (rooms large enough for games to come from the network: places/)
     SocketInitConfig c = *socketGetDefaultInitConfig();
@@ -32,9 +36,14 @@ bool switch_sockets() {
     Result rc = socketInitialize(&c);
     if (R_FAILED(rc)) LOG("[net] the usual sockets: %08x\n", rc), rc = socketInitializeDefault();
     if (R_FAILED(rc)) return LOG("[net] no sockets: %08x\n", rc), false;
+    if (mine) *mine = g_asked;
     return g_sockets = true;
 }
-void switch_sockets_close() { if (g_sockets) socketExit(), g_sockets = false; }
+bool switch_sockets() { return switch_sockets(nullptr); }
+void switch_sockets_close(u32 mine) {
+    const std::lock_guard l(g_opening);
+    if (g_sockets && (!mine || mine == g_asked)) socketExit(), g_sockets = false;
+}
 #endif
 
 namespace {

@@ -11,6 +11,7 @@
 | `.dol`, `.elf` | GameCube, Wii | Programs |
 | `.wua`, or a folder with `code`, `content` and `meta` | Wii U | No key |
 | `.wux`, `.wud` | Wii U | [Their keys](Keys.md#2-the-wii-us-keys) |
+| `.z64`, `.v64`, `.n64`, or one of them in a `.zip` | Nintendo 64 | No key |
 
 `.gcz` isn't read: make it an `.rvz` with Dolphin. The files' names don't matter: what a game is comes from what's inside.
 
@@ -81,5 +82,7 @@ In `/cachalote/games` and the folders right inside it, and in those you add: **â
 | `wiiu/` | Beside them, `log.txt`, of the last Wii U game, and the effects made for them, which are made again if they're deleted |
 | `cache/` | Each game's name and picture, read once. It can be deleted |
 | `log.txt`, `log-1.txt`, `log-2.txt` | What happened the last three times: the game's file, its speed, where a fault was. There are no keys in them |
+| `logs/` | The logs of games that stopped by themselves, and those you kept: [to share them](Logs.md) |
+| `updates/` | The version of the program you had before the last [update](Updates.md), and what was done |
 
-To update the program, replace `cachalote.nro`: nothing else changes. [What's new](Whats-new.md) in each version.
+To update the program, replace `cachalote.nro`, or [let it do it](Updates.md): nothing else changes. [What's new](Whats-new.md) in each version.

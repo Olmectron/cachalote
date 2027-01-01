@@ -46,6 +46,10 @@ namespace dk::detail
 		{
 			flush();
 			maxwell::CmdWord *pos = getPos();
+			// Cachalote patch 6: some more than what's asked for. Who writes a few words more than it counted (patches of this same kind) writes them
+			// over nothing, not over what comes after the memory for orders
+			if (!m_cmdBuf->isCapturing())
+				size += 32;
 			if ((pos + size) >= m_cmdBuf->m_cmdEnd)
 				m_pos = pos = m_cmdBuf->requestCmdMem(size);
 			return pos;

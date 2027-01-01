@@ -11,3 +11,4 @@ builds it. Ours, of this project, are the same two that deko3d got here (`third_
 - `Cachalote patch 7`: **room for all that's written** (`source/ampere/gpu_3d_vbo.cpp`, `gpu_3d_base.cpp`, `source/cmd_bind_common.cpp`): vertices' buffers write six words each where
   five were asked for (a size takes two on this chip, as an address), handles one more than asked, and patch 5's targets ten, not nine. With several buffers or targets at once the
   last ones went past the end of the memory for orders now and then, over what comes next, and the chip refused the list ("GPU rejected command list")
+- `Cachalote patch 8`: **some words more than were asked for** (`source/cmdbuf_writer.h`): every order has 32 words of room beyond those it says it will write, as in deko3d (its patch 6)

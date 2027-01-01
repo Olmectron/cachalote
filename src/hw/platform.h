@@ -4,6 +4,9 @@
 
 // The physical memory of the console, zeroed: 0x20004000 bytes, its unused parts too (they cost nothing until touched)
 u8 *plat_memory();
+// A GameCube's program is to have 32 MB more, at WINDOW. They're the Wii's own memory, at 0x10000000, which it hasn't: seen at that address too, where the
+// memory is at each of its addresses (Code::faults), so that its code reaches it as any other
+void plat_window();
 void plat_worker_starts();  // on the thread of hw/worker.h, first thing: where it should run
 void plat_slow_starts();     // on one whose work is long and in no hurry: after all the others
 void plat_joy_starts();      // on the one that runs the Game Boy Advances (hw/joy.h)

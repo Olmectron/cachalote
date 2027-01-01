@@ -16,7 +16,7 @@
 | *Can't be*, beside a cheat | It has something that isn't done here, or is badly written. [Cheats](Cheats-and-textures.md#cheats-and-patches) |
 | *This image's compression isn't read: only Zstandard is* | The `.rvz` was made with another one: convert it again, with Zstandard |
 | *The image isn't whole*, *is damaged* | The copy was cut, or a part of it is missing: copy it again |
-| *The game stopped by itself: its program went on where there's none* | A fault of Cachalote's. `/cachalote/log.txt` says where: [tell of it](#telling-of-a-problem) |
+| *The game stopped by itself: its program went on where there's none* | A fault of Cachalote's. Its log says where: [tell of it](Logs.md) |
 | *Experimental: with jerks, flicker or parts out of place, put it at Off* | It's [*Frames in between*](Frames-in-between.md#what-to-expect), and it's said while it's on |
 | *None are made now: Vertical sync is off* | *Frames in between* needs it: *Advanced options*, *Vertical sync* |
 
@@ -50,5 +50,4 @@ not the graphics chip, none of those helps: *Leave pictures out when late* does 
 
 ## Telling of a problem
 
-In [the project's *Issues*](https://github.com/Olmectron/cachalote/issues), one for each problem: the game and its region, what you were doing, whether it happens again, and `/cachalote/log.txt` (a Wii U game's is `/cachalote/wiiu/log.txt`), copied **before** opening another game (`log-1.txt` and
-`log-2.txt` are the two times before). There are no keys in it, but there are the names of your files. Don't send the game.
+The list asks by itself after a game that stopped, and shows how to share its log with a phone. For one that only went wrong, the game's settings keep it: *Advanced options*, **Keep its log**. All of it: [Telling of a problem, and the logs](Logs.md).

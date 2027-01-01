@@ -21,11 +21,13 @@ struct Game {
     enum { UNKNOWN, KNOWN, BAD } state = UNKNOWN;
     bool wii = false, program = false;
     bool cafe = false;          // a Wii U's: another program runs it (wiiu/)
+    bool cartridge = false;     // a Nintendo 64's (n64/)
     int disc = 0, discs = 1;    // of a game on more than one: which of them it is, and how many are here. Only the first of them is in the list
     std::string id, name, maker, about, why;
     std::vector<u32> picture;   // list::PIC_W x PIC_H
 };
-inline u32 languages_of(const Game &g) { return g.program || g.id.size() < 4 ? 0 : language::offered(g.cafe ? language::WII_U : g.wii ? language::WII : language::GAMECUBE, g.id[3]); }
+inline bool of_fifty(const std::string &id) { return id.size() > 3 && !strchr("EJKQTWN", id[3]); }
+inline u32 languages_of(const Game &g) { return g.program || g.cartridge || g.id.size() < 4 ? 0 : language::offered(g.cafe ? language::WII_U : g.wii ? language::WII : language::GAMECUBE, g.id[3]); }
 bool is_game(const std::string &file);
 // What's in a folder, wherever it is: of the card's, of a drive on USB or of a place on the network. A size of ~0: ask the file
 bool look_in(const std::string &folder, std::vector<places::Entry> &to, std::string &why);

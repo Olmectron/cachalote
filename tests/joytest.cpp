@@ -9,6 +9,7 @@
 #include "../src/hw/platform.h"
 
 void log_line(const char *f, ...) { va_list a; va_start(a, f), vfprintf(stderr, f, a), va_end(a); }
+void plat_window() {}
 u8 *plat_memory() { return (u8 *)mmap(nullptr, 0x20004000 + (2 << 20), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) + (1 << 20); }
 void code_flush(Code &, u32, u32) {}
 void plat_worker_starts() {}

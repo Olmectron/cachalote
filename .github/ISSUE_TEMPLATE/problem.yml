@@ -10,7 +10,7 @@ body:
     id: console
     attributes:
       label: Console
-      options: [Switch, Switch 2]
+      options: [Switch, Switch 2, A PC with Windows]
     validations: {required: true}
   - type: input
     id: version
@@ -45,5 +45,5 @@ body:
     id: log
     attributes:
       label: The log
-      description: Drop here `/cachalote/log.txt` (a Wii U game's is `/cachalote/wiiu/log.txt`), copied before opening another game
+      description: "The program gives it to your phone: in its list, Y, *Logs* ([how](https://github.com/Olmectron/cachalote/blob/main/docs/wiki/Logs.md)). Or drop here `/cachalote/log.txt` from the card (a Wii U game's is `/cachalote/wiiu/log.txt`), copied before opening another game"
     validations: {required: true}

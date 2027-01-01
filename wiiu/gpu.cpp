@@ -562,12 +562,12 @@ void draw(u32 mode, u32 count, u32 indices, u32 kind, u32 first, u32 instances) 
             const u32 *reg = g->resource + (RES_BASE[stage] + t.unit) * 7;
             const u32 sampler = stage * 18 + std::min(17u, (u32)t.sampler);
             g_seen_pic = nullptr;
-            d.textures[n][d.texture_count[n]++] = {seen_by(reg), g->sampler + 3 * sampler, g->border[stage][std::min(17u, (u32)t.sampler)], t.shadow};
+            d.textures[n][d.texture_count[n]++] = {seen_by(reg), g->sampler + 3 * sampler, g->border[stage][std::min(17u, (u32)t.sampler)], t.shadow, t.points};
             for (u32 j = 0; j < ons; j++) reads(g_seen_pic, its[j]);
         }
     }
     d.alpha = std::bit_cast<float>(r[R_ALPHA_REF]);
-    d.uses_alpha = (r[R_ALPHA_TEST] & 15) != 15 && r[R_ALPHA_TEST] & 8;
+    d.uses_alpha = ((r[R_ALPHA_TEST] & 15) != 15 && r[R_ALPHA_TEST] & 8) || pixels->s.outputs & Shader::PLACE;
     if (g_tell) {
         const auto f = [&](u32 k) { return std::bit_cast<float>(r[k]); };
         fprintf(g_tell, "%u: ps %016llx vs %016llx mode %x count %u x%u%s", g_draws, (unsigned long long)pixels->hash, (unsigned long long)points->hash, mode, count, d.instances, indices ? " indexed" : "");

@@ -51,6 +51,7 @@ What each one does, seen from nearer: [The picture](Picture.md).
 | **Dynamic resolution** | When the chip can't keep up, scenes are drawn smaller, down to 75% or 50%, and the game keeps its speed | Nothing |
 | **Picture filter** | A television's tube, scanlines, a portable's screen, a sharper picture... [All of them](Picture.md#filters) | From half a millisecond to 12, of the 16.7 there are |
 | **Frames in between** (experimental) | *Off*, *To 60* or *Up to 120*: [pictures made between the game's own](Frames-in-between.md), and in place of the ones it loses. Smoother, seen a little later, and some made ones have glitches | As much as the game's own, for each |
+| **50 Hz games at 60** | In European games: one that only shows 50 pictures a second makes 60. [When, and when not](Frames-in-between.md#european-games-of-50) | A fifth more work for all |
 | **Anisotropic filter** | Floors and roads stay sharp further away | 1 ms |
 | **Texture pack** | Others in place of the game's textures, larger ones as a rule: [how](Cheats-and-textures.md#other-textures) | Little; memory, and reading them |
 
@@ -60,6 +61,7 @@ What each one does, seen from nearer: [The picture](Picture.md).
 |---|---|
 | **Picture shape** | A Wii game is told that its television is 16:9, or 4:3 if you choose so: it counts from the game's next start. A GameCube game is 4:3; **16:9, more at the sides** draws its scenes wider, and the score and the menus keep their form (what only the sides would show may appear late); **stretched** is for games with a wide picture of their own, chosen in them |
 | **Around the picture** | A picture of yours, from `/cachalote/pictures` (PNG, JPEG, BMP). If it has a hole, or a large rectangle of one colour, the game goes there; if not, it's seen at the sides |
+| **Dynamic resolution** | In a Wii U game, which is drawn at the size it asks for: smaller when the chip can't keep up, down to 75% or 50%. The others have it in *Graphics* |
 | **Screen layout** and the rest | With [Game Boy Advances](GBA-on-the-screen.md#where-the-screens-go) or [a Wii U game](Wii-U.md#the-two-screens) |
 
 ## Controls, Buttons, Motion
@@ -96,6 +98,7 @@ To play with others in one game: [**X, Together**](Multiplayer.md#one-game-on-se
 | **Leave pictures out when late** | When the console can't keep up, a picture isn't drawn now and then, and the game doesn't slow down |
 | **Wait for new effects** | An effect takes a moment to be made the first time it's seen. Off, the game goes on and it's missing for that moment; on, the game stops until it's there |
 | **Exact colors** | Colours are rounded at each step, as the console's chip does, and not only where it could be seen. Much more work. It counts from the game's next start |
+| **Keep its log** | For when something's wrong and the game goes on: what the program has done until then stays on the card, [to be shared](Logs.md) |
 
 ## Filters
 
@@ -103,4 +106,4 @@ Twelve come with the program, and more can be added: [each one, and what it take
 
 ## The program's own
 
-**Y** in the list: the view, looking for games again, other folders, **Make or change Miis**, nine themes, and your own colours. [The list, and how it looks](The-list.md).
+**Y** in the list: the view, looking for games again, other folders, **Make or change Miis**, nine themes, and your own colours: [the list, and how it looks](The-list.md). Also newer versions of the program, in [*Updates*](Updates.md), and [*Logs*](Logs.md), to share what went wrong.

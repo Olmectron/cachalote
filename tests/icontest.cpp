@@ -98,6 +98,15 @@ int main() {
         net.files = {{"/wiiu/coverHQ/EN/ABCP01.jpg", "\xff\xd8\xff" "1"}, {"/wiiu/cover/FR/ABCP01.jpg", "\xff\xd8\xff" "2"}, {"/wiiu/cover3D/EN/ABCP01.png", png + "3"}, {"/wiiu/disc/EN/ABCP01.png", png + "4"}, {"/wii/cover/DE/ABCP01.png", png}};
         IS(icon::find_covers("ABCP01", true, net, [&](icon::Cover &&c) { got += c.what + (c.open ? "*" : "") + "|"; }, why) == 4);
         IS(got == "Its cover (English)|Its box (English)|Its disc (English)|Its cover (French)|");
+        // a cartridge's: by its file's name, one that is another's, and by its four letters
+        const std::string there = "/libretro-thumbnails/Nintendo_-_Nintendo_64/master/Named_Boxarts/";
+        net.files = {{there + "A%20Game%20(USA).png", png + "1"}, {there + "A%20Game%20(USA)%20(Rev%201).png", "A Game (USA).png"}, {there + "Who_%20(Japan).png", png + "2"},
+                     {"/libretro/libretro-database/master/metadat/no-intro/Nintendo%20-%20Nintendo%2064.dat", "game (\n\tname \"B (USA)\"\n\tserial \"NBBE\"\n)\ngame (\n\tname \"Who? (Japan)\"\n\tregion \"Japan\"\n\tserial \"NWHJ\"\n)\n"}};
+        const auto given = [&](const char *file, const char *code) { got.clear(); return icon::find_covers_64(file, code, net, [&](icon::Cover &&c) { got += c.file.substr(4) + "|"; }, why); };
+        IS(given("A Game (USA).z64", "NAGE") == 1 && got == "1|");
+        IS(given("A Game (USA) (Rev 1).z64", "NAGE") == 1 && got == "1|");
+        IS(given("mine.z64", "NWHJ") == 1 && got == "2|");
+        IS(!given("mine.z64", "NBBE") && !given("mine.z64", "NXXE"));
     }
 
     // Pictures in a title's files: one of 64x64 in a texture's header, as it is and packed; then the same files with anything in them

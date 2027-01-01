@@ -49,17 +49,39 @@ class Wide {
         const auto in = [](float v) { return (u32)std::clamp(v, 0.0f, 1024.0f); };
         return {in(x), in(y), in(w), in(h)};
     }
-    // Something flat: from one side to the other; or at neither, out of the picture (it waits there until it's needed); or as any other
-    How place(const Packet &p, const Draw &d) const {
-        if (d.ib_count > 96) return FLAT;
-        const auto [low, high] = across(p, d);
-        const float left = 2.0f * screen.x / EFB_W - 1, right = 2.0f * (screen.x + screen.w) / EFB_W - 1, near = 8.0f / EFB_W;
-        return low <= left + near && high >= right - near ? AS_IS : low >= right || high <= left ? UNSEEN : FLAT;
+    // Something flat: from one side to the other; or out of the picture (it waits there until it's needed); or as any other. A draw may be many
+    // small things, each where it is: those that are out of it, or for the most part, aren't seen. (They wait, or rise, just past the picture's side, and
+    // a screen of that time showed nothing of them)
+    How place(Packet &p, Draw &d) const {
+        const float left = 2.0f * screen.x / EFB_W - 1, right = 2.0f * (screen.x + screen.w) / EFB_W - 1, near = 2 * margin / EFB_W, small = (right - left) / 8;
+        if (d.ib_count > 96) {  // (a picture in strips, each from one side to the other; else it's letters)
+            if (d.mode || d.ib_count % 6) return FLAT;
+            for (u32 k = 0; k < 8; k++) if (const auto [low, high] = across(p, d, d.ib_count / 6 * k / 8 * 6, 6); low > left + near || high < right - near) return FLAT;
+            return AS_IS;
+        }
+        constexpr u32 MOST = 32;
+        struct Thing { u32 from, n; float low, high; } things[MOST];
+        u32 n = 0;
+        if (d.mode || d.ib_count < 9 || d.ib_count > 3 * MOST) { const auto [low, high] = across(p, d, 0, d.ib_count); things[n++] = {0, d.ib_count, low, high}; }
+        else for (u32 k = 0; k + 3 <= d.ib_count; k += 3) {
+            const u16 *const t = &p.ib[d.ib + k];
+            const auto with = [&](const Thing &o) { const u16 *const a = &p.ib[d.ib]; for (u32 q = o.from; q < o.from + o.n; q++) if (a[q] == t[0] || a[q] == t[1] || a[q] == t[2]) return true; return false; };
+            const auto [low, high] = across(p, d, k, 3);
+            if (n && with(things[n - 1])) { Thing &o = things[n - 1]; o.n += 3, o.low = std::min(o.low, low), o.high = std::max(o.high, high); }
+            else things[n++] = {k, 3, low, high};
+        }
+        const auto seen = [&](const Thing &o) { const float middle = (o.low + o.high) / 2; return o.low < right && o.high > left && (o.high - o.low >= small || (middle > left && middle < right)); };
+        float low = 1e9f, high = -1e9f;
+        for (u32 k = 0; k < n; k++) if (seen(things[k])) low = std::min(low, things[k].low), high = std::max(high, things[k].high);
+        if (low > high) return UNSEEN;
+        if (low <= left + near && high >= right - near) return AS_IS;
+        for (u32 k = 0; k < n; k++) if (!seen(things[k])) { u16 *const t = p.ib.data() + d.ib + things[k].from; std::fill(t + 1, t + things[k].n, t[0]); }
+        return FLAT;
     }
-    std::pair<float, float> across(const Packet &p, const Draw &d) const {  // from where to where a flat one goes
+    std::pair<float, float> across(const Packet &p, const Draw &d, u32 from, u32 n) const {  // from where to where a flat one goes, or some of its indexes
         const Layout l = layout_of(d.mask);
         float low = 1e9f, high = -1e9f;
-        for (u32 k = 0; k < d.ib_count; k++) {
+        for (u32 k = from; k < from + n; k++) {
             const u8 *const v = p.vb.data() + d.vb + l.size * p.ib[d.ib + k];
             float q[3];
             memcpy(q, v, 12);
@@ -76,7 +98,7 @@ class Wide {
     // and well to one side. (What's of the picture goes from side to side, or is made smaller)
     void look_at(const Packet &p, const Draw &d, const Kept &c) {
         if (!c.whole || !c.clears || c.at.h + 2 >= screen.h || d.ib_count > 6) return;
-        const auto [low, high] = across(p, d);
+        const auto [low, high] = across(p, d, 0, d.ib_count);
         const float from = (low + 1) * EFB_W / 2, wide = (high - low) * EFB_W / 2;
         if (std::fabs(wide - c.at.w) < 2 && std::fabs(from - screen.x) > screen.w / 10.0f) keep(c.at, true);
     }
@@ -85,7 +107,7 @@ class Wide {
         if (it != asides.end()) it->seen = pictures;
         else { if (asides.size() >= 16) asides.erase(asides.begin()); asides.push_back({a, pictures, large}); }
     }
-    How how(const Packet &p, const Draw &d) {
+    How how(Packet &p, Draw &d) {
         view = viewport(now);
         const bool flat = now.proj[3][3] != 0;
         // (a texture that's painted again only at times must not lose its form: that would stay in it)
@@ -207,6 +229,7 @@ class Wide {
     }
 
 public:
+    float margin = 4;                                  // what's as near as this to both sides goes from one to the other
     bool on = false;
     u32 widened = 0;  // draws, for the log
     bool works() const { return on || wide; }

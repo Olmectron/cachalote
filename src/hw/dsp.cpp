@@ -23,6 +23,12 @@ void System::Dsp::mixed(System &s, bool tell) {
     s.mixer.wait(list_job);
     if (tell) send(s, 0xDCD10002, true);  // done
 }
+// The chip needs a millisecond or more of the three that a list is for, and the program has things to do meanwhile: nobody waits for whoever mixes here
+// before that. (A program with a hundred voices stood still four of a field's sixteen)
+void System::Dsp::mixed_yet(System &s) {
+    if (mixing && !s.mixer.ended(list_job) && asked++ < 14) return s.schedule(E_MIXED, s.hz() / 10000);
+    mixed(s);
+}
 void System::Dsp::event(System &s) { s.dsp_control |= 0x80, s.dsp_interrupts(); }
 
 void System::Dsp::control(System &s, u16 was, u32 v) {
@@ -106,7 +112,7 @@ void System::Dsp::mail(System &s, u16 low) {
                     LOG("\n");
                 }
             }
-            expects = 0, mixing = true, list_job = s.mixer.post([this, &s, m] { ax_list(s, m); });  // the command list's address
+            expects = asked = 0, mixing = true, list_job = s.mixer.post([this, &s, m] { ax_list(s, m); });  // the command list's address
             s.schedule(E_MIXED, s.hz() / 4000);
         } else if (m >> 16 == 0xBABE) expects = 1, list_size = low;
     } else if (runs == OWN) {

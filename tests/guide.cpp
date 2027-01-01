@@ -14,11 +14,11 @@ int main(int n, char **a) {
     for (int k = 0; k < KINDS; k++) for (int h = 0; h < 8; h++) {
         if ((n > 3 && atoi(a[3]) != k) || (n > 4 && atoi(a[4]) >= 0 && atoi(a[4]) != h)) continue;
         Options o;
-        const bool cafe = k >= GAMEPAD, wii = !cafe && k != ADVANCE && k != AWAY && k != GAMECUBE;
-        (cafe ? o.controls.cafe : o.controls.kind)[0] = k;
+        const bool cartridge = k == N64, cafe = k >= GAMEPAD && !cartridge, wii = !cafe && !cartridge && k != ADVANCE && k != AWAY && k != GAMECUBE;
+        if (!cartridge) (cafe ? o.controls.cafe : o.controls.kind)[0] = k;
         Holder by;
         by.has = (Holder::Has)h, by.player = 0, by.moves = true, by.touches = h == Holder::OWN;
-        Guide g(o, wii, cafe, by, "The game's name");
+        Guide g(o, wii, cafe, by, "The game's name", cartridge);
         is(g.kind() == k || (k == ADVANCE && !k_gba), "the controller");
         const u32 *const px = g.picture(n > 5 ? strtoul(a[5], nullptr, 16) : 0);
         const std::string to = std::string(a[2]) + "/" + std::to_string(k) + "-" + std::to_string(h) + ".ppm";

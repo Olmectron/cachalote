@@ -6,33 +6,64 @@
 #include <utility>
 
 #include "parts.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
-namespace {
 std::array<u8, 20> sha1(const u8 *p, size_t size) {
     u32 h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
-    const auto turn = [](u32 v, u32 n) { return v << n | v >> (32 - n); };
-    const auto block = [&](const u8 *b) {
-        u32 w[80], a = h[0], c[4] = {h[1], h[2], h[3], h[4]};
-        for (u32 k = 0; k < 80; k++) {
-            w[k] = k < 16 ? be32(b + 4 * k) : turn(w[k - 3] ^ w[k - 8] ^ w[k - 14] ^ w[k - 16], 1);
-            const u32 f = k < 20 ? ((c[0] & c[1]) | (~c[0] & c[2])) + 0x5A827999 : k < 40 ? (c[0] ^ c[1] ^ c[2]) + 0x6ED9EBA1
-                        : k < 60 ? ((c[0] & c[1]) | (c[0] & c[2]) | (c[1] & c[2])) + 0x8F1BBCDC : (c[0] ^ c[1] ^ c[2]) + 0xCA62C1D6;
-            const u32 t = turn(a, 5) + f + c[3] + w[k];
-            c[3] = c[2], c[2] = c[1], c[1] = turn(c[0], 30), c[0] = a, a = t;
+#ifdef __ARM_FEATURE_CRYPTO  // the host's processor has it: four of its eighty steps at once
+    uint32x4_t abcd = vld1q_u32(h);
+    u32 e = h[4];
+    const auto blocks = [&](const u8 *b, size_t n) {
+        for (; n; n--, b += 64) {
+            const uint32x4_t was = abcd;
+            const u32 e_was = e;
+            uint32x4_t w[4];
+            for (u32 k = 0; k < 4; k++) w[k] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(b + 16 * k)));
+            [&]<u32... K>(std::integer_sequence<u32, K...>) {
+                ([&] {
+                    constexpr u32 of = K & 3, sum[4] = {0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xCA62C1D6};
+                    if (K > 3) w[of] = vsha1su1q_u32(vsha1su0q_u32(w[of], w[(of + 1) & 3], w[(of + 2) & 3]), w[(of + 3) & 3]);
+                    const uint32x4_t t = vaddq_u32(w[of], vdupq_n_u32(sum[K / 5]));
+                    const u32 next = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+                    abcd = K < 5 ? vsha1cq_u32(abcd, e, t) : K / 5 == 2 ? vsha1mq_u32(abcd, e, t) : vsha1pq_u32(abcd, e, t), e = next;
+                }(), ...);
+            }(std::make_integer_sequence<u32, 20>());
+            abcd = vaddq_u32(abcd, was), e += e_was;
         }
-        h[0] += a, h[1] += c[0], h[2] += c[1], h[3] += c[2], h[4] += c[3];
     };
-    size_t at = 0;
-    for (; at + 64 <= size; at += 64) block(p + at);
+#else
+    const auto turn = [](u32 v, u32 n) { return v << n | v >> (32 - n); };
+    const auto blocks = [&](const u8 *b, size_t n) {
+        for (; n; n--, b += 64) {
+            u32 w[80], a = h[0], c[4] = {h[1], h[2], h[3], h[4]};
+            for (u32 k = 0; k < 80; k++) {
+                w[k] = k < 16 ? be32(b + 4 * k) : turn(w[k - 3] ^ w[k - 8] ^ w[k - 14] ^ w[k - 16], 1);
+                const u32 f = k < 20 ? ((c[0] & c[1]) | (~c[0] & c[2])) + 0x5A827999 : k < 40 ? (c[0] ^ c[1] ^ c[2]) + 0x6ED9EBA1
+                            : k < 60 ? ((c[0] & c[1]) | (c[0] & c[2]) | (c[1] & c[2])) + 0x8F1BBCDC : (c[0] ^ c[1] ^ c[2]) + 0xCA62C1D6;
+                const u32 t = turn(a, 5) + f + c[3] + w[k];
+                c[3] = c[2], c[2] = c[1], c[1] = turn(c[0], 30), c[0] = a, a = t;
+            }
+            h[0] += a, h[1] += c[0], h[2] += c[1], h[3] += c[2], h[4] += c[3];
+        }
+    };
+#endif
+    blocks(p, size / 64);
     u8 end[128]{};
-    const size_t left = size - at, n = left < 56 ? 64 : 128;
-    memcpy(end, p + at, left), end[left] = 0x80, put32(end + n - 8, (u32)((u64)size >> 29)), put32(end + n - 4, (u32)(size << 3));
-    for (size_t k = 0; k < n; k += 64) block(end + k);
+    const size_t left = size % 64, n = left < 56 ? 64 : 128;
+    if (left) memcpy(end, p + size - left, left);
+    end[left] = 0x80, put32(end + n - 8, (u32)((u64)size >> 29)), put32(end + n - 4, (u32)(size << 3));
+    blocks(end, n / 64);
+#ifdef __ARM_FEATURE_CRYPTO
+    vst1q_u32(h, abcd), h[4] = e;
+#endif
     std::array<u8, 20> out;
     for (u32 k = 0; k < 5; k++) put32(&out[4 * k], h[k]);
     return out;
 }
 
+namespace {
 struct Wad : Disc {
     static constexpr u64 STEP = 1 << 28;  // content `k` of the list is at (k + 1) * STEP
     static constexpr u32 TABLE = 0x10000;
@@ -40,6 +71,7 @@ struct Wad : Disc {
     u8 key[16]{};
     bool opens = false;  // there's a key
     bool locked = true;  // the contents need it
+    bool sure = false;   // that they do, or don't: one has been read
     struct Content { u32 id = 0, size = 0; u16 index = 0; u64 at = 0; u8 sum[20]{}; std::vector<u8> bytes; bool tried = false; };
     std::vector<Content> all;
     std::vector<u8> head, table;
@@ -54,9 +86,10 @@ struct Wad : Disc {
             std::vector<u8> b((c.size + 15) & ~15u);
             const auto right = [&] { return !memcmp(sha1(b.data(), c.size).data(), c.sum, 20); };
             if (f.read(c.at, b.data(), b.size())) {
-                locked = !right();
-                if (locked && opens) unlock(c, b.data(), b.size());
-                if (right()) b.resize(c.size), c.bytes = std::move(b);
+                bool good = !(sure && locked) && right();
+                if (!sure) locked = !good;
+                if (locked && opens) unlock(c, b.data(), b.size()), good = right();
+                if (good) sure = true, b.resize(c.size), c.bytes = std::move(b);
             }
         }
         return c.bytes.size() == c.size ? &c.bytes : nullptr;
@@ -83,6 +116,12 @@ struct Wad : Disc {
         const auto *b = take(all[k - 1]);
         if (b) put(k * STEP, *b);
         return b;
+    }
+    // Some have tens of MB, and a program that begins asks for them at once: they're read while it's translated
+    void begin() override {
+        u64 n = 0;
+        for (const Content &c : all) n += c.size;
+        if (n < 128 << 20) for (Content &c : all) take(c);
     }
     bool whole(u64, void *, u32) override { return false; }  // (there's no disc)
 };

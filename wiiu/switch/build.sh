@@ -18,7 +18,7 @@ else
 fi
 mkdir -p $OUT
 FLAGS="$ARCH -std=gnu++20 -O2 -Wall -Wframe-larger-than=65536 -Wno-parentheses -Wno-unused-value -Wno-invalid-offsetof -Wno-array-bounds -Wno-stringop-overflow -ffp-contract=off -ffunction-sections -fno-rtti -fno-exceptions -DCAFE -D__SWITCH__ $INC -I$D/portlibs/switch/include"
-ALL="$(ls src/ppc/*.cpp src/disc/*.cpp wiiu/*.cpp wiiu/switch/*.cpp | grep -v 'wiiu/pc.cpp\|wiiu/paint_gl.cpp') switch/memory.cpp switch/small.cpp switch/leave.cpp switch/heap.cpp switch/pads.cpp switch/mic.cpp switch/feel.cpp switch/places.cpp $(ls src/places/*.cpp) src/icon/seen.cpp $(ls src/input/*.cpp src/mods/co*.cpp src/mods/search.cpp) $(echo src/front/{chosen,guide,settings,cartridges,filters,around,picture,screens}.cpp)"
+ALL="$(ls src/ppc/*.cpp src/disc/*.cpp wiiu/*.cpp wiiu/switch/*.cpp | grep -v 'wiiu/pc.cpp\|wiiu/paint_gl.cpp') switch/memory.cpp switch/small.cpp switch/leave.cpp switch/heap.cpp switch/pads.cpp switch/mic.cpp switch/feel.cpp switch/places.cpp $(ls src/places/*.cpp) src/icon/seen.cpp $(ls src/input/*.cpp src/mods/co*.cpp src/mods/search.cpp) $(echo src/front/{chosen,guide,settings,cartridges,gameboy,filters,around,picture,screens}.cpp) src/net/shelf.cpp"
 L=()
 for f in $ALL; do L+=($OUT/$(echo ${f%.cpp} | tr / _).o); done
 for f in $ALL; do

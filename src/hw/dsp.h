@@ -59,6 +59,8 @@ struct System::Dsp {
     bool mixing = false;
     u64 list_job = 0;
     void mixed(System &s, bool tell = true);
+    u32 asked = 0;          // so many times whether it's done
+    void mixed_yet(System &s);
     void own_list(System &s);
     void early(System &s, u32 mail);
     void own_part(System &s);

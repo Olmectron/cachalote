@@ -55,22 +55,41 @@ std::mutex mutex;
 std::string lines;
 std::atomic<bool> on;
 NxThread thread;
-void write() {
+// (as the other program's, in switch/main.cpp: each ten seconds, and no more than some megabytes in one go. 0 never, 1 only if it fails, 2 always)
+constexpr size_t SOON = 16 << 10, MOST = 4 << 20, HEAD = 8 << 10, HELD = 256 << 10;
+int keep = 2;
+std::string held;
+size_t written;
+bool write(bool failed = false) {
     std::string now;
-    { std::unique_lock l(mutex); now.swap(lines); }
-    if (file && !now.empty()) fwrite(now.data(), 1, now.size(), file), fflush(file);
+    {
+        std::unique_lock l(mutex);
+        now.swap(lines), held += now;
+        if (held.size() > HELD) if (const size_t at = held.find('\n', held.size() - HELD / 2), from = held.find('\n', HEAD); at != held.npos && from < at) held.replace(from + 1, at - from, "...\n");
+        if (failed && (keep == 1 || written > MOST)) now = keep == 1 ? held : "...\n" + held.substr(held.size() - std::min(held.size(), HELD / 2));
+    }
+    if (!(keep == 2 && (written <= MOST || failed)) && !(keep == 1 && failed)) return false;
+    if (!file || now.empty()) return false;
+    return written += fwrite(now.data(), 1, now.size(), file), fflush(file), true;
 }
 void (*watch)();
-void run(void *) { while (on) { if (watch) watch(); write(), svcSleepThread(200000000); } }
+void run(void *) {
+    for (u32 k = 1; on; k++, svcSleepThread(200000000)) {
+        if (watch) watch();
+        bool many;
+        { std::unique_lock l(mutex); many = lines.size() > SOON; }
+        if ((many || k % 50 == 0) && write()) fsync(fileno(file));
+    }
+}
 void start() {
     on = true;
     if (R_FAILED(threadCreate(&thread, run, nullptr, nullptr, 0x4000, 0x3B, 2)) || R_FAILED(threadStart(&thread))) on = false;
 }
-void stop() { if (on.exchange(false)) threadWaitForExit(&thread), threadClose(&thread), write(); }
-void fault() { on = false; if (mutex.try_lock()) mutex.unlock(), write(); }
+void stop(bool failed) { if (on.exchange(false)) threadWaitForExit(&thread), threadClose(&thread); write(failed); }
+void fault() { on = false; if (mutex.try_lock()) mutex.unlock(), write(true); }
 }  // namespace scribe
 void log_line(const char *f, ...) {
-    if (!scribe::file) return;
+    if (!scribe::file || !scribe::keep) return;
     char t[3584];
     va_list a;
     va_start(a, f), vsnprintf(t, sizeof t, f, a), va_end(a);
@@ -318,6 +337,7 @@ static void starting_picture(const std::string &path) {
 }
 static Options::Screens &here() { return g_with ? g_options.cafe_with : g_options.cafe; }
 static void show_layout() {
+    chip::painter->size.least = g_options.least(8);
 #ifdef __SWITCH2__
     constexpr bool docked = true;  // (its own screen has as many lines)
 #else
@@ -525,9 +545,9 @@ static void tell_speed() {
     const PaintTimes n = chip::painter->times;  // (a number may be a moment newer than another)
     const double s = (double)took / armGetSystemTickFreq(), ms = 1000. / armGetSystemTickFreq(), p = std::max(1u, n.pictures - was.pictures);
     const auto busy = [&](u32 k) { return g_idle[k] ? 100 - (g_idle[k] - idle[k]) * 100. / took : 0.; };
-    LOG("[speed] field %llu: %.1f fields and %.1f pictures a second; the program busy %.0f, %.0f and %.0f%%, the painter %.0f%%; for each picture %.0f drawings, %.1f ms waiting, the chip %.1f ms; %u programs made (%.0f ms), %u drawings not waiting for theirs; pictures %u MB, vertices %u MB; code %u MB; sound: %u gaps, %u lost\n",
+    LOG("[speed] field %llu: %.1f fields and %.1f pictures a second; the program busy %.0f, %.0f and %.0f%%, the painter %.0f%%; for each picture %.0f drawings, %.1f ms waiting, the chip %.1f ms; %u programs made (%.0f ms), %u drawings not waiting for theirs; pictures %u MB, vertices %u MB; code %u MB; sound: %u gaps, %u lost; at %u%% of its size, changed %u times; one asked for each %u fields\n",
         (unsigned long long)g_cafe.fields, (g_cafe.fields - fields) / s, (n.pictures - was.pictures) / s, busy(1), busy(0), busy(2), 100 - (chip::resting - resting + n.waited - was.waited) * 100. / took,
-        (n.drawings - was.drawings) / p, (n.waited - was.waited) * ms / p, (n.chip - was.chip) / 1e6 / p, n.compiled - was.compiled, (n.compiling - was.compiling) * ms, std::exchange(g_draws_late, 0), n.images_mb, n.vertices_mb, g_cafe.code.size >> 20, sound::dry.exchange(0), sound::full.exchange(0));
+        (n.drawings - was.drawings) / p, (n.waited - was.waited) * ms / p, (n.chip - was.chip) / 1e6 / p, n.compiled - was.compiled, (n.compiling - was.compiling) * ms, std::exchange(g_draws_late, 0), n.images_mb, n.vertices_mb, g_cafe.code.size >> 20, sound::dry.exchange(0), sound::full.exchange(0), chip::painter->size.seen * 25 / 2, chip::painter->size.changes.load(), fields_a_picture());
     tell_time();
     if (g_count_calls) tell_calls(p);
     last = t, fields = g_cafe.fields, resting = chip::resting, was = n;
@@ -615,6 +635,8 @@ static std::string play(const std::string &path) {
     mkdir(g_cafe.save_folder.c_str(), 0777);
     g_ask_text = ask_text, g_say = say;
     if (g_said.count("layout")) g_options.cafe = {atoi(g_said["layout"].c_str()) % Options::CAFE_LAYOUTS, 0};
+    if (g_said.count("smaller")) g_options.smaller = atoi(g_said["smaller"].c_str()) % 3;
+    if (g_said.count("eighths")) chip::painter->size.fixed = atoi(g_said["eighths"].c_str()) % 9;  // (a test: always so)
     if (g_said.count("link")) g_options.link = atoi(g_said["link"].c_str()) % 3;
     if (g_said.count("keys")) read_presses(g_said["keys"].c_str());
     if (g_said.count("touch")) read_touches(g_said["touch"].c_str());
@@ -649,7 +671,7 @@ static std::string play(const std::string &path) {
     if (g_changed) g_options.save(settings_file(front_host(), path));
     LOG("[end] field %llu, %s %s\n", (unsigned long long)g_cafe.fields, g_cafe.exited ? "the program ended" : "left", g_cafe.why.c_str());
     if (!g_cafe.why.empty()) tell_threads();
-    scribe::stop(), sound::stop(), chip::stop(g_cafe.seen && g_cafe.fields > 600 ? path : ""), g_link.reset();
+    scribe::stop(!g_cafe.why.empty()), sound::stop(), chip::stop(g_cafe.seen && g_cafe.fields > 600 ? path : ""), g_link.reset();
     return g_cafe.why;
 }
 
@@ -660,6 +682,10 @@ static bool from_icon() { u64 id = 0; return R_SUCCEEDED(svcGetInfo(&id, InfoTyp
 int main(int argc, char **argv) {
     g_since = armGetSystemTick(), g_rate = (u64)(((unsigned __int128)TICKS << 32) / armGetSystemTickFreq());
     for (const std::string &d : {k_home, k_ours, k_ours + "/saves"}) mkdir(d.c_str(), 0777);
+    if (FILE *f = fopen((k_home + "/logs/settings.txt").c_str(), "r")) {
+        for (char line[64]; fgets(line, sizeof line, f);) if (!strncmp(line, "keep=", 5)) scribe::keep = std::clamp(atoi(line + 5), 0, 2);
+        fclose(f);
+    }
     scribe::file = fopen((k_ours + "/log.txt").c_str(), "w");
     std::set_terminate([] { scribe::fault(), LOG("[end] the library gave up: no memory left?\n"), abort(); });
     LOG("Cachalote %s, for the Wii U\n", VERSION);

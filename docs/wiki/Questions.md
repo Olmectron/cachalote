@@ -12,7 +12,7 @@ its own with [wudump](Keys.md#2-the-wii-us-keys).
 
 **Does it need a PC, or internet?** No. A PC is only for what has to be cut in parts, or made into another kind of file. The internet, if there is, is asked for covers when you make [an icon](HOME-menu-icon.md), and for nothing else. Your own network is used only if you choose so: for [games on a PC](USB-and-network.md), or to play with others.
 
-**Does my game work?** Probably, if it's of the GameCube or the Wii. It isn't a promise: [what works](What-works.md). Trying one loses nothing.
+**Does my game work?** Probably, if it's of the GameCube or the Wii; the Wii U's and the Nintendo 64's are younger here. It isn't a promise: [what works](What-works.md). Trying one loses nothing.
 
 **I have everything in Dolphin, or in Cemu.** Nearly all of it is used as it is: [what goes where](From-Dolphin-or-Cemu.md).
 
@@ -40,6 +40,8 @@ its own with [wudump](Keys.md#2-the-wii-us-keys).
 
 **Which resolution do I choose?** In the hands, 1.5x or 2x. In the dock, 2x, 2.25x or 3x. If a game gets slow, one down, or *Dynamic resolution*. [The picture](Picture.md), [Speed](Speed-and-response.md).
 
+**My European game goes at 50. Can it go at 60?** In two ways, one that changes its speed and one that doesn't: [European games of 50](Frames-in-between.md#european-games-of-50).
+
 **The game goes at 30. Can it look smoother?** With [Frames in between](Frames-in-between.md), which is experimental, at 60, or at 120 on a screen that has them. It's seen a little later, so it isn't for fights.
 
 **A game sounds low.** *General*, *Volume*: up to 300%.
@@ -58,7 +60,7 @@ its own with [wudump](Keys.md#2-the-wii-us-keys).
 
 **What do I copy to not lose anything?** `GC`, `Wii`, `wiiu/mlc01/usr/save` and `saves`, in `/cachalote`. The settings too, if you've set buttons: `/cachalote/settings`.
 
-**How is it updated?** Put the new `cachalote.nro` in the place of the old one. Games, saves and settings stay.
+**How is it updated?** By itself, if you let it: with internet, the list says when there's a newer version, and [installs it](Updates.md). Or put the new `cachalote.nro` in the place of the old one. Games, saves and settings stay.
 
 **How is it taken away?** Delete `/switch/cachalote` and, if you don't want your saves, `/cachalote`. Icons in the HOME menu are taken out where they were put: from each game's settings, before that.
 

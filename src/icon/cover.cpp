@@ -1,7 +1,10 @@
 #include "cover.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace icon {
 static bool picture(const std::string &f) { return !f.rfind("\x89PNG", 0) || !f.rfind("\xff\xd8\xff", 0); }
@@ -41,6 +44,51 @@ int find_covers(const std::string &code, bool cafe, Net &net, const std::functio
     return (int)had.size();
 }
 
+int find_covers_64(const std::string &file, const std::string &code, Net &net, const std::function<void(Cover &&)> &found, std::string &why) {
+    static constexpr struct { const char *folder, *what; } k_kinds[] = {{"Named_Boxarts", "Its box"}, {"Named_Titles", "Its title"}, {"Named_Snaps", "A moment of it"}};
+    const auto in_url = [](const std::string &s) {
+        std::string r;
+        for (const unsigned char c : s) {
+            char b[4];
+            if (isalnum(c) || strchr("-_.()", c)) r += (char)c;
+            else snprintf(b, sizeof b, "%%%02X", c), r += b;
+        }
+        return r;
+    };
+    int n = 0;
+    bool lost = false;
+    const auto take = [&](const std::string &name, const char *folder, const char *what) {
+        std::string is = name;
+        for (char &c : is) if (strchr("&*/:`<>?\\|\"", c)) c = '_';
+        is += ".png";
+        for (int again = 0; again < 3; again++) {
+            std::string got;
+            if (lost || net.stopped) return lost = true, false;
+            const int says = net.get(k_github_raw, std::string("/libretro-thumbnails/Nintendo_-_Nintendo_64/master/") + folder + "/" + in_url(is), got, why);
+            if (!says) return lost = true, false;
+            if (says != 200) return false;
+            if (picture(got)) return n++, found({what, std::move(got)}), true;
+            // (one that is another's says only its name)
+            if (got.size() > 250 || got.size() < 5 || got.substr(got.size() - 4) != ".png" || got.find('/') != got.npos) return false;
+            is = got;
+        }
+        return false;
+    };
+    std::string name = file.substr(0, file.rfind('.'));
+    if (!take(name, k_kinds[0].folder, k_kinds[0].what) && !lost && code.size() == 4) {
+        std::string list;
+        if (net.get(k_github_raw, "/libretro/libretro-database/master/metadat/no-intro/Nintendo%20-%20Nintendo%2064.dat", list, why) != 200) return n;
+        for (size_t at = 0; (at = list.find("\tserial \"" + code + "\"", at)) != list.npos; at++) {
+            const size_t from = list.rfind("\tname \"", at);
+            if (from == list.npos) break;
+            name = list.substr(from + 7, list.find('"', from + 7) - from - 7);
+            if (take(name, k_kinds[0].folder, k_kinds[0].what) || lost) break;
+        }
+    }
+    for (int k = 1; k < 3; k++) take(name, k_kinds[k].folder, k_kinds[k].what);
+    return n;
+}
+
 void HttpAnswer::take(const char *p, size_t n) {
     if (done || bad) return;
     raw.append(p, n);
@@ -48,19 +96,20 @@ void HttpAnswer::take(const char *p, size_t n) {
         const size_t end = raw.find("\r\n\r\n");
         if (end == raw.npos) return void(bad = raw.size() > 64 << 10);
         std::string h = raw.substr(0, end + 2);
+        const std::string whole = h;
         if (h.rfind("HTTP/1.", 0)) return void(bad = true);
         const int says = atoi(h.c_str() + std::min(h.find(' '), h.size()));
         if (says / 100 == 1) return raw.erase(0, end + 4), take("", 0);  // (more to come)
         status = says, head = true, at = end + 4;
         for (char &c : h) c = (char)tolower((unsigned char)c);
-        const auto field = [&](const char *name) {
+        const auto field = [&](const char *name, const std::string &in) {
             const size_t a = h.find(std::string("\r\n") + name + ":");
             if (a == h.npos) return std::string();
             const size_t b = h.find_first_not_of(' ', a + strlen(name) + 3);
-            return h.substr(b, h.find("\r\n", b) - b);
+            return in.substr(b, h.find("\r\n", b) - b);
         };
-        chunks = field("transfer-encoding") == "chunked", keep = field("connection") != "close";
-        const std::string length = field("content-length");
+        chunks = field("transfer-encoding", h) == "chunked", keep = field("connection", h) != "close", moved = field("location", whole);
+        const std::string length = field("content-length", h);
         sized = !chunks && (!length.empty() || status == 204 || status == 304), size = strtoul(length.c_str(), nullptr, 10);
         if (size > 32u << 20) return void(bad = true);
     }

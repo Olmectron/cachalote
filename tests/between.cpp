@@ -3,6 +3,7 @@
 #include "../src/gx/between.h"
 void log_line(const char *, ...) {}
 void code_flush(Code &, u32, u32) {}
+void plat_window() {}
 u8 *plat_memory() { return nullptr; }
 void plat_worker_starts() {}
 void plat_reader_starts() {}
@@ -21,16 +22,20 @@ static Uniforms at(float x, float turn = 0) {
     m[0][0] = m[1][1] = std::cos(turn), m[0][1] = -std::sin(turn), m[1][0] = std::sin(turn), m[2][2] = 1, m[0][3] = x, m[2][3] = -100;
     return u;
 }
+static bool by_changes;  // the packets have what changes of the uniforms from one draw to the next, as they come from the program's own, or each whole
 struct Thing { float x, turn; u32 texture; bool flat = false; };
 static std::unique_ptr<Packet> picture(u32 to, const std::vector<Thing> &things, bool cleared = true) {
     auto p = std::make_unique<Packet>();
     p->keys.push_back({1, {7}});
+    Uniforms told;
     for (const Thing &t : things) {
         p->ops.push_back({Op::BIND, (u32)p->binds.size()}), p->binds.push_back({0, t.texture, 0, 0, false, false});
         Draw d{};
-        d.mask = V_POS, d.vb = p->vb.size(), d.ib = p->ib.size(), d.vb_size = 36, d.ib_count = 3, d.key[0] = p->draws.empty() ? 0 : -1, d.key[1] = -1, d.uniforms = p->uniforms.size();
+        d.mask = V_POS, d.vb = p->vb.size(), d.ib = p->ib.size(), d.vb_size = 36, d.ib_count = 3, d.key[0] = p->draws.empty() ? 0 : -1, d.key[1] = -1, d.uniforms = p->draws.size();
         memset(p->vb.add(36), 0, 36), memset(p->ib.add(3), 0, 6);
-        p->uniforms.push_back(at(t.x, t.turn)), p->uniforms.back().proj[3][3] = t.flat, p->ops.push_back({Op::DRAW, (u32)p->draws.size()}), p->draws.push_back(d);
+        Uniforms u = at(t.x, t.turn);
+        u.proj[3][3] = t.flat, by_changes ? p->changes.add(u, told, ~0ull, Gx::OF_UNIFORMS) : p->uniforms.push_back(u);
+        p->ops.push_back({Op::DRAW, (u32)p->draws.size()}), p->draws.push_back(d);
     }
     Copied c{};
     c.to = to, c.clear = c.clear_depth = cleared, c.shown = true;
@@ -49,13 +54,20 @@ struct Run {
     void draw(std::unique_ptr<Packet> p) {
         b.before(*p), painted.clear(), sets.clear();
         b.after(std::move(p), [&](const Packet &q) {
-            for (const Draw &d : q.draws) { if (d.uniforms >= 0) sets.push_back(q.uniforms[d.uniforms]); painted.push_back(sets.back().mtx[0][3]); }
+            for (const Draw &d : q.draws) {
+                if (d.uniforms >= 0) {
+                    sets.push_back(sets.empty() ? Uniforms{} : sets.back());
+                    if (!by_changes) sets.back() = q.uniforms[d.uniforms];
+                    else q.changes.each(d.uniforms, [&](u32 at, u32 n, const u8 *x) { memcpy((u8 *)&sets.back() + at, x, n); });
+                }
+                painted.push_back(sets.back().mtx[0][3]);
+            }
         });
     }
     u32 field(u32 addr) { auto p = show(addr); b.before(*p); const u32 a = p->shown[0].addr; b.after(std::move(p), [](const Packet &) {}); return a; }
 };
 constexpr u32 A = 0x1000, B = 0x2000;
-int main() {
+static void all() {
     {   // at thirty a second: once the pace is known, the one in between and then the picture
         Run r;
         u32 twins = 0;
@@ -110,6 +122,9 @@ int main() {
         is(r.painted.size() == 5 && r.painted[1] == 100 && r.painted[2] == 120 && r.painted[3] == 140, "a clock's digits stay in their places");
         is(r.painted.size() == 5 && r.painted[4] == 305, "and what's flat and moves is halfway");
     }
+}
+int main() {
+    all(), by_changes = true, all();
     printf("%d of %d right\n", right, right + wrong);
     return wrong != 0;
 }

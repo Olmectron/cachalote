@@ -6,6 +6,7 @@ namespace memory {
 bool open(bool everywhere);   // false: there isn't enough. everywhere: at each of its addresses, if the system lets us (Code::faults)
 void close();                 // before the program ends: the heap's pages are the homebrew menu's again
 void clear();
+void window();                // plat_window
 bool open_code(u32 size);      // memory for code, on the processor's big pages: written at code_rw, run at code_rx. false: the library's way, then
 void close_code();
 #if defined(CAFE) && defined(__SWITCH2__)

@@ -1,5 +1,6 @@
 // Types, byte order and the log: what every part uses.
 #pragma once
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
@@ -26,16 +27,24 @@ inline u64 ticks_now() {
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
 #endif
     return t;
+#elif defined(DESKTOP)
+    return __builtin_ia32_rdtsc();
 #else
     return 0;
 #endif
 }
+#ifdef DESKTOP
+u64 desktop_ticks_second();  // desktop/system.cpp
+#endif
 inline u64 ticks_second();
 inline u64 ticks_ns(u64 t) { return (unsigned __int128)t * 1000000000 / ticks_second(); }
 inline u64 ticks_second() {
 #ifdef __aarch64__
     u64 f;
     __asm__("mrs %0, cntfrq_el0" : "=r"(f));
+    return f;
+#elif defined(DESKTOP)
+    static const u64 f = desktop_ticks_second();
     return f;
 #else
     return 1;
@@ -51,6 +60,16 @@ inline void put64(void *p, u64 v) { v = __builtin_bswap64(v); memcpy(p, &v, 8); 
 
 // For what's read or written in many small pieces: the console's library asks the system for each kilobyte, and each time takes as long as sixty-four of them
 inline FILE *open_file(const char *path, const char *how) { FILE *f = fopen(path, how); if (f) setvbuf(f, nullptr, _IOFBF, 1 << 16); return f; }
+
+// What each of the threads waits for or does, while it lasts: what the log says if it all stops
+enum Who { THE_PROGRAM, THE_READER, THE_PAINTER, WHOS };
+inline std::atomic<const char *> g_doing[WHOS];
+struct At {
+    const Who who;
+    const char *const was;
+    At(Who w, const char *now) : who(w), was(g_doing[w].exchange(now, std::memory_order_relaxed)) {}
+    ~At() { g_doing[who].store(was, std::memory_order_relaxed); }
+};
 
 void log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #define LOG(...) log_line(__VA_ARGS__)

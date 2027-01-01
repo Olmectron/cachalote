@@ -5,9 +5,11 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../net/shelf.h"
+
 using namespace controls;
 static const struct { const char *key; u32 most; u32 Options::*field; } k_numbers[] = {{"show.fps", 1, &Options::show_fps}, {"show.resolution", 1, &Options::show_size}, {"show.stats", 1, &Options::show_stats},
-    {"cheats", 1, &Options::cheats}, {"texture.pack", 1, &Options::pack}, {"texture.dump", 1, &Options::dump}, {"microphone", 4, &Options::microphone}, {"volume", 3, &Options::volume}, {"link", 2, &Options::link}, {"between", 2, &Options::between}, {"skip", 1, &Options::skip}, {"wait.effects", 1, &Options::patient}, {"exact.colors", 1, &Options::exact}, {"vsync", 1, &Options::vsync}, {"shape", 3, &Options::shape}, {"language", language::COUNT, &Options::language}, {"smaller", 2, &Options::smaller}, {"slanted", 2, &Options::slanted}, {"gba.wireless", 1, &Options::wireless}, {"gba.mirrored", 1, &Options::mirrored}, {"gba.unheard", 1, &Options::unheard}, {"remote.silent", 3, &Options::remotes}, {"motors.off", 1, &Options::still}};
+    {"cheats", 1, &Options::cheats}, {"texture.pack", 1, &Options::pack}, {"texture.dump", 1, &Options::dump}, {"microphone", 4, &Options::microphone}, {"volume", 3, &Options::volume}, {"link", 2, &Options::link}, {"between", 2, &Options::between}, {"50.at.60", 1, &Options::quick}, {"skip", 1, &Options::skip}, {"wait.effects", 1, &Options::patient}, {"exact.colors", 1, &Options::exact}, {"vsync", 1, &Options::vsync}, {"shape", 3, &Options::shape}, {"language", language::COUNT, &Options::language}, {"smaller", 2, &Options::smaller}, {"slanted", 2, &Options::slanted}, {"gba.wireless", 1, &Options::wireless}, {"gba.mirrored", 1, &Options::mirrored}, {"gba.unheard", 1, &Options::unheard}, {"remote.silent", 3, &Options::remotes}, {"motors.off", 1, &Options::still}};
 const char *const k_cafe_layouts[Options::CAFE_LAYOUTS] = {"TV only", "GamePad only", "Side by side", "Large TV", "Stacked", "Overlay", "Overlay, small"};
 static const struct { const char *key; Options::Screens Options::*field; } k_screens[] = {{"wiiu.screens", &Options::cafe}, {"wiiu.screens.with-link", &Options::cafe_with}, {"wiiu.screens.on-link", &Options::cafe_there}};
 static const struct { const char *key; u32 Options::*field; } k_sizes[] = {{"size.handheld", &Options::handheld}, {"size.docked", &Options::docked}};  // (written as times: 1.5)
@@ -45,12 +47,16 @@ bool Options::load(const std::string &path) {
         else if (key == "around") around = value;
         else if (const int k = one_of("cartridge"); k >= 0) cartridge[k] = value;
         else if (const int k = one_of("layout"); k >= 0) layout[k] = number(value);
+        else if (const int k = one_of("pak"); k >= 0) pak[k] = std::min<u32>(number(value), PAKS - 1);
+        else if (const int k = one_of("pak.save"); k >= 0) kept[k] = value;
         // (as the files of before had them: one size for both, and which of these ports others' Advances were on)
         else if (key == "size") handheld = docked = size_of(value);
         else if (key == "gba") { static const u32 ports[8] = {0, 2, 1, 3, 7, 15, 6, 14}; away = ports[number(value) & 7]; }
         else if (!read(controls, key, value)) LOG("[settings] %s: what's \"%s\"?\n", path.c_str(), s.c_str());
     }
     for (u32 k = 0; k < 4; k++) if (away >> k & 1) controls.kind[k] = AWAY;
+    // (what another console lent another day went back with it)
+    for (u32 k = 0; k < 4; k++) if (shelf::is_lent(cartridge[k]) && !shelf::here(kept[k])) cartridge[k].clear(), kept[k].clear();
     return fclose(f), true;
 }
 void Options::save(const std::string &path) const {
@@ -65,6 +71,8 @@ void Options::save(const std::string &path) const {
     for (u32 k = 0; k < 4; k++) {
         if (!cartridge[k].empty()) fprintf(f, "cartridge%u = %s\n", k + 1, cartridge[k].c_str());
         if (layout[k]) fprintf(f, "layout%u = %u\n", k + 1, layout[k]);
+        if (pak[k]) fprintf(f, "pak%u = %u\n", k + 1, pak[k]);
+        if (!kept[k].empty()) fprintf(f, "pak.save%u = %s\n", k + 1, kept[k].c_str());
     }
     for (const auto &[k, v] : write(controls)) fprintf(f, "%s = %s\n", k.c_str(), v.c_str());
     fclose(f);

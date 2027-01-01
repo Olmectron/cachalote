@@ -8,6 +8,7 @@ Cachalote is young: expect faults. If a game doesn't do what it should, [Problem
 |---|---|---|
 | GameCube and Wii discs, titles of the Wii's shop | Yes | Yes, experimental |
 | Wii U games | In the making | In the making, experimental |
+| Nintendo 64 cartridges | Yes, experimental | Yes, experimental |
 
 Also games of several discs, discs with several games or a menu of their own, and games already changed, with other levels or a translation.
 
@@ -31,6 +32,8 @@ What goes slower: some seconds while a level loads. There are [sizes in between]
 
 **In its dock**, at 2x: 60 in the same games. At 3x a race takes the graphics chip 14 to 15.5 ms, and a fight 10 to 11; at 4x the race doesn't fit without *Dynamic resolution*.
 
+**A Nintendo 64 game** goes at its own speed at 2x, with the processor working 2 to 10 ms of each 16.6.
+
 **A Wii U game**, in the dock, at its own size, with the clocks of the hands:
 
 | | Pictures a second |
@@ -51,6 +54,7 @@ With four players and an Advance for each: 56 to 60.
 ## What isn't there
 
 - saved states
+- in Nintendo 64 games: cheats, texture packs, the 64DD
 - in Wii U games: cheats, texture packs, filters, other sizes and frames in between
 - the Wii's network and its channels, SD cards in a Wii game, guitars, the Balance Board
 - the Japanese letters of the console's own memory: a program that writes with them shows none

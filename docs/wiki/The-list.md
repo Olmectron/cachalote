@@ -31,7 +31,7 @@ A game that can't be opened says why under its name, in another colour: a key it
 | **Carousel** | One in the middle, the others at its sides |
 | **Details** | The names on the left; on the right, all about the chosen one: console, maker, region, code, size, file |
 
-The pictures and the names are the games' own: a disc's banner, a Wii channel's, a Wii U's icon. They're read the first time the list sees each game, one after another while you look, and kept in
+The pictures and the names are the games' own: a disc's banner, a Wii channel's, a Wii U's icon. A Nintendo 64 cartridge has none: its picture is the last one you saw of it. They're read the first time the list sees each game, one after another while you look, and kept in
 `/cachalote/cache`: the next time they're there at once.
 
 The same game twice, from two regions, has its region after its name. A game of several discs is [one game](Files-and-folders.md#games-of-several-discs).

@@ -1,6 +1,6 @@
 # Cachalote: the wiki
 
-GameCube, Wii and Wii U games on the Switch, from your own discs' files.
+GameCube, Wii, Wii U and Nintendo 64 games on the Switch, from your own files of them.
 
 > [!IMPORTANT]
 > Use dumps of games you own, made by you. No game, key or console file is part of this project.
@@ -30,12 +30,16 @@ GameCube, Wii and Wii U games on the Switch, from your own discs' files.
 | [Frames in between](Frames-in-between.md) | A game of 30 seen at 60, or at 120: when to use it, and when not |
 | [Speed, and how soon a button is seen](Speed-and-response.md) | When a game is slow, which resolution to choose, what makes it answer sooner |
 | [Wii U games](Wii-U.md) | The two screens, who has which controller, amiibo, another console as the GamePad |
+| [Nintendo 64 games](Nintendo-64.md) | The controller's buttons, its paks, a Game Boy's game in a Transfer Pak |
 | [On a Switch 2](Switch-2.md) | What it needs, and what's different there |
+| [On Windows](Windows.md) | The same program on a PC: what it needs, its keys, what it doesn't have |
 | [An icon in the HOME menu](HOME-menu-icon.md) | Switch only: starting a game without the Homebrew menu |
 | [What works](What-works.md) | What it plays, how fast it goes, what isn't there |
+| [Updates](Updates.md) | Newer versions, brought by the program itself |
 | [Problems](Problems.md) | What each message means, and what to look at |
+| [Telling of a problem](Logs.md) | The logs: how to share one with a phone, what's in them, when they're written |
 
-How it's made: [`docs/design.md`](../design.md), and [`docs/wiiu.md`](../wiiu.md) for the Wii U.
+How it's made: [`docs/design.md`](../design.md), [`docs/wiiu.md`](../wiiu.md) for the Wii U, and [`docs/n64.md`](../n64.md) for the Nintendo 64.
 
 ## The shortest way
 

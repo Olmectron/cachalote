@@ -60,8 +60,11 @@ struct Renderer {
     // Two of a game's options. between: others are made between the program's pictures (between.h), and `wants` says how many; set before painting goes
     // to another thread. hurry: we're late: what's drawn next can be left out, and what's already on the screen isn't shown again; as_is: whatever's asked for is shown
     bool between = false, hurry = false, as_is = false;
+    float margin = 4;                // for a picture with more at its sides: Wide::margin. (Programs of a Nintendo 64 leave ten points black at each side)
+    bool brighter = false;           // what's shown from now on is for a television whose dark tones are too dark: each color's square root (a Nintendo 64's video interface does it)
     bool unseen = false;             // what's asked to be shown isn't: the program is catching up with others'
     std::atomic<bool> late = false;  // (for those in between: there are none for a while)
+    std::atomic<u32> field_ns = 16666667;  // (and how long a field of the program's takes)
     // The scene is drawn smaller when the chip can't keep up: down to these quarters of a pixel for each of the console's, 0: it isn't. For tests,
     // always that size. slanted: samples of a texture seen at a slant, at most; 1: as the program asks. From any thread
     virtual void sized(u32 least, u32 fixed = 0) { (void)least, (void)fixed; }
@@ -155,6 +158,8 @@ inline Reach reach_of(u32 bit) {
 }
 
 // ---- texture.cpp
+constexpr u32 PLAIN = 15;  // none of the console's formats: what comes out already, for who makes it somewhere else
 u32 texture_bytes(u32 format, u32 w, u32 h);  // one level's
+u32 texture_block_rows(u32 format);            // 4 or 8
 // One level to RGBA bytes, R first. `tlut`: the palette's entries, big endian
 void decode_texture(u8 *out, const u8 *in, u32 w, u32 h, u32 format, const u8 *tlut, u32 tlut_format);

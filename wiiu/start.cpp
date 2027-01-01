@@ -64,7 +64,7 @@ bool start_game(const std::string &path, const std::string &home, const std::str
     if (const u32 r = strtoul(xml::value(meta, "region").c_str(), nullptr, 16); r) g_region = r & 4 ? 4 : r & 2 ? 2 : r & 1 ? 1 : g_region;
     if (program.empty() || !tree->read_all("code/" + program, rpx)) return why = "There's no code/" + program + " in it.", false;
     g_language = language::nearest(g_language, languages());  // (it was the one that's wanted)
-    LOG("[game] %s, %s, region %u, %s\n", g_cafe.title_id.c_str(), program.c_str(), g_region, language::k_names[g_language]);
+    LOG("[game] %s, %s; %s, region %u, %s\n", g_cafe.name.c_str(), g_cafe.title_id.c_str(), program.c_str(), g_region, language::k_names[g_language]);
     std::vector<std::pair<std::string, std::vector<u8>>> beside;
     std::vector<Tree::Entry> code;
     tree->list("code", code);

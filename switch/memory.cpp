@@ -28,6 +28,7 @@ static Again again[] = {
 #define N(a) {(a) * MB, 32 * MB, 16 * MB, false}
     N(48), N(64), N(80), N(96), N(112), N(320), N(336), N(352), N(368), N(384), N(400), N(416), N(432), N(448), N(464), N(480), N(496),
 #undef N
+    {WINDOW, 0x10000000, 32 * MB, false},  // (the last: only for who asks, window())
 };
 #endif
 static VirtmemReservation *kept;
@@ -109,11 +110,23 @@ static bool put_everywhere() {
         if (R_FAILED(rc)) return LOG("[memory] at %lx: %08x\n", b.phys, rc), false;
     }
     for (Again &a : again) {
+#ifndef CAFE
+        if (a.to == WINDOW) break;
+#endif
         if (const Result rc = svcMapProcessMemory(at + a.to, us, (u64)at + a.from, a.size); R_FAILED(rc)) return LOG("[memory] at %lx again: %08x\n", a.to, rc), false;
         a.there = true;
     }
     return faults = true;
 }
+
+#ifndef CAFE
+void window() {
+    Again &a = std::end(again)[-1];
+    if (!faults || a.there) return;
+    if (const Result rc = svcMapProcessMemory(at + a.to, envGetOwnProcessHandle(), (u64)at + a.from, a.size); R_FAILED(rc)) LOG("[memory] at %lx again: %08x\n", a.to, rc);
+    else a.there = true;
+}
+#endif
 
 bool open(bool everywhere) {
 #ifdef __SWITCH2__

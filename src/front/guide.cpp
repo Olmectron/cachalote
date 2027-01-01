@@ -142,6 +142,8 @@ const Look &look(Kind k) {
             {"zr", 1, 140, -146, 14}, {"r", 1, 140, -120, 14}, {"s1", 1, 152, -42, 28}, {"x", 1, 95, 4, 14}, {"a", 1, 124, 33, 14}, {"y", 1, 66, 33, 14}, {"b", 1, 95, 62, 14}, {"plus", 1, 40, -45, 9, 40}}},
         gamepad{262, -182, 114, 318, {{"zl", 0, -190, -170, 14}, {"l", 0, -190, -144, 14}, {"s0", 0, -200, -66, 25}, {"pad", 0, -200, 10, 26},
             {"zr", 1, 190, -170, 14}, {"r", 1, 190, -144, 14}, {"s1", 1, 200, -66, 25}, {"x", 1, 200, -14, 13}, {"a", 1, 227, 12, 13}, {"y", 1, 173, 12, 13}, {"b", 1, 200, 38, 13}, {"plus", 1, 168, 68, 9}, {"minus", 1, 168, 92, 9}}},
+        n64{252, -130, 196, 346, {{"l", 0, -150, -104, 15}, {"z", 0, 0, 6, 0, -40}, {"start", 0, 0, -42, 12, 0}, {"pad", 0, -152, -34, 29}, {"s0", 0, 0, 52, 27, -60},
+            {"r", 1, 150, -104, 15}, {"c-up", 1, 166, -70, 11, 166}, {"c-right", 1, 192, -44, 11}, {"c-left", 1, 140, -44, 11, 150}, {"c-down", 1, 166, -18, 11, 196}, {"b", 1, 92, -14, 16, 104}, {"a", 1, 122, 16, 16, 138}}},
         advance{236, -130, 118, 260, {{"l", 0, -165, -104, 15}, {"pad", 0, -160, -10, 28}, {"select", 0, -160, 50, 9}, {"start", 0, -160, 74, 9},
             {"r", 1, 165, -104, 15}, {"a", 1, 182, -26, 17}, {"b", 1, 144, -4, 17}, {"next", 1, NOWHERE, 0, 0}}}, none{};
     switch (k) {
@@ -151,6 +153,7 @@ const Look &look(Kind k) {
         case SIDEWAYS: return sideways;
         case CLASSIC: return classic;
         case PRO: return pro;
+        case N64: return n64;
         case GAMEPAD: return gamepad;
         case ADVANCE: return advance;
         default: return none;
@@ -219,6 +222,14 @@ void body(Art &a, Kind k) {
         case PRO:
             moulded(a, -246, -114, 246, 158, [](V p) { return p.x = std::fabs(p.x), join(join(disc(p, 142, -26, 86), limb(p, 172, 14, 58, 208, 124, 28), 40), box(p, 0, -14, 140, 84, 50), 36); }, rgb(0x474B57), rgb(0x2A2C34), rgb(0x17181D), 20, 164, rgb(0x33363F), rgb(0x1B1D22));
             break;
+        case N64:
+            // (three to hold it by: the stick is on the one in the middle, and what's called Z behind it)
+            moulded(a, -232, -94, 232, 196, [](V p) {
+                p.x = std::fabs(p.x);
+                return join(join(limb(p, 0, -34, 62, 158, -36, 62), limb(p, 166, -10, 56, 196, 142, 27), 30), limb(p, 0, 10, 56, 0, 160, 27), 34);
+            }, rgb(0xB9BDC6), rgb(0x8D929D), rgb(0x666B76), 18, 168, rgb(0xA4A9B3), rgb(0x7C818C));
+            a.relief = 9, a.deep = -0.3f, a.disc(0, 52, 42, rgb(0xA0A5AF), rgb(0x8F949F)), a.relief = 0;
+            break;
         case GAMEPAD:
             moulded(a, -255, -132, 255, 112, [](V p) { return box(p, 0, -10, 255, 122, 52); }, rgb(0x474B57), rgb(0x2A2C34), rgb(0x17181D), 16), screen(0, -18, 122, 70), a.disc(0, 88, 8, COAL_EDGE, COAL_EDGE);
             break;
@@ -238,6 +249,7 @@ void knob(Art &a, Kind k, const std::string &key, float x, float y, float r, boo
     const auto say = [&](const char *t, float side, u32 colour) { middle(a.c, a.ox + x * a.k, a.oy + y * a.k, t, side * a.k, colour); };
     const auto pill = [&](const char *t, float w, float h, u32 up, u32 down, u32 line, u32 letter) { a.box(x, y, w, h, h * 0.8f, up, down, line), say(t, h * 1.25f, letter); };
     const bool on_it = !behind(key) && key != "mic" && key != "next" && a.k > 0 && socket;
+    const bool yellow = k == N64 && key[0] == 'c' && key.size() > 2;
     if (on_it && key != "pad" && !is_wide(k, key) && !(cube && (key == "x" || key == "y"))) a.hole(x, y, r + 1.5f);
     a.relief = r * 0.3f, a.deep = 0.45f;
     if (key == "pad") {
@@ -253,7 +265,14 @@ void knob(Art &a, Kind k, const std::string &key, float x, float y, float r, boo
         a.disc(x, y, r, top, low, edge);
         const float h = r * 0.5f;
         a.c.tri(a.ox + (x - h * 1.3f) * a.k, a.oy + y * a.k, a.ox + x * a.k, a.oy + (y - h * 1.3f) * a.k, a.ox + (x + h * 1.3f) * a.k, a.oy + y * a.k, blue), a.box(x, y + h * 0.5f, h * 0.8f, h * 0.6f, 0.5f, blue, blue);
-    } else if (cube && key == "a") a.disc(x, y, r, rgb(0x2CC795), rgb(0x0F9A6C), rgb(0x0A7350)), say("A", r * 0.95f, WHITE);
+    } else if (yellow) {
+        a.disc(x, y, r, rgb(0xFFDC4E), rgb(0xE9B41C), rgb(0x9C740A));
+        const float way = key == "c-up" ? -1.5708f : key == "c-down" ? 1.5708f : key == "c-left" ? 3.1416f : 0;
+        a.point(x - std::cos(way) * r * 0.2f, y - std::sin(way) * r * 0.2f, way, r * 0.55f, rgb(0x6E5204));
+    } else if (k == N64 && key == "a") a.disc(x, y, r, rgb(0x4C86EE), rgb(0x1F55C4), rgb(0x143A88)), say("A", r * 1.05f, WHITE);
+    else if (k == N64 && key == "b") a.disc(x, y, r, rgb(0x35C281), rgb(0x12925A), rgb(0x0B6A40)), say("B", r * 1.05f, WHITE);
+    else if (k == N64 && key == "start") a.disc(x, y, r, rgb(0xEE5A5A), rgb(0xC22F2F), rgb(0x8E1E1E));
+    else if (cube && key == "a") a.disc(x, y, r, rgb(0x2CC795), rgb(0x0F9A6C), rgb(0x0A7350)), say("A", r * 0.95f, WHITE);
     else if (cube && key == "b") a.disc(x, y, r, rgb(0xEE5A5A), rgb(0xC22F2F), rgb(0x8E1E1E)), say("B", r * 1.05f, WHITE);
     else if (cube && key == "x") a.bar(x - 3, y - r * 1.1f, x + 4, y + r * 1.1f, r * 0.85f, top, low, edge), say("X", r * 1.1f, ink);
     else if (cube && key == "y") a.bar(x - r * 1.2f, y + 3, x + r * 1.2f, y - 4, r * 0.85f, top, low, edge), say("Y", r * 1.1f, ink);
@@ -347,6 +366,7 @@ u32 Guide::theirs(u32 b) const {
     switch (holder.has) {
         case Holder::LEFT_UP: case Holder::RIGHT_UP: return mine & (A | B | X | Y | R | ZR | MINUS | L3 | PLUS | R3 | k_ways[0] | SHAKE);
         case Holder::LEFT_SIDE: case Holder::RIGHT_SIDE: return mine & (A | B | X | Y | L | R | PLUS | L3 | k_ways[0] | SHAKE);
+        case Holder::KEYS: return b & ~TOUCH;
         default: return holder.touches ? mine : mine & ~TOUCH;
     }
 }
@@ -357,7 +377,13 @@ static u32 swapped(u32 b) {
 }
 static constexpr u32 KEY = rgb(0x3B3F4A), KEY_LOW = rgb(0x262932), KEY_EDGE = rgb(0x9AA1AF);
 static constexpr int KEY_H = 32;
+static int key_cap(Canvas *c, int x, int y, const std::string &t) {
+    const int w = std::max((int)t.size() * 14 + 18, KEY_H);
+    if (c) Art{*c, x + w / 2.0f, (float)y}.box(0, 0, w / 2.0f, 13, 5, KEY, KEY_LOW, KEY_EDGE), middle(*c, x + w / 2.0f, y, t.c_str(), 14, WHITE);
+    return w;
+}
 int Guide::stick(Canvas *c, int x, int y, u32 ways) const {
+    if (holder.key) return key_cap(c, x, y, holder.key(ways));
     const bool swap = holder.has == Holder::PAIR && s.left_remote && (is == NUNCHUK || is == REMOTE || is == SIDEWAYS), left = (ways & k_ways[0]) != 0;
     const u32 w = left ? ways >> 16 & 15 : ways >> 20 & 15;
     if (!c) return 42;
@@ -386,6 +412,7 @@ int Guide::glyph(Canvas *c, int x, int y, u32 b) const {
         if (c) { Art a{*c, x + 18.0f, (float)y}; a.disc(0, 3, 13, KEY, KEY_LOW, KEY_EDGE), middle(*c, a.ox, a.oy + 4, t, 12, WHITE), a.point(0, -14, 1.5708f, 6, S_HI); }
         return 36;
     };
+    if (holder.key) return key_cap(c, x, y, holder.key(b));
     if (b & (k_ways[0] | k_ways[1])) return stick(c, x, y, b);
     if (b == TOUCH) return pill("touch");
     if (b == SHAKE) return pill("shake");
@@ -446,8 +473,11 @@ int Guide::buttons(Canvas *c, int x, int y, const Card &k) const {
     std::copy_n(k.way, 4, way);
     const auto all = [&](u32 first) { bool a = true; for (u32 j = 0; j < 4; j++) a &= (way[j] & first << j) != 0; if (a) for (u32 j = 0; j < 4; j++) way[j] &= ~(first << j); return a; };
     if (all(UP)) {
-        if (c) { Art a{*c, x + 17.0f, (float)y}; a.fill(-15, -15, 15, 15, [](V p) { return cross(p, 0, 0, 15); }, KEY, KEY_LOW, KEY_EDGE, 1.5f); }
-        next(34);
+        if (holder.key) next(key_cap(c, x, y, holder.key(UP | DOWN | LEFT | RIGHT)));
+        else {
+            if (c) { Art a{*c, x + 17.0f, (float)y}; a.fill(-15, -15, 15, 15, [](V p) { return cross(p, 0, 0, 15); }, KEY, KEY_LOW, KEY_EDGE, 1.5f); }
+            next(34);
+        }
     }
     if (all(LS_UP)) next(stick(c, x, y, k_ways[0]));
     if (all(RS_UP)) next(stick(c, x, y, k_ways[1]));
@@ -471,7 +501,7 @@ std::vector<Guide::Token> Guide::pressed(u32 action) const {
 // How each of its movements is made
 void Guide::ways() {
     const bool one = holder.has >= Holder::LEFT_SIDE && holder.has <= Holder::RIGHT_UP, pair = holder.has == Holder::PAIR;
-    const std::string it = one ? "the Joy-Con" : pair ? s.left_remote ? "the left Joy-Con" : "the right Joy-Con" : holder.has == Holder::OWN ? "the console" : holder.has == Holder::LINKED ? "the other console" : "the controller";
+    const std::string it = one ? "the Joy-Con" : pair ? s.left_remote ? "the left Joy-Con" : "the right Joy-Con" : holder.has == Holder::OWN ? "the console" : holder.has == Holder::LINKED ? "the other console" : holder.key ? "the mouse" : "the controller";
     const auto words = [](std::vector<Token> &t, const std::string &w, bool either = true) {
         if (either && !t.empty()) t.push_back({Token::WORD, "or"});
         for (size_t at = 0; at < w.size();) { const size_t to = std::min(w.find(' ', at), w.size()); t.push_back({Token::WORD, w.substr(at, to - at)}), at = to + 1; }
@@ -493,6 +523,12 @@ void Guide::ways() {
     };
     const bool shaken = s.motion >= 1 && holder.moves, moved = s.motion == 2 && holder.moves;
     std::vector<Token> t;
+    const auto shake = [&](const std::string &what) {
+        if (!holder.key) return shaken ? words(t, "shake " + what) : void();
+        if (s.motion < 1) return;
+        if (!t.empty()) t.push_back({Token::WORD, "or"});
+        t.push_back({Token::BUTTON, "", SHAKE});
+    };
     if (is == GAMEPAD) {
         if (holder.touches) words(t, "touch its picture");
         if (std::vector<Token> held = pressed(P_POINT); !held.empty() && !one) {
@@ -509,11 +545,11 @@ void Guide::ways() {
     if (is != NUNCHUK && is != REMOTE && is != SIDEWAYS) return;
     enum { SHAKES = 11, MIDDLE, SWING, STANDS, PUSH, SHAKES_NUNCHUK = 16 };  // (the lists of controls.cpp)
     t = pressed(SHAKES);
-    if (shaken) words(t, "shake " + it);
+    shake(it);
     add(M_SHAKE, is == NUNCHUK ? "Shake the Remote" : "Shake", std::exchange(t, {}));
     if (is == NUNCHUK) {
         t = pressed(SHAKES_NUNCHUK);
-        if (shaken) words(t, "shake " + (pair ? s.left_remote ? "the right Joy-Con" : "the left Joy-Con" : it));
+        shake(pair ? s.left_remote ? "the right Joy-Con" : "the left Joy-Con" : it);
         add(M_SHAKE_NUNCHUK, "Shake the Nunchuk", std::exchange(t, {}));
     }
     if (is == SIDEWAYS) {
@@ -542,8 +578,8 @@ void Guide::ways() {
     if (is == REMOTE) by(t, 2, PUSH, 3), add(M_PUSH, "Push", std::exchange(t, {}));
 }
 
-Guide::Guide(const Options &o, bool wii, bool cafe, const Holder &h, const std::string &game)
-    : s(o.controls), holder(h), is(cafe ? s.of_cafe(h.player) : s.of(h.player, wii)), cafe(cafe), game(plain_name(game, 30)), still(1280 * 720), px(1280 * 720) {
+Guide::Guide(const Options &o, bool wii, bool cafe, const Holder &h, const std::string &game, bool cartridge)
+    : s(o.controls), holder(h), is(cartridge ? s.of_64(h.player) : cafe ? s.of_cafe(h.player) : s.of(h.player, wii)), cafe(cafe), game(plain_name(game, 30)), still(1280 * 720), px(1280 * 720) {
     const Look &l = look(is);
     const Actions a = actions(is);
     const u32 one = holder.has == Holder::LEFT_SIDE || holder.has == Holder::RIGHT_SIDE;
@@ -560,6 +596,8 @@ Guide::Guide(const Options &o, bool wii, bool cafe, const Holder &h, const std::
             const bool four = k.key == "pad";
             if ((k.action = of(four ? "up" : k.key)) == ~0u) continue;
             for (u32 j = 0; j < (four ? 4 : 1); j++) k.bits |= k.way[j] = theirs(s.map[is][one][four ? of(k_four[j]) : k.action]);
+            // (the yellow ones are a stick's ways as well)
+            if (is == N64 && s.stick[is][1] < 2) for (u32 j = 0; j < 4; j++) if (k.key == std::string("c-") + k_four[j]) k.bits |= theirs((s.stick[is][1] ? RS_UP : LS_UP) << j);
         }
         // (what few games have, and only if it has something)
         if ((k.key == "mic" || k.key == "next" || k.key == "l-half" || k.key == "r-half") && (!k.bits || (k.key == "next" && o.plan(wii).mask() == 0))) continue;
@@ -604,7 +642,7 @@ void Guide::flow(Canvas &c, const Move &m, int x, int y, int w) const {  // in l
     }
 }
 void Guide::draw() {
-    static const char *const k_has[] = {"With a full controller", "With two Joy-Cons", "With the console's own controls", "With Toronja Link's console", "With the left Joy-Con, sideways", "With the right Joy-Con, sideways", "With the left Joy-Con, upright", "With the right Joy-Con, upright"};
+    static const char *const k_has[] = {"With a full controller", "With two Joy-Cons", "With the console's own controls", "With Toronja Link's console", "With the left Joy-Con, sideways", "With the right Joy-Con, sideways", "With the left Joy-Con, upright", "With the right Joy-Con, upright", "With the keyboard and the mouse"};
     Canvas c{still.data()};
     c.clear(), c.glass(0, 0, 1280, 720, 0, S_BG, 243);
     const std::string who = "Player " + std::to_string(holder.player + 1);
@@ -625,8 +663,8 @@ void Guide::draw() {
         Art icon{c, (float)inner, (float)mid, size};
         const std::string its = k.key.substr(0, k.key.find("-half"));
         const bool wide = is_wide(is, its), stick_too = k.key[0] == 's' && k.key.size() == 2;
-        knob(icon, is, its, 0, 0, k.key == "start" || k.key == "select" ? is == GAMECUBE ? 13 : 8 : wide ? 12 : k.key == "pad" ? 17 : stick_too ? 18 : is == GAMECUBE && (k.key == "x" || k.key == "y") ? 12 : 16);
-        std::string name = k.key == "s0" ? is == GAMECUBE || is == NUNCHUK ? "Stick" : "Left" : k.key == "s1" ? is == GAMECUBE ? "C Stick" : "Right" : k.key == "pad" ? "Pad" : k.key == "start" && is == GAMECUBE ? "Start"
+        knob(icon, is, its, 0, 0, k.key == "start" || k.key == "select" ? is == GAMECUBE || is == N64 ? 13 : 8 : wide ? 12 : k.key == "pad" ? 17 : stick_too ? 18 : is == GAMECUBE && (k.key == "x" || k.key == "y") ? 12 : 16);
+        std::string name = k.key == "s0" ? is == GAMECUBE || is == NUNCHUK || is == N64 ? "Stick" : "Left" : k.key == "s1" ? is == GAMECUBE ? "C Stick" : "Right" : k.key == "pad" ? "Pad" : k.key == "start" && (is == GAMECUBE || is == N64) ? "Start"
             : k.key == "home" ? "HOME" : k.key == "mic" ? "Mic" : k.key == "next" ? "Next" : its != k.key ? "Part way" : "";
         const int w = buttons(nullptr, 0, 0, k), words = (int)(name.size() * SMALL), left = k.side ? k.x + 72 + (words ? words + 12 : 0) : k.x + 14, right = k.side ? k.x + k.w - 14 : k.x + k.w - 72 - (words ? words + 12 : 0);
         if (words && w <= right - left) letters(c, k.side ? k.x + 72 : k.x + k.w - 72 - words, mid - SMALL / 2, name, SMALL, S_ROW_DIM);
@@ -648,10 +686,11 @@ void Guide::draw() {
     c.rect(40, 672, 1200, 1, S_LINE);
     // (at the bottom: how to leave, and to go on. A touch there does it too)
     int x = 40;
-    x += glyph(&c, x, 696, B) + 12, c.text(x, 688, "Back to the game", S_TEXT);
+    x += (holder.key ? key_cap(&c, x, 696, "Esc") : glyph(&c, x, 696, B)) + 12, c.text(x, 688, "Back to the game", S_TEXT);
     if (!l.spots.empty()) letters(c, 640 - 28 * SMALL / 2 + 14, 689, "Press anything: it lights up", SMALL, S_DIM);
     const char *const on = "Settings";
-    x = 1240 - text_w(on) - 40, c.round_rect(x - 22, 676, 1240 - x + 34, 40, 20, S_HI), glyph(&c, x - 12, 696, PLUS), c.text(x + 36, 688, on, S_INK);
+    const int plus = glyph(nullptr, 0, 0, PLUS) - KEY_H;
+    x = 1240 - text_w(on) - 40, c.round_rect(x - 22 - plus, 676, 1240 - x + 34 + plus, 40, 20, S_HI), glyph(&c, x - 12 - plus, 696, PLUS), c.text(x + 36, 688, on, S_INK);
 }
 const u32 *Guide::picture(u32 held) {
     // (what lights up is drawn anew as it changes, and what moves in its place)
@@ -684,8 +723,8 @@ Guide::Asked Guide::keys(const Input &in) {
     return STAY;
 }
 
-bool show_guide(const FrontHost &host, const Options &o, bool wii, bool cafe, const std::string &game, const std::function<void(const u32 *)> &show, bool &ends) {
-    Guide g(o, wii, cafe, host.holder, game);
+bool show_guide(const FrontHost &host, const Options &o, bool wii, bool cafe, const std::string &game, const std::function<void(const u32 *)> &show, bool &ends, bool cartridge) {
+    Guide g(o, wii, cafe, host.holder, game, cartridge);
     Input in;
     ends = false;
     for (u32 n = 0;; n++) {

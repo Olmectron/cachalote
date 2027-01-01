@@ -5,16 +5,20 @@
 
 #include <algorithm>
 
+#include "../../n64/rom.h"
 #include "../../wiiu/about.h"
 #include "../hw/platform.h"
+#include "../icon/seen.h"
+#include "../icon/shot.h"
 #include "host.h"
+#include "picture.h"
 
 static bool ends(const std::string &s, const char *with) { const size_t n = strlen(with); return s.size() > n && !strcasecmp(s.c_str() + s.size() - n, with); }
 bool is_game(const std::string &file) {
     if (file.empty() || file[0] == '.') return false;
     const std::string f = short_name(file);
     for (const char *x : {".iso", ".gcm", ".ciso", ".wbfs", ".rvz", ".wia", ".wad", ".dol", ".elf"}) if (ends(f, x)) return true;
-    return is_cafe_file(f);
+    return is_cafe_file(f) || n64::named_as_rom(f);  // (a .zip may have something else in it: that's seen later)
 }
 
 std::vector<std::string> Games::folders() const {
@@ -70,7 +74,7 @@ static bool games_in(const std::string &folder, u32 deep, std::vector<Game> &to,
         if (e.dir) { if (!is_cafe_folder(path)) { inside.push_back(path); continue; } }
         else if (!is_game(n)) continue;
         Game g;
-        g.path = path, g.file = short_name(n), g.name = g.file.substr(0, g.file.rfind('.')), g.program = ends(g.file, ".dol") || ends(g.file, ".elf");
+        g.path = path, g.file = short_name(n), g.name = g.file.substr(0, g.file.rfind('.')), g.program = ends(g.file, ".dol") || ends(g.file, ".elf"), g.cartridge = n64::named_as_rom(g.file);
         if (ends(g.name, ".nkit")) g.name.resize(g.name.size() - 5);
         g.cafe = e.dir || is_cafe_file(n), g.size = e.dir ? 0 : e.size != ~0ull ? e.size : !stat(path.c_str(), &st) ? st.st_size : 0;
         if (g.cafe && !g.size) g.name = g.file;
@@ -117,7 +121,7 @@ std::unique_ptr<Disc> Games::next_disc(const Disc &now) {
     if (all.empty()) look(true);
     const auto after = [&](int n) { return (n - now.number + 255) % 255; };  // (after the last one, the first)
     for (const auto *in : {&all, &rest}) for (const Game &g : *in) {
-        if (g.program || g.cafe || (g.state == Game::KNOWN && g.id != now.id)) continue;
+        if (g.program || g.cafe || g.cartridge || (g.state == Game::KNOWN && g.id != now.id)) continue;
         std::string why;
         auto d = open_disc(g.path, home + "/common.key", why);
         if (d && !strcmp(d->id, now.id) && d->number != now.number && (!best || after(d->number) < after(best->number))) best = std::move(d);
@@ -184,6 +188,17 @@ static std::vector<u32> widen(const std::vector<u32> &from) {
     return to;
 }
 
+// A cartridge has no picture of its own: the last one that was seen of it, its middle
+static void last_seen(const std::string &home, Game &g) {
+    icon::Shot s;
+    std::string why;
+    if (!g.cartridge || !picture::read(icon::seen_file(home, g.path), s.w, s.h, s.px, why)) return;
+    const icon::Shot t = icon::small_of(s, list::PIC_W, list::PIC_H * 2);
+    if (t.w != (int)list::PIC_W || t.h < (int)list::PIC_H) return;
+    const auto from = t.px.begin() + (size_t)(t.h - list::PIC_H) / 2 * list::PIC_W;
+    g.picture.assign(from, from + list::PIC_W * list::PIC_H);
+}
+
 void Games::read(const u16 *font) {
     if (thread.joinable()) return;
     std::vector<Game> todo;
@@ -193,7 +208,7 @@ void Games::read(const u16 *font) {
     thread = std::thread([this, font, todo = std::move(todo), far = later, known = all]() mutable {
         plat_worker_starts();
         const auto give = [&](Game &&g, std::unique_ptr<WiiLayout> icon) { std::lock_guard l(mutex); found.push_back({std::move(g), std::move(icon)}); };
-        for (Game &g : todo) if (!stopping && load(g)) give(std::move(g), nullptr), g.file.clear();  // first what's known: that's quick
+        for (Game &g : todo) if (!stopping && load(g)) last_seen(home, g), give(std::move(g), nullptr), g.file.clear();  // first what's known: that's quick
         for (const std::string &f : far) {
             if (stopping) break;
             Found a;
@@ -208,6 +223,11 @@ void Games::read(const u16 *font) {
             if (g.file.empty()) continue;
             std::unique_ptr<WiiLayout> icon;
             if (g.program) g.state = Game::KNOWN;
+            else if (g.cartridge) {
+                n64::Rom r;
+                if (n64::open_rom(g.path, r, g.why, true)) g.state = Game::KNOWN, g.id = r.id, save(g), last_seen(home, g);
+                else g.state = Game::BAD;
+            }
             else if (g.cafe) {
                 AboutCafe a;
                 if (about_cafe(g.path, home, a, &g.picture, list::PIC_W, list::PIC_H, CAFE_ICON)) {
@@ -284,6 +304,7 @@ bool Games::take(const Stage &stage) {
             continue;
         }
         if (f.icon) f.g.picture = best_picture(stage, *f.icon), save(f.g), drawn++;  // (one each time: that's felt)
+        if (f.g.state == Game::BAD && f.g.cartridge && ends(f.g.file, ".zip")) { std::erase_if(all, [&](const Game &g) { return g.path == f.g.path; }); continue; }  // (nothing for these consoles)
         for (Game &g : all) if (g.path == f.g.path) { g = std::move(f.g); break; }
     }
     if (!some) return false;

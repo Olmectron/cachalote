@@ -64,7 +64,14 @@ int main() {
         s.motion = 0, run(w, SIDEWAYS, to, 1), is(at(to.force, 0, 0, 1), "no motion"), s.motion = 2;
         h = {}, h.here = true, h.buttons = UP | A, run(w, SIDEWAYS, to, 1);
         is(to.buttons == (WiiPad::RIGHT | WiiPad::TWO), "sideways, up is the remote's right");
-        h.buttons = L, run(w, SIDEWAYS, to, 6), is(std::fabs(to.force[1]) > 2, "a button that shakes it");
+        h.buttons = L, run(w, SIDEWAYS, to, 3), is(std::fabs(to.force[1]) > 1, "a button that shakes it");
+        {
+            // (hardly pressed, it's shaken there and back all the same; and then it's still)
+            float least = 0, most = 0;
+            h.buttons = 0, run(w, SIDEWAYS, to, 60), h.buttons = L, run(w, SIDEWAYS, to, 1), h.buttons = 0;
+            for (int k = 0; k < 60; k++) run(w, SIDEWAYS, to, 1), least = std::min(least, to.force[1]), most = std::max(most, to.force[1]);
+            is(least < -2 && most > 2 && std::fabs(to.force[1]) < 0.1f, "shaken by a short press");
+        }
         h.buttons = 0;
     }
     {  // pointing by moving: half a second at 30 degrees a second to the right, flat and upright
@@ -107,6 +114,8 @@ int main() {
         h.buttons = R3, run(w, SIDEWAYS, to, 2), h.buttons = X | ZL, run(w, SIDEWAYS, to, 900);
         is(to.pointing && near(to.point_x, 0) && near(to.point_y, 0) && to.buttons == (WiiPad::A | WiiPad::B), "a button lifts it, to the middle; its own A and B; and B holds it there");
         h.buttons = LEFT, run(w, SIDEWAYS, to, 1), is(!to.pointing && to.buttons == WiiPad::UP, "walking, it's sideways at once");
+        h.buttons = R3 | LEFT, run(w, SIDEWAYS, to, 200), is(to.pointing, "held, it's lifted for as long as it is");
+        h.buttons = LEFT, run(w, SIDEWAYS, to, 1), is(!to.pointing, "and goes back as it's let go");
         h.buttons = 0, h.stick[1][0] = 1, to.blind = true, run(w, SIDEWAYS, to, 1), is(!to.pointing, "nor is it lifted if nobody asks what it sees");
         h.stick[1][0] = 0, h.buttons = ZR | A, run(w, SIDEWAYS, to, 100), is(!to.pointing && to.buttons == WiiPad::A && at(to.force, 0, -1, 0, 0.1f), "stood up, its front to the ceiling");
         h.buttons = 0, run(w, SIDEWAYS, to, 1), is(at(to.force, 0, 0, 1) && !to.pointing, "and back, at once"), h = {}, h.here = true;

@@ -6,6 +6,9 @@
 #ifdef __SWITCH2__
 #include <kaihen.h>
 #endif
+#ifdef DESKTOP  // (a PC: desktop/nx has the console's library there)
+#include "../desktop/desktop.h"
+#endif
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -43,9 +46,14 @@
 #include "../src/icon/game.h"
 #include "../src/input/link.h"
 #include "../src/input/options.h"
+#include "../src/net/report.h"
+#include "../src/net/shelf.h"
 #include "../src/louder.h"
 #include "../src/net/together.h"
 #include "../src/places/places.h"
+#include "../n64/deck.h"
+#include "../n64/gb.h"
+#include "../n64/translate.h"
 #include "../src/version.h"
 #include "../wiiu/about.h"
 #include "cafe.h"
@@ -57,20 +65,54 @@
 #include "pads.h"
 #include "places.h"
 
-static const std::string k_home = "sdmc:/" FOLDER;
+#ifdef DESKTOP
+static const std::string k_home = desktop::home(), k_root = k_home.substr(0, 2);
+#else
+static const std::string k_home = "sdmc:/" FOLDER, k_root = "sdmc:";
+#endif
+#ifdef DESKTOP
+static const char k_console[] = "PC";
+#elif defined(__SWITCH2__)
+static const char k_console[] = "switch2";  // (as the files published for it are called: net/update.h)
+#else
+static const char k_console[] = "switch";
+#endif
 // The log. While a game runs another thread writes it: a line waits for the card, and the card may be busy for seconds with a game's save
 namespace scribe {
+// (to the card all at once, each ten seconds: what wears one is how often it's written, not how much. And no more than some megabytes in one go)
+constexpr size_t SOON = 16 << 10, MOST = 4 << 20, HEAD = 8 << 10, HELD = 256 << 10;
 FILE *file;
 std::mutex mutex;
-std::string lines;
+std::string lines;   // not written yet
+std::string held;    // what was, or would have been: its beginning, and as much of its end as there's room for
+size_t written;
 std::atomic<bool> on;
+std::atomic<int> keep{report::Ways::ALWAYS};
 Thread thread;
-void write() {
-    std::string now;
-    { std::unique_lock l(mutex); now.swap(lines); }
-    if (file && !now.empty()) fwrite(now.data(), 1, now.size(), file), fflush(file);
+void hold(const std::string &now) {
+    held += now;
+    if (held.size() > HELD) if (const size_t at = held.find('\n', held.size() - HELD / 2), from = held.find('\n', HEAD); at != held.npos && from < at) held.replace(from + 1, at - from, "...\n");
 }
-void run(void *) { while (on) write(), svcSleepThread(200000000); }
+bool start_file() { return file || (file = fopen((k_home + "/log.txt").c_str(), "w")); }
+bool write(bool failed = false) {
+    std::string now;
+    { std::unique_lock l(mutex); now.swap(lines), hold(now); }
+    if (keep != report::Ways::ALWAYS && !(failed && keep == report::Ways::FAILED)) return false;
+    if (failed && keep == report::Ways::FAILED) { std::unique_lock l(mutex); now = held; if (file) fclose(file), file = nullptr; }
+    if (now.empty() || (written > MOST && !failed) || !start_file()) return false;
+    if (written > MOST) { std::unique_lock l(mutex); now = "...\n" + held.substr(held.size() - std::min(held.size(), HELD / 2)); }
+    return written += fwrite(now.data(), 1, now.size(), file), fflush(file), true;
+}
+void look();  // whether the game goes on
+void run(void *) {
+    for (u32 k = 1; on; k++, svcSleepThread(200000000)) {
+        look();
+        // (the system keeps for itself what it was given till it's told: whoever has to turn the console off by its button had lost the last of it)
+        bool many;
+        { std::unique_lock l(mutex); many = lines.size() > SOON; }
+        if ((many || k % 50 == 0) && write()) fsync(fileno(file));
+    }
+}
 void start() {
     on = true;
     if (R_FAILED(threadCreate(&thread, run, nullptr, nullptr, 0x4000, 0x3B, 1)) || R_FAILED(threadStart(&thread))) on = false;
@@ -78,11 +120,20 @@ void start() {
 void stop() { if (on.exchange(false)) threadWaitForExit(&thread), threadClose(&thread), write(); }
 void fault() {  // (nobody else goes on)
     on = false;
-    if (mutex.try_lock()) mutex.unlock(), write();
+    if (mutex.try_lock()) mutex.unlock(), write(true);
+}
+std::string all() {  // what there's been until now
+    std::unique_lock l(mutex);
+    return held + lines;
+}
+void failed() {  // (the game did, and the program goes on)
+    if (keep == report::Ways::NEVER) return;
+    write(true), report::keep_failed(k_home, all());
+    if (file) fsync(fileno(file));
 }
 }  // namespace scribe
 void log_line(const char *f, ...) {
-    if (!scribe::file) return;
+    if (scribe::keep == report::Ways::NEVER) return;
     char t[1536];
     va_list a;
     va_start(a, f), vsnprintf(t, sizeof t, f, a), va_end(a);
@@ -96,6 +147,7 @@ static Jit g_jit;
 static bool g_jit_on;
 static u8 *g_code_rw, *g_code_rx;
 u8 *plat_memory() { return memory::at; }
+void plat_window() { memory::window(); }
 #ifdef __SWITCH2__
 // (the Switch 2: what's written is a copy, which kaiHEN puts where it runs and takes out of this core's caches: the only one running it)
 void code_flush(Code &k, u32 from, u32 size) {
@@ -106,7 +158,20 @@ void code_flush(Code &k, u32 from, u32 size) {
 #else
 void code_flush(Code &k, u32 from, u32 size) { armDCacheFlush(k.rw + from, size), armICacheInvalidate(k.rx + from, size); }
 #endif
+// The Nintendo 64's translators write theirs to the same place: one program runs, of one console
+namespace n64 {
+void code_memory(u8 *&rw, u8 *&rx, u32 &cap) { rw = g_code_rw, rx = g_code_rx, cap = k_code; }
+#ifdef __SWITCH2__
+void code_flush(u8 *rw, u8 *rx, u32 n) {
+    const KaihenJitRange r = {(u32)(rx - g_code_rx), n};
+    if (const Result rc = n ? kaihenJitPublishRanges(&g_jit, &r, 1) : 0; R_FAILED(rc)) LOG("[code] kaiHEN didn't take %u bytes of code: %08x\n", n, rc);
+}
+#else
+void code_flush(u8 *rw, u8 *rx, u32 n) { armDCacheFlush(rw, n), armICacheInvalidate(rx, n); }
+#endif
+}  // namespace n64
 // (beside the painter, which works less than the reader does, and before it: the program may be waiting for an answer)
+static void before_all_there() { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1), svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2A); }  // (the sound: short, and waited for)
 static void beside_painter() { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1), svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B); }
 // The Advances run here may be much more work than an answer: they go wherever there's nothing else to do. (Code made on the Switch 2 is
 // taken out of one core's caches only: there they stay on it)
@@ -122,7 +187,11 @@ static Handle g_reader;
 void plat_share_starts() { beside_painter(); }  // (the painter's core, and before it)
 // (both on the painter's core: the picture is packed when it has nothing to do, and what's heard, which is little, goes before)
 void plat_link_starts(bool ears) { svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1 << 1), svcSetThreadPriority(CUR_THREAD_HANDLE, ears ? 0x2B : 0x2D); }
+#ifdef __aarch64__
 void plat_pause() { __asm__ volatile("yield"); }
+#else
+void plat_pause() { __builtin_ia32_pause(); }
+#endif
 void plat_reader_starts() { g_reader = threadGetCurHandle(), plat_worker_starts(), svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B); }  // (before what may take long there)
 void plat_code_memory(Code &k) { memory::code = &k, k.faults = memory::faults, code_init(k, g_code_rw, g_code_rx, k_code); }
 static const char *start_memory(bool everywhere, bool big) {
@@ -149,6 +218,28 @@ static const char *start_memory(bool everywhere, bool big) {
 // ---- a fault: where it was goes to the log, and the program ends as with any other error. (The library's handler runs as the thread that failed:
 // going back from it would be to the same place, for ever, with the last picture on the screen)
 static System *g_system;
+static std::atomic<bool> g_stopped;  // by its player: its menu is on the screen
+// Three seconds in the same field: what each thread was at goes to the log
+void scribe::look() {
+    static u32 field, times;
+    const System *const s = g_system;
+    if (!s || g_stopped || s->frames != field) { field = s ? s->frames : 0, times = 0; return; }
+    if (++times != 15 && times != 100) return;
+    const auto at = [](Who w) { const char *const t = g_doing[w].load(); return t ? t : "goes on"; };
+    LOG("[stopped] field %u, for %u s: the program %s, at %08x (called from %08x); the reader %s; the painter %s\n", field, times / 5, at(THE_PROGRAM), s->cpu.pc, s->cpu.lr, at(THE_READER), at(THE_PAINTER));
+    write();
+    if (file) fsync(fileno(file));
+}
+#ifdef DESKTOP
+static void look_out() {
+    desktop::on_fault([](const char *t) {
+        static bool again;
+        if (!std::exchange(again, true)) scribe::fault(), LOG("[fault] main memory %p, made code %p, the program at %08x, field %u\n", memory::at, g_code_rw, g_system ? g_system->cpu.pc : 0, g_system ? g_system->frames : 0);
+        LOG("%s", t);
+        if (!*t) desktop::message("It stopped working. log.txt, beside the program, says where, for who can fix it.");
+    });
+}
+#else
 extern "C" {
 alignas(16) u8 __nx_exception_stack[0x4000];
 u64 __nx_exception_stack_size = sizeof __nx_exception_stack;
@@ -163,11 +254,12 @@ void __libnx_exception_handler(ThreadExceptionDump *x) {
         LOG("[fault] main memory %p, code's copy %p, the program at %08x, field %u\n", memory::at, g_code_rw, g_system ? g_system->cpu.pc : 0, g_system ? g_system->frames : 0);
         const u64 *sp = (const u64 *)x->sp.x;
         for (u32 k = 0, n = 0; k < 512 && n < 24 && !((u64)(sp + k) >> 48); k++) if (sp[k] - ours < 0x2000000) LOG("[fault] called from +%lx\n", sp[k] - ours), n++;
-        fsync(fileno(scribe::file));
+        if (scribe::file) fsync(fileno(scribe::file));
     }
     diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_ShouldNotHappen));
 }
 }
+#endif
 
 // (the library's own exceptions, which nobody takes here, no memory left above all: which it was)
 static void unexpected() {
@@ -301,6 +393,9 @@ void stop() {
     eventClose(&event), gsvSyncFreeSlot(&sync, slot), gsvSyncClose(&sync), pace.reset();
 }
 #else
+#ifdef DESKTOP
+ViDisplay the_screen, *const display = &the_screen;
+#else
 // (the screen can be opened once, and the library's window does it before `main`: that one's looked at as it goes by)
 ViDisplay *display;
 extern "C" Result __real_viOpenDisplay(const char *name, ViDisplay *d);
@@ -308,8 +403,12 @@ extern "C" Result __wrap_viOpenDisplay(const char *name, ViDisplay *d) {
     const Result rc = __real_viOpenDisplay(name, d);
     return R_SUCCEEDED(rc) ? display = d, rc : rc;
 }
+#endif
 void watch(void *) { while (on) if (R_SUCCEEDED(eventWait(&event, 100000000))) pace->screen(armGetSystemTick()); }
 void start() {
+#ifdef DESKTOP
+    if (!desktop::sixty()) return;  // (then the program keeps its own time)
+#endif
     Result rc = viInitialize(ViServiceType_Default);
     if (R_FAILED(rc)) return LOG("[pace] no screen service: %08x\n", rc);
     if (!display) return viExit(), LOG("[pace] nobody has opened the screen\n");
@@ -402,6 +501,10 @@ void stop() {
 // each look: thread, address, who called
 namespace prof {
 static u32 from;
+#ifdef DESKTOP
+static void start() {}
+static void stop(const Code &, const n64::Code *) {}
+#else
 static Thread thread;
 static std::vector<u64> looks;
 static void look(void *) {
@@ -418,25 +521,32 @@ static void look(void *) {
 }
 static void start() {
     looks.reserve(3 * 3 * 14000);
-    if (R_SUCCEEDED(threadCreate(&thread, look, nullptr, nullptr, 0x4000, 0x2A, 2))) threadStart(&thread);
+    const Result r = threadCreate(&thread, look, nullptr, nullptr, 0x4000, 0x2A, 2);
+    LOG("[prof] begins: %08x\n", r);
+    if (R_SUCCEEDED(r)) threadStart(&thread);
 }
-static void stop(const Code &k) {
+static void stop(const Code &k, const n64::Code *other) {  // other: a cartridge's, in the place of the first
     if (!thread.handle) return;
     threadWaitForExit(&thread), threadClose(&thread);
+    LOG("[prof] %zu looks\n", looks.size() / 3);
     FILE *f = fopen((k_home + "/profile.bin").c_str(), "wb");
-    if (!f) return;
+    if (!f) return LOG("[prof] it can't be kept: %s\n", strerror(errno));
     std::vector<u32> places;
-    for (u32 p = 0; p < 1u << 18; p++) if (k.pages[p] != k.none) for (u32 w = 0; w < 1024; w++) if (k.pages[p][w]) places.push_back(k.pages[p][w]), places.push_back(p << 12 | w << 2);
-    const u64 head[4] = {(u64)&log_line, (u64)k.rx, k.size, places.size() / 2};
-    fwrite(head, 8, 4, f), fwrite(places.data(), 4, places.size(), f), fwrite(looks.data(), 8, looks.size(), f), fclose(f);
+    if (other) for (const auto &u : other->units) for (const auto &d : u->doors) places.push_back(d.host), places.push_back(d.pc);
+    else for (u32 p = 0; p < 1u << 18; p++) if (k.pages[p] != k.none) for (u32 w = 0; w < 1024; w++) if (k.pages[p][w]) places.push_back(k.pages[p][w]), places.push_back(p << 12 | w << 2);
+    const u64 head[4] = {(u64)&log_line, (u64)(other ? other->rx : k.rx), other ? other->size : k.size, places.size() / 2};
+    fwrite(head, 8, 4, f), fwrite(places.data(), 4, places.size(), f), fwrite(looks.data(), 8, looks.size(), f), fclose(f), LOG("[prof] %zu places\n", places.size() / 2);
+    if (FILE *c = other ? nullptr : fopen((k_home + "/code.bin").c_str(), "wb")) fwrite(k.rw, 1, k.size, c), fwrite(plat_memory(), 1, 24 << 20, c), fclose(c);  // (and that code itself, then the memory)
 }
+#endif
 }  // namespace prof
 
 // ---- the controllers
 static Options g_options;  // this game's
 static controls::Player g_players[4];
 static std::unique_ptr<Link> g_link;  // Toronja Link
-static bool g_wii;
+static bool g_wii, g_cartridge;  // what the program's console is
+static controls::Kind kind_of(u32 k) { return g_cartridge ? g_options.controls.of_64(k) : g_options.controls.of(k, g_wii); }
 // (tests: a second argument has the first controller's buttons by fields, FROM-TO:NAME,..., as the PC's --keys has them)
 struct Press { u32 from, to; u16 buttons; s8 x, y, right, up; };
 static std::vector<Press> g_presses;
@@ -448,8 +558,11 @@ static u32 g_size;    // the frame buffer's size, in quarters, whatever the opti
 static u32 g_drawn = 4;  // and as it is
 static bool g_here;   // OpenGL isn't given a thread
 static bool g_alone;  // the reader has no help with the vertices, and the program always waits for it
+static bool g_grab;    // and with this from when the left stick is pressed
+static u32 g_fault;  // the field at which the program fails, to see what's kept of it
 static u32 g_record;  // the field from which four pictures' drawing goes to scene.gx, for the PC's --play
 static s32 g_kind = -1;      // what the first player has; what's pressed is then a full controller's, not a GameCube's
+static u32 g_stop = 60;      // the log has each field that takes more than so many milliseconds
 static bool g_slow;          // what leaves the translated code is counted, and told each five seconds
 static s32 g_others = -1;    // a program started by its name is played with others: how many come to this console's room, or 0: it goes to theirs
 static Together::Way g_way;
@@ -462,16 +575,21 @@ static void read_presses(const char *list) {
         {"pl", {0, 0, 0, 0, 0, -100, 0}}, {"pr", {0, 0, 0, 0, 0, 100, 0}}, {"pd", {0, 0, 0, 0, 0, 0, -100}}, {"pu", {0, 0, 0, 0, 0, 0, 100}}, {"swing", {0, 0, k_hold}}, {"joy", {0, 0, k_joy}}};
     u32 from, to;
     char name[12];
-    g_record = 0;
-    for (int n = 0; sscanf(list, "%u-%u:%11[a-z]%n", &from, &to, name, &n) == 3; list += n + (list[n] == ',')) for (const auto &k : k_names) if (!strcmp(name, "rec")) g_record = from;
+    g_record = g_fault = 0;
+    u32 each = 0;  // FROM-TO/EACH:name, pressed a moment each so many
+    const auto next = [&](int &n) { return each = 0, sscanf(list, "%u-%u/%u:%11[a-z]%n", &from, &to, &each, name, &n) == 4 || (each = 0, sscanf(list, "%u-%u:%11[a-z]%n", &from, &to, name, &n) == 3); };
+    for (int n = 0; next(n); list += n + (list[n] == ',')) for (const auto &k : k_names) if (!strcmp(name, "rec")) g_record = from;
     else if (!strcmp(name, "clock")) g_clock = from;
+    else if (!strcmp(name, "fault")) g_fault = from;
     else if (!strcmp(name, "here")) g_here = true;
+    else if (!strcmp(name, "grab")) g_grab = true;
     else if (!strcmp(name, "alone")) g_alone = true;
     else if (!strcmp(name, "prof")) prof::from = from;
     else if (!strcmp(name, "scale")) g_size = 4 * std::min(from, 4u);
     else if (!strcmp(name, "quarters")) g_size = std::clamp(from, 4u, 16u);
     else if (!strcmp(name, "gl")) g_gl = true;
     else if (!strcmp(name, "try")) g_try = from;  // (render.h)
+    else if (!strcmp(name, "stops")) g_stop = from;
     else if (!strcmp(name, "early")) g_early = true;
     else if (!strcmp(name, "slow")) g_slow = true;
     else if (!strcmp(name, "sent")) g_told[0] = from, g_told[1] = to;
@@ -481,6 +599,7 @@ static void read_presses(const char *list) {
     else if (!strcmp(name, "show")) g_options.show_fps = from & 1, g_options.show_size = from >> 1 & 1, g_options.show_stats = from >> 2 & 1;
     else if (!strcmp(name, "shape")) g_options.shape = std::min(from, 3u);
     else if (!strcmp(name, "between")) g_options.between = std::min(from, 2u);
+    else if (!strcmp(name, "sixty")) g_options.quick = from & 1;
     else if (!strcmp(name, "smaller")) g_options.smaller = from;
     else if (!strcmp(name, "with")) g_others = from, g_way = to == 2 ? Together::NETWORK : Together::WIRELESS;
     else if (!strcmp(name, "lan")) g_lan = true;
@@ -488,9 +607,11 @@ static void read_presses(const char *list) {
         static const u16 k_all[] = {Pad::A, Pad::B, Pad::Y, Pad::A, Pad::B, Pad::X};
         if (&k == k_names) for (u32 f = from, n = 0; f < to; f += 48) g_presses.push_back({f, f + 6, k_all[n++ % 6]});
     }
+    else if (!strcmp(name, "taps")) { if (&k == k_names) for (u32 f = from; f < to; f += 150) g_presses.push_back({f, f + 6, Pad::A}); }  // (what's said and asked, to its end)
     else if (!strcmp(k.name, name)) {
         Press p = k.press;
-        p.from = from, p.to = to, g_presses.push_back(p);
+        if (each) for (p.from = from; p.from < to; p.from += each) p.to = p.from + 6, g_presses.push_back(p);
+        else p.from = from, p.to = to, g_presses.push_back(p);
     }
 }
 static bool pressed(const Press &k) { return g_system && g_system->frames >= k.from && g_system->frames < k.to; }
@@ -580,11 +701,12 @@ static void use_ports(System &s) {
 static void read_pad(int port, Pad &p) {
     if (port && !g_presses.empty()) return void(p = {});  // (a test's keys: whoever else is there isn't in it)
     if (!port) pads::update();
-    const controls::Kind kind = g_options.controls.of(port, g_wii);
+    const controls::Kind kind = kind_of(port);
     controls::Hand h = hand_of(port);
     if (g_at[port] != (u32)port) h.buttons = 0, h.stick[0][0] = h.stick[0][1] = h.stick[1][0] = h.stick[1][1] = 0;  // (they're elsewhere)
-    g_players[port].gamecube(g_options.controls, h, p);
-    if (kind != controls::GAMECUBE) p = {};
+    if (g_cartridge) g_players[port].n64(g_options.controls, h, p);
+    else g_players[port].gamecube(g_options.controls, h, p);
+    if (kind != controls::GAMECUBE && kind != controls::N64) p = {};
     else if (!port && !g_at[0]) for (const Press &k : g_presses) if (pressed(k)) {
         p.buttons |= k.buttons & ~(k_next | k_hold | k_joy);
         if (k.x) p.x = 128 + k.x;
@@ -627,7 +749,9 @@ static u32 g_lines = 1080;
 static int on_screen(int v) { return v * (int)g_lines / 1080; }
 static bool look_where() {  // true: it was put in its dock, or taken from it
     const bool docked = appletGetOperationMode() == AppletOperationMode_Console && !g_held;
-#ifndef __SWITCH2__
+#ifdef DESKTOP
+    if (g_system) g_lines = desktop::lines(), desktop::surface(g_lines * 16 / 9, g_lines);  // (the list's are always 1080)
+#elif !defined(__SWITCH2__)
     g_lines = docked || g_display ? 1080 : 720;
 #endif
     return std::exchange(g_docked, docked) != docked;
@@ -681,19 +805,41 @@ static std::vector<Mii> console_miis() {
 }
 static FrontHost front_host() {
     FrontHost h;
-    h.home = k_home, h.root = "sdmc:", h.other_theme = "sdmc:/3ds-nx/theme.txt";
+    h.keep_log = [] { report::Ways w; w.load(k_home + "/logs"), scribe::keep = w.keep; };
+    h.save_log = [] { return !report::keep_this(k_home, scribe::all()).empty(); };
+    h.home = k_home, h.root = k_root, h.other_theme = k_root + "/3ds-nx/theme.txt";
     if (const ConsoleFont &f = consoleGetDefault()->font; f.tileWidth == 16 && f.tileHeight == 16 && !f.asciiOffset && f.numChars >= 256) h.font = (const u16 *)f.gfx;
     h.read = [](u32 &held, Touch &t) { return pads::update(), held = pads::anybody(), t.on = pads::touched(t.x, t.y), appletMainLoop(); };
     h.sound = [](const s16 *p, u32 n, u32 rate) { sound::put(p, n, rate); };
     h.sounding = [] { return sound::head - sound::tail; };
     h.docked = [] { return look_where(), g_docked; };
     h.effects = true;
-#ifndef __SWITCH2__
-    h.icon_there = home::installed, h.take_icon = home::remove, h.net = icon::new_net;
+#if !defined(__SWITCH2__) && !defined(DESKTOP)
+    h.icon_there = home::installed, h.take_icon = home::remove;
     h.put_icon = [](const icon::Shortcut &s, const std::vector<u32> &picture, std::string &why) { return home::install(g_self.c_str(), s, picture, why); };
 #endif
+    h.type = type;
+#ifdef DESKTOP
+    h.drives = desktop::drives;
+    h.read = [](u32 &held, Touch &t) {  // (a screen may be quicker than sixty a second: what's held repeats by these)
+        static u64 due;
+        const u64 now = armGetSystemTick(), each = armGetSystemTickFreq() / 62;
+        if (due > now && due - now <= each) svcSleepThread(armTicksToNs(due - now));
+        return due = std::max(due, now) + each, pads::update(), held = pads::anybody(), t.on = pads::touched(t.x, t.y), appletMainLoop();
+    };
+#else
+    h.net = icon::new_net, h.self = g_self.ends_with(".nro") ? g_self : "", h.console = k_console;
+    h.address = [] {
+        u32 is = 0;
+        if (R_FAILED(nifmInitialize(NifmServiceType_User))) return std::string();
+        if (R_FAILED(nifmGetCurrentIpAddress(&is))) is = 0;
+        nifmExit();
+        char t[24];
+        return snprintf(t, sizeof t, "%u.%u.%u.%u", is & 255, is >> 8 & 255, is >> 16 & 255, is >> 24), std::string(is ? t : "");
+    };
     h.miis = [] { if (const Result rc = miiLaShowMiiEdit(MiiSpecialKeyCode_Normal); R_FAILED(rc)) LOG("[miis] the editor: %08x\n", rc); };
-    h.type = type, h.drive = places::drive, h.network = true;
+    h.drive = places::drive, h.network = true;
+#endif
     h.arrange = pads::arrange, h.link = k_together, h.now = [] { return (s64)time(nullptr) + ahead(); };
     return h;
 }
@@ -712,12 +858,22 @@ static void tell_clocks() {  // (for the log: what a measurement was made with)
     u32 mhz[3];
     read_clocks(mhz);
     if (mhz[0]) LOG("[clocks] processor %u MHz, graphics %u, memory %u; %s\n", mhz[0], mhz[1], mhz[2], g_docked ? "docked" : "handheld");
+#ifndef DESKTOP
+    LOG("[memory] %u MB in use\n", (u32)(mallinfo().uordblks >> 20));
+#endif
 }
 
 // ---- what's measured, at the picture's corner (front/readings.h): twice a second
+#ifndef DESKTOP
 extern "C" char *fake_heap_start, *fake_heap_end;
+#endif
 // How long each core has had nothing to do. The system says it only of the core that asks: a thread goes to the other two when it's told
 namespace cores {
+#ifdef DESKTOP
+static void here() {}
+static void look(u32 (&busy)[3]) { busy[0] = busy[1] = busy[2] = ~0u; }  // (the system knows)
+static void stop() {}
+#else
 struct Seen { u64 idle = 0, at = 0; bool known = false; };
 static Seen seen[3];
 static std::mutex mutex;
@@ -753,6 +909,7 @@ static void look(u32 (&busy)[3]) {  // in a hundred, between the last two times:
     if (on) ueventSignal(&ask);
 }
 static void stop() { if (on.exchange(false)) ueventSignal(&ask), threadWaitForExit(&thread), threadClose(&thread); }
+#endif
 }  // namespace cores
 
 static void measure(System &s) {
@@ -818,6 +975,7 @@ static Renderer *start_renderer(u32 quarters) {
 // ---- the list, and the window before a game
 struct Chosen { std::string path, title, inside; std::vector<u32> wait; std::unique_ptr<Together> together; };  // wait: what's on the screen until it starts; inside: the disc in the drive, if it's another of the same game
 static std::string g_again;                                          // the disc that's to be started again
+static bool g_renewed;                                               // the program's file is another version: it's to be started again
 static Script g_script;                                              // (tests: what's pressed in the list, as the PC's --front has it)
 static Chosen choose() {
     Chosen c;
@@ -839,7 +997,7 @@ static Chosen choose() {
     {
         const Stage stage{s, 1920, 1080};
         Front front(stage, h);
-        c.path = front.choose();
+        c.path = front.choose(), g_renewed = front.again;
         if (!c.path.empty()) c.title = front.name(c.path), c.wait = front.wait(c.path), stage.show(nullptr, c.wait.data()), c.together = std::move(front.together);
     }
     sound::stop(), r->finish();
@@ -942,7 +1100,7 @@ static void use_link(System &s) {
     if ((g_linked = want)) g_link.reset(new_link(want == 2)), s.gx->render->share(g_link.get()), pads::linked = [](controls::Hand &h) { return g_link && g_link->hand(h); };
 }
 static constexpr u32 k_leaves = 90;  // + and - held this many pictures leave the program: less, and it's its settings that open
-static void use_loudness(System &s) { g_vsync = g_options.vsync, g_smooth = g_options.between, sound::volume = g_options.volume, sound::loud = g_options.unheard ? 0 : 0.8f, s.remotes_loud = g_options.remotes_heard() ? 0.6f : 0, s.remotes_felt = g_options.remotes_felt(), s.motors = !g_options.still, mic::choose(g_options.microphone), s.plug_in(g_options.microphone != mic::OFF); }
+static void use_loudness(System &s) { g_vsync = g_options.vsync, g_smooth = g_options.between, sound::volume = g_options.volume, sound::loud = g_options.unheard ? 0 : 0.8f, s.remotes_loud = g_options.remotes_heard() ? 0.6f : 0, s.remotes_felt = g_options.remotes_felt(), s.motors = !g_options.still, s.quick = g_options.quick && !s.same, mic::choose(g_options.microphone), s.plug_in(g_options.microphone != mic::OFF); }
 
 static Cheats g_cheats;
 static void use_cheats(System &s) {  // what's chosen, if it isn't as it was
@@ -960,6 +1118,12 @@ static void use_textures(System &s) {
 }
 static bool g_anew;  // the player wants it from the beginning, for what they've changed
 // The program stops, and its settings are shown over its last picture until they're closed. True: it's left
+static void use_paks(System &s) {  // (n64/machine.h)
+    if (!s.other) return;
+    n64::GbCart::written = shelf::written;
+    static constexpr n64::Pak k_paks[] = {n64::Pak::BOTH, n64::Pak::RUMBLE, n64::Pak::MEMORY, n64::Pak::TRANSFER, n64::Pak::NONE};
+    for (u32 k = 0; k < 4; k++) static_cast<n64::Deck &>(*s.other).plug(k, k_paks[std::min<u32>(g_options.pak[k], Options::PAKS - 1)], g_options.cartridge[k], g_options.kept[k], k_home + "/transfer/before");
+}
 static bool stop(System &s, const Picture &p, const Chosen &c, Together *others) {
     Renderer &r = *s.gx->render;
     std::string filter = g_options.filter;
@@ -970,7 +1134,10 @@ static bool stop(System &s, const Picture &p, const Chosen &c, Together *others)
     h.read = [&, read = h.read](u32 &b, Touch &t) { const bool on = read(b, t); return held = pads::leaving() ? held + 1 : 0, on && held <= k_leaves; };
     h.filter_cost = [&] { return cost; }, h.alike = others;
     h.holder = pads::who(g_options.controls, s.wii, false, g_options.controls.linked);
-    h.holding = [&] { return pads::holding(h.holder, g_options.controls, g_options.controls.of(h.holder.player, s.wii)); };
+    h.holding = [&] { return pads::holding(h.holder, g_options.controls, kind_of(h.holder.player)); };
+#ifdef DESKTOP
+    h.in_menus = [] { pads::played(false); };
+#endif
     const int asked = Front::settings(h, g_options, c.path, s.wii, true, c.title, [&](const u32 *over) {
         if (g_options.filter != filter) filter = g_options.filter, use_filter(r), measuring = 8, cost = 0;  // (what it takes is seen some pictures later)
         if (over) r.note((const u8 *)over, 1280, 720, true);
@@ -978,8 +1145,11 @@ static bool stop(System &s, const Picture &p, const Chosen &c, Together *others)
         else svcSleepThread(16000000);
         if (measuring && !--measuring) cost = (r.chip_showing / 100000) / 10.0f;
         if (s.joy && n++ % 2) s.joy->still();
-    }, {}, false, {s.languages(), (int)s.language, s.wii ? s.wide : -1, !g_quick_colors}, s.disc ? &g_cheats : nullptr);
-    use_cheats(s), use_textures(s);
+    }, {}, false, {s.languages(), s.disc && of_fifty(s.disc->id), (int)s.language, s.wii ? s.wide : -1, !g_quick_colors, g_cartridge}, s.disc ? &g_cheats : nullptr);
+#ifdef DESKTOP
+    pads::played(true);
+#endif
+    use_cheats(s), use_textures(s), use_paks(s);
     r.as_is = false, r.between = g_options.between, r.note(nullptr, 0, 0);
     look_where(), use_sizes(r);
     if (!others) {
@@ -999,14 +1169,17 @@ static bool stop(System &s, const Picture &p, const Chosen &c, Together *others)
 // ---- one program, until it's left. What went wrong, or nothing
 static std::string play(Chosen &chosen) {
     const std::string &path = chosen.path, name = short_name(path);
-    const bool program = ends(name, ".dol") || ends(name, ".elf");
+    const bool program = ends(name, ".dol") || ends(name, ".elf"), cartridge = n64::named_as_rom(name);
     std::unique_ptr<Disc> disc;
     std::string why;
-    if (!program && !(disc = open_disc(chosen.inside.empty() ? path : chosen.inside, k_home + "/common.key", why))) return why;
+    if (!program && !cartridge && !(disc = open_disc(chosen.inside.empty() ? path : chosen.inside, k_home + "/common.key", why))) return why;
+#ifdef DESKTOP
+    desktop::title(chosen.title);
+#endif
     System &s = *new System(disc && disc->wii);
     g_system = &s;
     if (g_slow) s.count_slow();
-    s.disc = disc.get(), s.worker.background = s.keeper.background = s.mixer.background = true, s.mixer.starts = beside_painter, s.mixer.waited = &g_spent.mixing;
+    s.disc = disc.get(), s.worker.background = s.keeper.background = s.mixer.background = s.aside.background = true, s.aside.starts = plat_slow_starts, s.aside.waited = &g_spent.translating, s.mixer.starts = before_all_there, s.mixer.waited = &g_spent.mixing;
     look_where();
     g_smooth = g_options.between;
     s.gx->render = start_renderer(g_drawn = g_size ? g_size : g_options.quarters(g_docked));
@@ -1014,6 +1187,8 @@ static std::string play(Chosen &chosen) {
     // With others, what the program can see of this console is what all have
     Together *const others = chosen.together && chosen.together->what() == Together::ALIKE ? chosen.together.get() : nullptr;
     s.same = others, use_shape(s, others), s.speak(others ? others->setup().language : g_options.speaks(s.languages()));
+    LOG("[game] %s%s%s; %s; on a %s, %s, %.4gx, shape %d, between %u, %s\n", chosen.title.c_str(), disc ? ", " : "", disc ? disc->id : "", name.c_str(), k_console, g_docked ? "docked" : "handheld", g_drawn / 4.0, (int)g_options.shape, g_options.between,
+        chosen.together ? "with others" : "alone");
     LOG("[language] the program finds %s\n", language::k_names[s.language]);
     if (chosen.together && !others) s.lan_on(*chosen.together);
     g_lan_taken = chosen.together && chosen.together->way() == Together::WIRELESS;
@@ -1031,14 +1206,14 @@ static std::string play(Chosen &chosen) {
     if (chosen.together) g_options.wireless = 0;  // (the consoles' own network is taken)
     h.letters = ui::g_font = front_host().font;
     h.sound = [](const s16 *p, u32 n, u32 rate) { sound::put(p, n, rate); if (g_link) g_link->sound(p, n, rate); };
-    h.pad = read_pad, h.wii_pad = read_wii_pad, g_wii = s.wii, pads::sensors(true);
+    h.pad = read_pad, h.wii_pad = read_wii_pad, g_wii = s.wii, g_cartridge = cartridge, pads::sensors(true);
     if (others) {
         others->held = read_pad, others->held_remote = read_wii_pad;
         h.pad = [=](int k, Pad &p) { if (!others->pad(k, p)) read_pad(k, p); };
         h.wii_pad = [=](int k, WiiPad &p) { if (!others->remote(k, p)) read_wii_pad(k, p); };
     }
-    h.feel = [=, wii = s.wii](int port, const Feel &f) {
-        if (const int k = others ? others->here(port) : port; k >= 0) feel::put(k, f, pads::sides(k, g_options.controls, g_options.controls.of(k, wii)), (u32)k == g_options.controls.own);
+    h.feel = [=](int port, const Feel &f) {
+        if (const int k = others ? others->here(port) : port; k >= 0) feel::put(k, f, pads::sides(k, g_options.controls, kind_of(k)), (u32)k == g_options.controls.own);
     };
     h.console = [](const char *t, u32 n) { LOG("[program] %.*s", (int)n, t); };
     u64 held = 0, ticks = armGetSystemTick(), busy = 0, worst = 0, since = ticks, late = 0;
@@ -1102,9 +1277,11 @@ static std::string play(Chosen &chosen) {
         if (prof::from && s.frames == prof::from) prof::start();
         const u64 t0 = armGetSystemTick(), read_by_now = g_spent.reader;
         const u32 here = g_plan.mask(JoyPlan::HERE);
-        const bool turned = look_where(), later = s.feeder->reader.background && ((beat::pace && g_vsync) || s.field_seconds() >= 0.0175) && !others && !here && !turned && !g_options.skip && !g_options.between && !g_record;
+        const bool turned = look_where(), later = s.feeder->reader.background && !s.other && ((beat::pace && g_vsync) || s.field_seconds() >= 0.0175) && !others && !here && !turned && !g_options.skip && !g_options.between && !g_record;
         if (later) s.feeder->finish(last_shown);
         else s.gx_now();
+        if (g_grab && pads::hand(0, g_options.controls, controls::GAMECUBE).buttons & controls::L3 && s.frames > g_record + 60) g_record = s.frames;
+        if (g_fault && s.frames >= g_fault) *(volatile u32 *)0x10 = 0;
         if (g_record && s.frames == g_record) s.gx->record((k_home + "/scene.gx").c_str());
         if (s.gx->recording && s.frames == g_record + 8) {
             fclose(s.gx->recording), s.gx->recording = nullptr, s.gx->recorded = {};
@@ -1122,7 +1299,7 @@ static std::string play(Chosen &chosen) {
         else end(), asked_for = r.shows;
         const u64 now = armGetSystemTick();
         const u64 painting = r.painting;
-        if (const auto ms = [](u64 t) { return armTicksToNs(t) / 1e6; }; ms(now - ticks) > 60)  // (a stop that's felt: whose it was)
+        if (const auto ms = [](u64 t) { return armTicksToNs(t) / 1e6; }; ms(now - ticks) > g_stop)  // (a stop that's felt: whose it was)
             LOG("[slow] field %u: %.0f ms, %.0f of them for the painter, who painted for %.0f: graphics %.0f, of it textures %.0f; translating %.0f; waiting for the disc %.0f; %u programs so far\n", s.frames, ms(now - ticks), ms(r.waited - waited_before), ms(painting - painted_before),
                 ms(g_spent.graphics - before.graphics), ms(g_spent.textures - before.textures), ms(g_spent.translating - before.translating), ms(g_spent.disc - before.disc), r.programs.load());
         waited_before = r.waited, painted_before = painting;
@@ -1132,7 +1309,7 @@ static std::string play(Chosen &chosen) {
         if ((leaving && !held) || (g_link && g_link->menu())) {
             s.gx_now();
             if (others) others->stopped(true);
-            held = stop(s, p, chosen, others) ? k_leaves + 1 : 1, ticks = armGetSystemTick();
+            g_stopped = true, held = stop(s, p, chosen, others) ? k_leaves + 1 : 1, g_stopped = false, ticks = armGetSystemTick();
             if (others) others->stopped(false);
             if (!pads::leaving() && held <= k_leaves) held = 0;
             asked_for = r.shows;
@@ -1146,6 +1323,7 @@ static std::string play(Chosen &chosen) {
             LOG("[speed] field %u: %.1f a second, %.2f ms of work each (worst %.1f, %llu over 16.6): sending graphics %.2f, waiting for their reader %.2f (%.2f here; %.1f times told late), who took %.2f, of it drawing %.2f, of it textures %.2f (%u KB read); waiting for the painter %.2f, who paints %.2f; the graphics chip %.2f (to the screen, the last one, %.2f); %u vertices; translating %.2f (%u); %u draws, %u copies, %.1f pictures a second, %.1f of them seen, %u reads back; %u programs, %u textures, %u MB of code, %u accesses in it not to memory, done %.0f times; showing at worst %.1f; sound dry %u times, %u dropped, waited for %.2f ms; looking for its waits %.2f (%.1f times, %u instructions, %.1f times known), %.0f%% of its time saved\n",
                 s.frames, 300e9 / armTicksToNs(ticks - since), each(busy), armTicksToNs(worst) / 1e6, (unsigned long long)late, each(p.walking), each(p.reader), each(last_wait), p.told_late / 300.0, each(p.graphics), each(p.drawing), each(p.textures), (u32)(p.hashed / 300 >> 10), each(r.waited - waited), each(painting - painted - std::min(painting - painted, g_showing.exchange(0))), (r.chip - chip) / 300e6, r.chip_showing / 1e6, p.vertices / 300, each(p.translating), p.translated,
                 p.draws / 300, p.copies / 300, p.pictures * 1e9 / armTicksToNs(ticks - since), (r.drawn - drawn) * 1e9 / armTicksToNs(ticks - since), p.peeks / 300, r.programs.load(), r.textures, s.code.size >> 20, s.code.sites_away, p.away / 300.0, armTicksToNs(g_longest.exchange(0)) / 1e6, sound::dry.exchange(0), sound::full.exchange(0), each(p.mixing), each(p.waits), p.tried / 300.0, p.stepped / 300, p.held / 300.0, p.saved / (3.0 * s.hz() / 60));
+            if (s.cpu.slower) LOG("[slower] %.2f times\n", 1 + s.cpu.slower / 256.0);
             if (static bool told; beat::pace && beat::pace->given_up && !std::exchange(told, true)) LOG("[pace] by the screen's times the program goes slower than it can: it goes by a clock of its own\n");
             if (beat::pace && g_vsync) {
                 const Pace::Told t = beat::pace->told();
@@ -1168,10 +1346,15 @@ static std::string play(Chosen &chosen) {
     };
     // The screen shows sixty pictures a second and is waited for: that keeps the time. Not for a European program's fifty, nor with nobody waiting for the screen
     // (Options::vsync): they're held to their own
+#ifdef DESKTOP
+    const bool g_other_pace = !beat::pace;  // (a screen of a hundred and forty-four, say)
+#else
+    constexpr bool g_other_pace = false;
+#endif
     u64 due = 0, should = 0;
     u32 left_out = 0;
-    double waited_for_them = 0, behind = 0;
-    u64 present_at = armGetSystemTick(), waited_here = 0, reader_here = 0;
+    double waited_for_them = 0, behind = 0, kept_waiting = 0;
+    u64 present_at = armGetSystemTick(), waited_here = 0, reader_here = 0, own_since = 0;
     const auto r_waited = [&](System &s) {
         const u64 w = s.gx->render->waited - std::exchange(waited_here, s.gx->render->waited), all = g_spent.reader >= reader_here ? g_spent.reader - reader_here : g_spent.reader;
         reader_here = g_spent.reader;
@@ -1182,7 +1365,7 @@ static std::string play(Chosen &chosen) {
         if (others) if (const u64 more = (others->waited - std::exchange(waited_for_them, others->waited)) * armGetSystemTickFreq()) should += more, due += more, ticks += more;
         if (others && others->hurry()) return s.gx->render->unseen = true, next(p), void(s.gx->render->unseen = false);  // (too far behind them)
         const u64 field = s.field_seconds() * armGetSystemTickFreq();
-        const bool own = s.field_seconds() >= 0.0175 || !g_vsync;
+        const bool own = s.field_seconds() >= 0.0175 || !g_vsync || g_other_pace;
         u64 now = armGetSystemTick();
         // Late by more than a field, not counting the time of a load: what's drawn next may be left out
         if (now > should + 4 * field) should = now;
@@ -1194,14 +1377,17 @@ static std::string play(Chosen &chosen) {
         // (for the pictures in between: late as it goes now. A field lost long ago doesn't count, though it's never made up for)
         const double took = now - std::exchange(present_at, now);
         behind = std::clamp(behind * 0.97 + took - field, 0.0, 4.0 * field);
-        s.gx->render->late = behind > field / 2, s.gx->render->hurry = g_options.skip && now > should;
+        s.gx->render->field_ns = armTicksToNs(field), s.gx->render->late = behind > field / 2 && kept_waiting > behind / 2, s.gx->render->hurry = g_options.skip && now > should;
         if (!own || now > due + 4 * field) due = now;
         next(p), s.goes_on();
         // The picture's gone: the next field begins when it's time, and only then the controllers are read
         now = armGetSystemTick();
+        const u64 own_ended = now;
         if (beat::pace) beat::pace->fills = g_options.between, beat::pace->limit = g_options.between < 2, beat::pace->by_itself = own, beat::pace->rate = g_screen_rate.load();
         // (waited for the painter, by the program: what the reader waited, if the program waited for the reader)
-        const u64 painter = r_waited(s), begins = own ? due : beat::pace && !g_early ? beat::pace->next(asked_for + 1, now, painter) : 0;
+        const u64 painter = r_waited(s);
+        kept_waiting = std::min(kept_waiting * 0.97 + painter, 4.0 * field);  // (and if it's who paints that it waits for: otherwise being late isn't those pictures' doing)
+        const u64 begins = own ? due : beat::pace && !g_early ? beat::pace->next(asked_for + 1, now, painter) : 0;
         if (begins > now) {
             // (what's left until then is good for code not needed yet: a piece takes a millisecond, two at most)
             const u64 piece = armGetSystemTickFreq() / 500;
@@ -1211,6 +1397,9 @@ static std::string play(Chosen &chosen) {
             ticks += slept, s.pace.real += slept;  // (that's no work)
         }
         due += field;
+        // (held by who paints, its fields take longer, and it's no slower for that: pictures made for such fields would hold it for good)
+        if (beat::pace && own && own_since) beat::pace->by_clock(field, (double)(own_ended - own_since) - painter);
+        own_since = armGetSystemTick();
         began = own ? 0 : armGetSystemTick();
         if (g_plan.mask(JoyPlan::HERE)) pads::update(), hand_on(), press_advances(s);
     };
@@ -1218,7 +1407,14 @@ static std::string play(Chosen &chosen) {
     h.clock = others ? others->setup().clock : g_clock, h.ahead = ahead();
     LOG("[time] %u\n", g_clock ? g_clock : (u32)time(nullptr));
     s.host = h;
-    if (program) {
+    if (cartridge) {
+        n64::Rom rom;
+        if (!n64::open_rom(path, rom, why)) return why;
+        auto d = std::make_unique<n64::Deck>(s);
+        mkdir((k_home + "/N64").c_str(), 0777);
+        if (!d->start(std::move(rom), k_home + "/N64/" + name.substr(0, name.rfind('.')))) return "This game can't be started.";
+        s.other = std::move(d), use_paks(s);
+    } else if (program) {
         std::vector<u8> d;
         if (FILE *f = fopen(path.c_str(), "rb")) {
             fseek(f, 0, SEEK_END), d.resize(ftell(f)), rewind(f);
@@ -1247,7 +1443,7 @@ static std::string play(Chosen &chosen) {
     s.gx->render->remember(programs);  // (that goes on while the code is translated)
     const u64 t0 = armGetSystemTick();
     use_filter(*s.gx->render);
-    s.translate_all();
+    if (!s.other) s.translate_all();
     use_screens(*s.gx->render);
     LOG("[code] translated in %.2f s: %u bytes, %u of %u instructions left to C++\n", armTicksToNs(armGetSystemTick() - t0) / 1e9, s.code.size, s.code.rare_words, s.code.guest_words);
     s.gx->render->note(nullptr, 0, 0);
@@ -1263,8 +1459,8 @@ static std::string play(Chosen &chosen) {
         u32 w = 0, h = 0;
         if (last.on && s.gx->render->look(last.addr, seen, w, h)) icon::keep_seen(icon::seen_file(k_home, path), seen.data(), w, h, s.wide);
     }
-    scribe::stop();
-    cores::stop(), appletSetMediaPlaybackState(false), sound::stop(), sound::advances = nullptr, prof::stop(s.code);
+    prof::stop(s.code, s.other ? static_cast<n64::Deck &>(*s.other).m.code.get() : nullptr), scribe::stop();
+    cores::stop(), appletSetMediaPlaybackState(false), sound::stop(), sound::advances = nullptr;
     s.gx_now(), stop_painter(s.gx->render), s.gx->render->watch({}), beat::stop(), s.gx->render->share(nullptr), pads::linked = nullptr, g_link.reset();
     s.gx->render->pack(nullptr, 0), g_textures.reset();  // (a thread that's left keeps its stack from whatever is opened next, and all the memory before it)
     g_system = nullptr, g_again = chosen.together ? "" : g_anew ? chosen.inside.empty() ? path : chosen.inside : s.again && s.disc ? s.disc->path : "";
@@ -1272,6 +1468,7 @@ static std::string play(Chosen &chosen) {
     const bool lost = s.lost;
     delete &s, memory::code = nullptr;  // (the memory cards are written)
     chosen.together.reset();
+    if (g_again.empty()) shelf::close();  // (a Transfer Pak's game goes back to who lent it)
     if (!g_display) delete r;  // (deko3d gives the screen back)
     return lost ? "The game stopped by itself: its program went on where there's none. /cachalote/log.txt says where, for who can fix it." : "";
 }
@@ -1339,13 +1536,20 @@ static std::string how_loud() {
 // (a program named after ours, as nxlink --args or a forwarder gives it, starts at once: a file, or one of the games' folder)
 // Where nothing passes them (an emulator), tests write them in test.txt: a word, and the rest
 static char g_test[4096], *g_test_args[3];
-extern "C" u32 __nx_applet_exit_mode = 0;  // libnx's: 1, it ends as the console's own programs do
+extern "C" { u32 __nx_applet_exit_mode = 0; }  // libnx's: 1, it ends as the console's own programs do
 int main(int argc, char **argv) {
+#ifdef DESKTOP
+    if (const std::string why = desktop::whats_wrong(); !why.empty()) return desktop::message(why), 1;
+    look_out();
+    const std::string came;
+#else
     const std::string came = moved::bring("sdmc:/" BEFORE, k_home);
-    for (const char *d : {"", "/games", "/saves", "/settings", "/cache", "/pictures", "/gba", "/icons"}) mkdir((k_home + d).c_str(), 0777);
+#endif
+    for (const char *d : {"", "/games", "/saves", "/settings", "/cache", "/pictures", "/gba", "/icons", "/logs"}) mkdir((k_home + d).c_str(), 0777);
     // (the last three stay, for who tells of something that went wrong)
     remove((k_home + "/log-2.txt").c_str()), rename((k_home + "/log-1.txt").c_str(), (k_home + "/log-2.txt").c_str()), rename((k_home + "/log.txt").c_str(), (k_home + "/log-1.txt").c_str());
-    scribe::file = fopen((k_home + "/log.txt").c_str(), "w");
+    { report::Ways w; w.load(k_home + "/logs"), scribe::keep = w.keep; }
+    report::after(k_home);
     std::set_terminate(unexpected);
     LOG("Cachalote %s\n", VERSION);
     if (const heap::Seen &h = heap::seen; h.waited || h.holes) LOG("[heap] waited %u ms for it; %llu KB left out, at first %u places, one at %llx of %llx: kind %x, attributes %x, access %x\n", h.waited,
@@ -1364,6 +1568,9 @@ int main(int argc, char **argv) {
     std::string pc = "auto";
     for (int k = 1; k + 1 < argc; k++) if (!strcmp(argv[k], "--pc")) { pc = argv[k + 1], argc -= 2; for (int j = k; j < argc; j++) argv[j] = argv[j + 2]; break; }
     ask_language(), places::devices(k_home);
+#ifdef DESKTOP
+    Options::by_screen = std::min(desktop::lines() / 120, 16u);  // (640x480 is four quarters)
+#endif
     nvInitialize();  // (one is kept from here to the end, however many times the screen is opened)
     pads::start();
     std::string why;
@@ -1376,10 +1583,13 @@ int main(int argc, char **argv) {
     else {
         appletSetCpuBoostMode(ApmCpuBoostMode_Normal), g_held = argc > 2 && strstr(argv[2], ":held");
         std::string name = argc > 1 ? argv[1] : "";
+#ifdef DESKTOP
+        std::replace(name.begin(), name.end(), '\\', '/');
+#endif
         if (name.starts_with("pc:")) name = "net:/@" + pc + name.substr(3);
         if (name.starts_with("ums0:")) name = "usb:" + name.substr(5);
         if (name == "front") g_script.read(argc > 2 ? argv[2] : ""), argc = 1, name = "";
-        theme::load(k_home + "/theme.txt", "sdmc:/3ds-nx/theme.txt"), filters::open({k_home + "/filters", "sdmc:/3ds-nx/filters"}), around::open(k_home + "/pictures");
+        theme::load(k_home + "/theme.txt", k_root + "/3ds-nx/theme.txt"), filters::open({k_home + "/filters", k_root + "/3ds-nx/filters"}), around::open(k_home + "/pictures");
         if (name.empty()) c = choose(), left = !c.path.empty();
         else {
             c.path = name[0] == '/' || name.find(':') != name.npos ? name : k_home + "/games/" + name;
@@ -1409,17 +1619,21 @@ int main(int argc, char **argv) {
     bool next = false;  // a program of its own goes on
     places::let_go();
     if (cafe && appletMainLoop()) why = cafe_next(k_home, c.path, left ? g_self : ""), next = why.empty(), left &= !next;
-    if (!why.empty()) LOG("%s: %s\n", c.path.c_str(), why.c_str()), tell(why);
+    if (!why.empty()) LOG("%s: %s\n", c.path.c_str(), why.c_str()), why.find("stopped by itself") != why.npos ? scribe::failed() : void(), tell(why);
     // One program for each start, its memory and its code go with the process: after one that was chosen in the list, the list
     // again, or itself if it asked to be started again, as a console's button does, with the disc that was in
-    if ((left || !g_again.empty()) && appletMainLoop() && envHasNextLoad() && !g_self.empty())
+    if (g_renewed && envHasNextLoad()) envSetNextLoad(g_self.c_str(), ("\"" + g_self + "\"").c_str());
+    else if ((left || !g_again.empty()) && appletMainLoop() && envHasNextLoad() && !g_self.empty())
         envSetNextLoad(g_self.c_str(), ("\"" + g_self + (g_again.empty() ? "\"" : "\" \"" + c.path + (left ? "\" again \"" : "\" itself \"") + g_again + "\"")).c_str());
-#ifndef __SWITCH2__
+#if !defined(__SWITCH2__) && !defined(DESKTOP)
     else if (!next && home::from_icon()) __nx_applet_exit_mode = 1;  // to HOME: its loader would start the same game again
 #endif
     switch_sockets_close(), nvExit();
     if (const u64 lost = heap::look()) LOG("[heap] %llu KB still lent at the end, one at %llx of %llx: kind %x, attributes %x, access %x\n", (unsigned long long)lost >> 10, (unsigned long long)heap::seen.at,
         (unsigned long long)heap::seen.size, heap::seen.type, heap::seen.attr, heap::seen.perm);
     if (scribe::file) fclose(scribe::file);
+#ifdef DESKTOP
+    desktop::next();
+#endif
     return 0;
 }

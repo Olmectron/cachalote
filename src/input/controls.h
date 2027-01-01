@@ -47,8 +47,8 @@ struct Laid {
 
 // ---- what the program sees
 // (ADVANCE: a Game Boy Advance this console runs and shows, on that controller port; AWAY: another console's)
-// (GAMEPAD, PRO: only a Wii U's have them)
-enum Kind : u8 { GAMECUBE, NUNCHUK, REMOTE, SIDEWAYS, CLASSIC, ADVANCE, AWAY, NOTHING, GAMEPAD, PRO, KINDS };
+// (GAMEPAD, PRO: only a Wii U's have them. N64: a cartridge's, and only them)
+enum Kind : u8 { GAMECUBE, NUNCHUK, REMOTE, SIDEWAYS, CLASSIC, ADVANCE, AWAY, NOTHING, GAMEPAD, PRO, N64, KINDS };
 extern const char *const k_kinds[KINDS], *const k_kind_keys[KINDS];  // to read, and in a file
 struct Action {
     const char *name, *key;
@@ -71,6 +71,7 @@ struct Settings {
     void step(u32 k, bool wii, int by);                 // the next one there is
     u8 cafe[4] = {GAMEPAD, PRO, PRO, PRO};              // for a Wii U's programs: there's one GamePad, the first's who has it
     Kind of_cafe(u32 k) const;
+    Kind of_64(u32 k) const { return kind[k] == NOTHING ? NOTHING : N64; }  // for a Nintendo 64's
     void step_cafe(u32 k, int by);
     bool touch_points = true, motion_points = false;
     bool link_touch = true, link_motion = false;  // the same, on Toronja Link's console
@@ -112,12 +113,13 @@ struct Player {
     Arm arm;                                        // the one a stick moves
     float low[3]{0, 0, -1}, low_left[3]{0, 0, -1};  // where down is, without the shaking
     float level = 0;                                // how far up its front is, at rest
-    u32 settling = 30, shaken = 0, pushes = 0, lifted = 0;  // two hundredths of a second
+    u32 settling = 30, shaken = 0, shake_ends[2]{}, pushes = 0, lifted = 0, asking = 0;  // two hundredths of a second (asking: its button is held)
     float reach = 0, going = 0;                     // how much closer to the screen it is than usual, in metres, and how fast it goes there
     bool recentred = false, felt = false, stood = false, driven = false, pushing = false;  // driven: by a stick, that; pushing: it's being moved
     u32 held(Hand &h, float dt);                    // the buttons, with those that are found here
     void motion(const Settings &s, const Hand &h, bool points, float dt);
     void gamecube(const Settings &s, Hand h, Pad &to);
+    void n64(const Settings &s, Hand h, Pad &to);
     u32 advance(const Settings &s, Hand h);                   // the keys an Advance has pressed, in its own order
     bool wants_next(const Settings &s, Kind k, Hand h);       // the button that hands these controls on to the next screen
     void wii(const Settings &s, Kind k, Hand h, WiiPad &to);  // two hundred times a second

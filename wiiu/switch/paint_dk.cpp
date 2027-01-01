@@ -381,6 +381,7 @@ struct DkPainter final : ScreenPainter {
             for (u32 k = 0; k < PARTS && s.times[4 * k + 3]; k++) if (const u64 a = std::max(s.times[4 * k + 1], last_end), b = s.times[4 * k + 3]; b > a) sum += b - a, last_end = b;
             const u64 ns = dkTimestampToNs(sum);
             times.chip += ns, last_chip = ns / 1e6f;
+            size.done(ns + ns / 16, asked_at += asks_for() * 16666667ull, SLOTS - 1);
             float &t = took[s.less];
             const float ms = std::max(ns / 1e6f, s.work);
             t += (std::min(ms, 50.f) - t) * (t ? .05f : 1.f);
@@ -439,8 +440,9 @@ struct DkPainter final : ScreenPainter {
     }
 
     // ---- pictures: all with slices, but those of three dimensions
-    struct Image { DkImage img; Part place; PictureKind k; DkImageFormat format; u32 wrote = 0; std::vector<u32> views; };
-    struct View { u32 desc, of; };
+    // (eighths: what's as large as the television's picture is drawn smaller when the chip can't keep up. whole: not this one, for a program asks for its points one by one)
+    struct Image { DkImage img; Part place; PictureKind k; DkImageFormat format; u32 wrote = 0; std::vector<u32> views; u32 eighths = 8; bool whole = false; };
+    struct View { u32 desc, of; ViewKind k; };
     std::unordered_map<u32, Image> images;
     std::unordered_map<u32, View> views;
     struct Quick { DkResHandle desc = 0; Image *of = nullptr; };
@@ -466,17 +468,42 @@ struct DkPainter final : ScreenPainter {
         if (place.block < 0) return false;
         return dkImageInitialize(&img, &l, heap.blocks[place.block].mem, place.at), true;
     }
-    u32 picture(const PictureKind &k) override {
+    static bool may_shrink(const PictureKind &k) { return (k.target || k.depth_target) && k.dim == DIM_2D && k.depth == 1 && k.levels == 1 && k.width >= 1280 && k.height >= 720 && !((k.width | k.height) & 7); }
+    u32 small = 8, shrunk = 0;  // how large those are now; and how many there are that aren't whole
+    u32 picture(const PictureKind &k) override { return picture(k, may_shrink(k) ? small : 8); }
+    u32 picture(const PictureKind &k, u32 eighths) {
         Image i;
-        i.k = k;
+        i.k = k, i.eighths = eighths;
         const Format f = format_of(k.format, k.depth_target);
         i.format = f.f;
         const u32 most = 32 - std::countl_zero(std::max({k.width, k.height, k.dim == DIM_3D ? k.depth : 1u}));
         i.k.levels = std::min(k.levels, most);
         const u32 flags = k.target && f.target ? DkImageFlags_UsageRender | DkImageFlags_HwCompression : f.target && !k.depth_target ? DkImageFlags_UsageRender : 0;
         TELL("a picture %u: %ux%ux%u, dim %u, format %x, %u levels, flags %x\n", next, k.width, k.height, k.depth, k.dim, k.format, i.k.levels, flags);
-        if (!make_image(dev, heap, i.img, i.place, k.dim == DIM_3D ? DkImageType_3D : DkImageType_2DArray, k.width, k.height, k.depth, i.k.levels, f.f, flags)) return 0;
+        if (!make_image(dev, heap, i.img, i.place, k.dim == DIM_3D ? DkImageType_3D : DkImageType_2DArray, k.width * eighths / 8, k.height * eighths / 8, k.depth, i.k.levels, f.f, flags)) return 0;
+        shrunk += eighths != 8;
         return place(image_at, next) = &(images[next] = std::move(i)), next++;
+    }
+    // A picture at another size, with what it had: its number and those of its views stay
+    void sized(u32 n, u32 eighths) {
+        const auto f = images.find(n);
+        if (f == images.end() || f->second.eighths == eighths) return;
+        Image &i = f->second;
+        const u32 t = picture(i.k, eighths);
+        if (!t) return;  // (no room: it stays as it was)
+        Image &o = images[t];
+        copy({n, 0, 0, i.k.format}, {t, 0, 0, i.k.format}, i.k.width, i.k.height, i.k.width, i.k.height);
+        std::swap(i.img, o.img), std::swap(i.place, o.place), std::swap(i.format, o.format), std::swap(i.wrote, o.wrote), std::swap(i.eighths, o.eighths);
+        for (const u32 v : i.views) {
+            View &w = views[v];
+            slots[slot].garbage.push_back({{}, w.desc, &heap}), w.desc = describe(seen(i, w.k)), view_at[v] = {w.desc, &i};
+        }
+        let_go_picture(t), told_targets = {};
+    }
+    void whole(u32 n, const char *why) {
+        const auto f = images.find(n);
+        if (f == images.end() || std::exchange(f->second.whole, true)) return;
+        LOG("[dk] picture %u, %ux%u format %03x, isn't to be smaller: %s\n", n, f->second.k.width, f->second.k.height, f->second.k.format, why), sized(n, 8);
     }
     DkImageView plain_view(const Image &i, u32 level, u32 slice, u32 format = 0, bool target = false) {  // (a target: the slice of one of three dimensions too)
         DkImageView v;
@@ -492,6 +519,12 @@ struct DkPainter final : ScreenPainter {
         const auto f = images.find(n);
         if (f == images.end() || level >= f->second.k.levels || f->second.k.depth_target) return;
         const Image &i = f->second;
+        if (i.eighths != 8) {  // (by one of its own size)
+            PictureKind k = i.k;
+            k.target = false;
+            if (const u32 t = picture(k, 8)) fill(t, 0, 0, w, h, rows, stride), copy({t, 0, 0, k.format}, {n, 0, 0, k.format}, k.width, k.height, k.width, k.height), let_go_picture(t);
+            return;
+        }
         const u32 real_w = std::max(1u, i.k.width >> level), real_h = std::max(1u, i.k.height >> level);
         const bool blocks = format_blocks(i.k.format);
         const u32 ew = std::min(w, blocks ? (real_w + 3) / 4 : real_w), eh = std::min(h, blocks ? (real_h + 3) / 4 : real_h), bytes = format_bits(i.k.format) / 8;
@@ -509,7 +542,7 @@ struct DkPainter final : ScreenPainter {
         const auto f = images.find(n);
         if (f == images.end()) return;
         for (const u32 v : f->second.views) slots[slot].garbage.push_back({{}, views[v].desc, &heap}), views.erase(v), view_at[v] = {};
-        slots[slot].garbage.push_back({f->second.place, 0, &heap}), images.erase(f), image_at[n] = nullptr;
+        shrunk -= f->second.eighths != 8, slots[slot].garbage.push_back({f->second.place, 0, &heap}), images.erase(f), image_at[n] = nullptr;
         if (targets_have(n)) told_targets = {};
     }
     u32 describe(const DkImageView &v) {
@@ -519,10 +552,7 @@ struct DkPainter final : ScreenPainter {
         DkImageDescriptor x;
         return dkImageDescriptorInitialize(&x, &v, false, false), memcpy(&descs[d], &x, sizeof x), fresh = true, d;
     }
-    u32 view(u32 n, const ViewKind &k) override {
-        const auto f = images.find(n);
-        if (f == images.end()) return 0;
-        const Image &i = f->second;
+    static DkImageView seen(const Image &i, const ViewKind &k) {
         DkImageView v;
         dkImageViewDefaults(&v, &i.img);
         if (i.k.dim != DIM_3D) {
@@ -533,9 +563,14 @@ struct DkPainter final : ScreenPainter {
         const Format x = format_of(i.k.depth_target ? i.k.format : k.format, i.k.depth_target);
         v.format = x.f;
         for (u32 c = 0; c < 4; c++) { const u32 s = k.sel >> (3 * c) & 7; v.swizzle[c] = s < 4 ? x.sel[s] : s == 5 ? DkImageSwizzle_One : DkImageSwizzle_Zero; }
-        const u32 d = describe(v);
+        return v;
+    }
+    u32 view(u32 n, const ViewKind &k) override {
+        const auto f = images.find(n);
+        if (f == images.end()) return 0;
+        const u32 d = describe(seen(f->second, k));
         place(view_at, next) = {d, &f->second};
-        return views[next] = {d, n}, f->second.views.push_back(next), next++;
+        return views[next] = {d, n, k}, f->second.views.push_back(next), next++;
     }
     std::map<std::array<u32, 7>, u32> samplers;
     u32 sampler(const u32 *w, const float *border, bool shadow) {
@@ -847,8 +882,10 @@ struct DkPainter final : ScreenPainter {
         TELL("copy %u.%u.%u to %u.%u.%u, %ux%u to %ux%u\n", a.picture, a.level, a.slice, b.picture, b.level, b.slice, aw, ah, bw, bh);
         read(p->second);
         if (p->second.k.depth_target) targets(nullptr, 0, b); else targets(&b, 1, none);
+        const u32 from = p->second.eighths, to = q->second.eighths;
+        bw = bw * to / 8, bh = bh * to / 8;
         viewport({0, 0, (float)bw, (float)bh, 0, 1}), scissor({0, 0, bw, bh});
-        pass(p->second.k.depth_target ? f_depth : f_copy, plain_desc(a, a.format), aw == bw && ah == bh ? s_nearest : s_linear);
+        pass(p->second.k.depth_target ? f_depth : f_copy, plain_desc(a, a.format), aw * from / 8 == bw && ah * from / 8 == bh ? s_nearest : s_linear);
     }
 
     // ---- the screens' pictures, and the console's own
@@ -883,7 +920,7 @@ struct DkPainter final : ScreenPainter {
         if (!o.w) return;
         read(p->second), on_own(o, light), viewport({0, 0, (float)w, (float)h, 0, 1}), scissor({0, 0, w, h});
         // (one kept as sRGB into another that isn't: as it's kept, for the screen turns it into light)
-        pass(f_copy, plain_desc(a, (a.format >> 8 & 15) == 4 && !light ? a.format & 63 : a.format), s_nearest), now++;
+        pass(f_copy, plain_desc(a, (a.format >> 8 & 15) == 4 && !light ? a.format & 63 : a.format), p->second.eighths == 8 ? s_nearest : s_linear), now++;
     }
     void put_note(u32 k, const u8 *rgba, u32 w, u32 h, bool whole) override {
         Own &o = note[k];
@@ -975,7 +1012,23 @@ struct DkPainter final : ScreenPainter {
         if (times.pictures % 256 == 0) write_owed(false);
         times.pictures++, times.images_mb = heap.used >> 20, times.vertices_mb = lasting.used >> 20;
         next_slot();
+        if (size.cleared()) {
+            small = size.now;
+            std::vector<u32> those;
+            for (const auto &[n, i] : images) if (may_shrink(i.k) && !i.whole) those.push_back(n);
+            for (const u32 n : those) sized(n, small);
+        }
     }
+    // In how many fields the program wants each picture. One says two and doesn't wait for them: by how many it gives, then, if they're more
+    u32 asks_for() {
+        if (++in_half == 1) half_from = armGetSystemTick();
+        else if (const u64 took = armGetSystemTick() - half_from; took > armGetSystemTickFreq() / 2) apart_by = 60.f * took / armGetSystemTickFreq() / (in_half - 1), in_half = 0;
+        return std::max(1u, std::min(fields_a_picture(), (u32)(apart_by + .25f)));
+    }
+    u32 in_half = 0;
+    float apart_by = 1;
+    u64 half_from = 0;
+    u64 asked_at = 0;  // when each picture would be done if all were in time: the size goes by what they take, and not by how many there are
 
     bool look(u32 which, std::vector<u8> &rgba, u32 &w, u32 &h) override {
         const Own &o = screen[which];
@@ -1019,6 +1072,21 @@ struct DkPainter final : ScreenPainter {
         TELL("draw: programs %u %u %u, mode %u, %u of %u, on %u and %u, textures %u %u, buffers %x\n", d.programs[0], d.programs[1], d.programs[2], d.mode, d.count, d.instances, d.color[0].picture, d.depth.picture, d.texture_count[0], d.texture_count[1], d.buffer_mask);
         if (++drawn > 300) submit();
         // what they read, first of all: what was drawn has to be there
+        u32 eighths = 8;
+        if (shrunk) {
+            const auto view_of = [&](u32 v) { return v < view_at.size() ? view_at[v].of : nullptr; };
+            for (u32 n = 0; n < 3; n++) for (u32 k = 0; k < d.texture_count[n]; k++) if (const auto &t = d.textures[n][k]; t.points) if (const Image *const i = view_of(t.view); i && i->eighths != 8) whole(views[t.view].of, "a program asks for its points");
+            // (a larger one among them is left as it is: what's drawn is as large as the smallest, and in a corner of that one. A program forgets to take it away)
+            u32 seen_sizes = 0;
+            const auto all = [&](auto f) {
+                const auto one = [&](const Drawing::To &t) { if (const Image *const i = image(t.picture); i && std::max(1u, i->k.width >> t.level) == d.width && std::max(1u, i->k.height >> t.level) == d.height) f(t.picture, *i); };
+                for (const auto &t : d.color) if (t.picture) one(t);
+                if (d.depth.picture) one(d.depth);
+            };
+            all([&](u32, const Image &i) { seen_sizes |= 1 << i.eighths, eighths = i.eighths; });
+            if (seen_sizes & (seen_sizes - 1)) all([&](u32 n, const Image &) { whole(n, "it's drawn on with another that isn't"); }), eighths = 8;
+        }
+        const float part = eighths / 8.f;
         settle();
         static const DkStage k_stage[3] = {DkStage_Vertex, DkStage_Fragment, DkStage_Geometry};
         std::array<u32, 16> handles[3]{};
@@ -1036,15 +1104,16 @@ struct DkPainter final : ScreenPainter {
             const u32 at = Places(d.block_mask[n]).of(k);
             if (t_blocks[n][at].change(b)) dkCmdBufBindUniformBuffers(cmd, k_stage[n], at, &b, 1);
         }
-        if (d.uses_alpha) { const float a[4] = {d.alpha}; const DkBufExtents b = {put(a, 16, 256), 256}; const u32 at = Places(d.block_mask[1]).ours; dkCmdBufBindUniformBuffers(cmd, DkStage_Fragment, at, &b, 1), t_blocks[1][at].is = false; }
+        if (d.uses_alpha) { const float a[4] = {d.alpha, 1 / part}; const DkBufExtents b = {put(a, 16, 256), 256}; const u32 at = Places(d.block_mask[1]).ours; dkCmdBufBindUniformBuffers(cmd, DkStage_Fragment, at, &b, 1), t_blocks[1][at].is = false; }
         if (t_programs.change({d.programs[0], d.programs[1], d.programs[2]})) { const DkShader *s[3] = {&v->s, &p->s, between ? &between->s : nullptr}; dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, s, between ? 3 : 2); }
         targets(d.color, 8, d.depth);
         // where
         const float sx = real(R_VIEW), ox = real(R_VIEW + 1), sy = real(R_VIEW + 2), oy = real(R_VIEW + 3), sz = real(R_VIEW + 4), oz = real(R_VIEW + 5);
-        viewport({ox - sx, oy - std::abs(sy), 2 * sx, 2 * std::abs(sy), std::clamp(oz - sz, 0.f, 1.f), std::clamp(oz + sz, 0.f, 1.f)}), turned(sy > 0);
+        viewport({(ox - sx) * part, (oy - std::abs(sy)) * part, 2 * sx * part, 2 * std::abs(sy) * part, std::clamp(oz - sz, 0.f, 1.f), std::clamp(oz + sz, 0.f, 1.f)}), turned(sy > 0);
         const u32 a = r[R_SCISSOR_TL], b = r[R_SCISSOR_BR], x0 = a & 0x7FFF, y0 = a >> 16 & 0x7FFF, x1 = std::min(b & 0x7FFF, d.width), y1 = std::min(b >> 16 & 0x7FFF, d.height);
         if (x1 <= x0 || y1 <= y0) return;
-        scissor({x0, y0, x1 - x0, y1 - y0});
+        if (eighths == 8) scissor({x0, y0, x1 - x0, y1 - y0});
+        else { const u32 x = x0 * eighths / 8, y = y0 * eighths / 8; scissor({x, y, (x1 * eighths + 7) / 8 - x, (y1 * eighths + 7) / 8 - y}); }
         // colours
         const u32 control = r[R_COLOR_CONTROL], mask = r[R_TARGET_MASK] & r[R_SHADER_MASK];
         static const DkBlendFactor k_factor[32] = {DkBlendFactor_Zero, DkBlendFactor_One, DkBlendFactor_SrcColor, DkBlendFactor_InvSrcColor, DkBlendFactor_SrcAlpha, DkBlendFactor_InvSrcAlpha, DkBlendFactor_DstAlpha,
@@ -1136,7 +1205,7 @@ struct DkPainter final : ScreenPainter {
             DkPrimitive_Points, DkPrimitive_Points, DkPrimitive_LinesAdjacency, DkPrimitive_LineStripAdjacency, DkPrimitive_TrianglesAdjacency, DkPrimitive_TriangleStripAdjacency, DkPrimitive_Points, DkPrimitive_Points,
             DkPrimitive_Points, DkPrimitive_Points, DkPrimitive_LineLoop, DkPrimitive_Points};
         const DkPrimitive mode = k_mode[std::min(19u, d.mode)];
-        if (mode == DkPrimitive_Points && t_point.change(r[R_POINT_SIZE])) dkCmdBufSetPointSize(cmd, std::max(1.f, (r[R_POINT_SIZE] & 0xFFFF) / 8.f));
+        if (mode == DkPrimitive_Points && t_point.change(r[R_POINT_SIZE] & 0xFFFF | eighths << 16)) dkCmdBufSetPointSize(cmd, std::max(1.f, (r[R_POINT_SIZE] & 0xFFFF) / 8.f * part));
         if (d.index_size) {
             if (t_restart.change(d.index_size)) dkCmdBufSetPrimitiveRestart(cmd, true, d.index_size == 2 ? 0xFFFF : ~0u);
             dkCmdBufBindIdxBuffer(cmd, d.index_size == 2 ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32, address(d.indices, lasting));
@@ -1157,7 +1226,7 @@ struct DkPainter final : ScreenPainter {
         dkDeviceMakerDefaults(&m);
         m.cbDebug = error, m.flags = DkDeviceFlags_DepthMinusOneToOne | DkDeviceFlags_OriginUpperLeft;
         if (!(dev = dkDeviceCreate(&m))) return;
-        ok = true;
+        ok = true, size.start(8);
         heap.dev = lasting.dev = dev, heap.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, heap.piece = 32 << 20;
         lasting.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, lasting.piece = 16 << 20;
         DkQueueMaker q;

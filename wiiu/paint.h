@@ -23,14 +23,14 @@ struct Drawing {
     u32 buffer_mask = 0;
     struct Block { Spot at; u32 size; } blocks[3][16];  // by stage as in `programs`; the 15th: the registers
     u32 block_mask[3]{};
-    struct Tex { u32 view; const u32 *sampler; const float *border; bool shadow; } textures[3][16];
+    struct Tex { u32 view; const u32 *sampler; const float *border; bool shadow, points; } textures[3][16];
     u32 texture_count[3]{};
     u32 mode, count, first, instances;                   // mode: GX2's, of those a host has
     bool rects;                                          // each three of them are a rectangle's corners, not a triangle's
     Spot indices;
     u32 index_size = 0;                                  // 0: there are none
     float alpha = 0;
-    bool uses_alpha = false;                             // its pixels' program asks for it
+    bool uses_alpha = false;                             // its pixels' program asks for it, or for how many of the console's points each one is (1, unless a painter draws smaller)
 };
 struct Painter {
     virtual ~Painter() = default;

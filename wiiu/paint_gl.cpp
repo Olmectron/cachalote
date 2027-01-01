@@ -380,7 +380,7 @@ struct Gl : Painter {
                 glBindTextureUnit(n * 16 + k, t.view ? views[t.view].id : 0), glBindSampler(n * 16 + k, sampler(t.sampler, t.border, t.shadow));
             }
         }
-        const float alpha[4] = {d.alpha};
+        const float alpha[4] = {d.alpha, 1};
         glNamedBufferSubData(ours, 0, 16, alpha), glBindBufferBase(GL_UNIFORM_BUFFER, 32, ours);
         for (u32 k = 0; k < 16; k++) glDisableVertexArrayAttrib(array, k);
         for (u32 k = 0; k < d.input_count; k++) input(k, d.inputs[k]);

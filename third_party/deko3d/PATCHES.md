@@ -49,3 +49,7 @@ Every change to upstream files is marked `SwitchWakerHD patch N`.
 
 5. **Room for all that's written** (Cachalote's; `source/maxwell/gpu_3d_vbo.cpp`, `dkCmdBufBindVtxBuffers`): each vertex buffer writes six words
    where five were asked for. With sixteen at once, sixteen went past the end of what was asked: over what comes next, if it was the end of the memory for orders.
+
+6. **Some words more than were asked for** (Cachalote's; `source/cmdbuf_writer.h`, `reserve`): every order has 32 words of room beyond those it says it will write, at the end of
+   the memory for orders. The two places that wrote more than they had asked for were found by reading (patch 5, and those of the Switch 2's library); one that's left would go over what
+   comes next, now and then, and what the chip says then doesn't tell where it was.

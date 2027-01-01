@@ -15,6 +15,9 @@ u32 anybody();          // the buttons any of them holds, and the sticks as butt
 bool touched(int &x, int &y);  // the screen, of 1280x720
 bool leaving();         // + and - held together, by one of them
 // Which player does, or `nobody` if none, and what they hold. cafe: a Wii U's program
+#ifdef DESKTOP
+void played(bool on);  // the keys are the game's controller; or what the menus call them
+#endif
 Holder who(const controls::Settings &s, bool wii, bool cafe, int nobody);
 u32 holding(const Holder &h, const controls::Settings &s, controls::Kind is);  // what that one holds
 void arrange();         // the system's own screen, which says who is which player

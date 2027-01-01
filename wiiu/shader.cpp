@@ -280,6 +280,7 @@ struct Translator {
         u32 index = 0;
         for (; index < out.textures.size(); index++) if (const auto &t = out.textures[index]; t.unit == unit && t.sampler == sampler && t.shadow == shadow) break;
         if (index == out.textures.size()) out.textures.push_back({(u8)unit, (u8)sampler, (u8)dim, (u8)kind, shadow});
+        if ((op >= 3 && op <= 5) || (op >= 15 && !(b >> 28 & 1))) out.textures[index].points = true;
         const std::string s = S("t%u", index);
         const u32 plain = dim == DIM_1D ? 1 : dim == DIM_3D || dim == DIM_CUBE ? 3 : 2;  // coordinates, without a slice
         const bool array = dim == DIM_1D_ARRAY || dim == DIM_2D_ARRAY;
@@ -555,14 +556,16 @@ struct Translator {
                 if (!seen.contains(semantic)) h += S("layout(location=%u) %sin vec4 i%u;\n", semantic & 31, r >> 10 & 1 ? "flat " : r >> 12 & 1 ? "noperspective " : r >> 11 & 1 ? "centroid " : "", semantic), seen.insert(semantic);
                 first += S("\tR(%u) = i%u;\n", k, semantic), gprs.insert(k);
             }
-            if (c0 >> 8 & 1) if (const u32 n = c0 >> 10 & 31; gprs.contains(n)) first += S("\tR(%u) = vec4(gl_FragCoord.xyz, 1./gl_FragCoord.w);\n", n);
+            if (c0 >> 8 & 1) if (const u32 n = c0 >> 10 & 31; gprs.contains(n)) first += S("\tR(%u) = vec4(gl_FragCoord.xy * u_alpha.y, gl_FragCoord.z, 1./gl_FragCoord.w);\n", n), out.outputs |= Shader::PLACE;
             if (c1 >> 8 & 1) if (const u32 n = c1 >> 12 & 31; gprs.contains(n)) first += S("\tR(%u).%c = %s;\n", n, XYZW[c1 >> 9 & 3], c1 >> 11 & 1 ? "intBitsToFloat(gl_FrontFacing?-1:0)" : "gl_FrontFacing?1.:-1.");
             for (u32 k = 0; k < 8; k++) if (out.outputs >> k & 1) h += S("layout(location=%u) out vec4 o%u;\n", k, k);
+            bool ours = out.outputs & Shader::PLACE;
             if (key.alpha != 7 && out.outputs & 1) {
                 static const char *const k_test[8] = {"false", "<", "==", "<=", ">", "!=", ">=", "true"};
-                h += "OURS uniform Ours { vec4 u_alpha; };\n", out.discards = true;
+                out.discards = ours = true;
                 body += key.alpha ? S("\tif (!(o0.w %s u_alpha.x)) discard;\n", k_test[key.alpha]) : std::string("\tdiscard;\n");
             }
+            if (ours) h += "OURS uniform Ours { vec4 u_alpha; };\n";  // (and how many of the console's points each one is)
         }
         // A thing's drawn by several programs, one over another, and their places have to come out the same to the last bit: `precise`, or each one's products and sums
         // are joined its own way, and pieces of the second fall under the first

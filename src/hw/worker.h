@@ -19,6 +19,8 @@ struct Worker {
     bool quick = false;
     void (*starts)() = plat_worker_starts;  // what the thread does first
     u64 *waited = &g_spent.disc;            // where the time spent waiting for it goes
+    const char *name = "waits for a worker";  // (what who waits for it does: common.h)
+    Who who = THE_PROGRAM;
     // Whoever waits can do some of its work meanwhile, if that's made in parts: this does one, and says whether there was any. More of them may come at any time
     bool (*part)(void *of) = nullptr;
     void *of = nullptr;
@@ -36,6 +38,7 @@ struct Worker {
     }
     void wait(u64 job) {
         if (ended(job)) return;
+        const At at(who, name);
         const u64 t0 = ticks_now();
         for (u64 from = t0; quick && !ended(job) && ticks_now() - from < soon;) if (part && part(of)) from = ticks_now(); else rest();
         while (part && !ended(job)) {
@@ -53,6 +56,7 @@ struct Worker {
     bool ended(u64 job) const { return done.load(std::memory_order_acquire) >= job; }  // (programs ask again and again)
     bool looks() const { return quick && !sleeps && ended(count()); }  // it has nothing to do, and would have it at once
     void finish() { wait(posted); }
+    u64 so_far() const { return posted.load(std::memory_order_acquire); }  // (for the thread: with all that was written before)
     u64 count() const { return posted.load(std::memory_order_relaxed); }  // the last one's number
     ~Worker() {
         if (!thread.joinable()) return;

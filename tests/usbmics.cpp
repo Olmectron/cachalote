@@ -11,6 +11,7 @@
 #include "../src/input/mic.h"
 
 void log_line(const char *f, ...) { if (!getenv("TELL")) return; va_list a; va_start(a, f), vprintf(f, a), va_end(a); }
+void plat_window() {}
 u8 *plat_memory() { return (u8 *)mmap(nullptr, 0x20004000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); }
 void plat_worker_starts() {}
 void plat_slow_starts() {}

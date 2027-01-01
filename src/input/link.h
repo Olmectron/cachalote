@@ -31,6 +31,8 @@ struct Link : Sharing {
 };
 Link *new_link(bool wireless);  // wireless: a network this console makes; or the one both are on
 #ifdef __SWITCH__
-bool switch_sockets();          // the system's sockets, opened once for whoever asks first
-void switch_sockets_close();
+// The system's sockets, opened once for whoever asks first. mine: a number, for who will only need them for a while, if they weren't open
+bool switch_sockets();            // (what comes of Toronja Loader asks for them by this name too)
+bool switch_sockets(u32 *mine);
+void switch_sockets_close(u32 mine = 0);  // mine: only if nobody else has asked for them since
 #endif

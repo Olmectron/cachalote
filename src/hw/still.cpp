@@ -16,7 +16,11 @@ static void (*g_write)(Cpu *, u32, u64, u32);
 static constexpr u32 LIST = 0x0C000000, TAKEN = 8, AS_IS = ~0u;
 static bool g_lists;                         // it was asked for
 static u32 g_list, g_list_says = AS_IS;      // and what it was; and what it's to be, for who tries
+// Where the list is, how far it's written and how far it's read, are so with nothing else to it: they're among the words a round reads
+static bool as_memory(u32 p) { return (p >= LIST + 4 && p < LIST + 0x80) || (p >= 0x0C00300C && p < 0x0C003018); }
+static u32 says(const Cpu &c, u32 p) { return is_memory(p) ? be32(c.mem + p) : c.read(const_cast<Cpu *>(&c), p, 4); }
 static u32 read_seen(Cpu *c, u32 a, u32 n) {
+    if (as_memory(a & PHYS) && n != 1) return g_read(c, a, n);
     if ((a & PHYS) != LIST || n != 2) return g_asked = true, g_read(c, a, n);
     if (g_list_says != AS_IS) return g_list_says;
     const u32 v = g_read(c, a, n);
@@ -25,18 +29,18 @@ static u32 read_seen(Cpu *c, u32 a, u32 n) {
 }
 static void write_seen(Cpu *c, u32 a, u64 v, u32 n) { g_asked = true, g_write(c, a, v, n); }
 // (and when it's only tried)
-static u32 read_none(Cpu *, u32 a, u32 n) { return (a & PHYS) == LIST && n == 2 && g_list_says != AS_IS ? g_list_says : (g_asked = true, 0); }
+static u32 read_none(Cpu *c, u32 a, u32 n) { return as_memory(a & PHYS) && n != 1 ? g_read(c, a, n) : (a & PHYS) == LIST && n == 2 && g_list_says != AS_IS ? g_list_says : (g_asked = true, 0); }
 static void write_none(Cpu *, u32, u64, u32) { g_asked = true; }
 
 bool Still::touch(const Cpu &c, u32 ea, u32 bytes, u32 how) {
     const u32 from = ea & PHYS, to = from + bytes;
     for (u32 p = from & ~3u; p < to; p += 4) {
-        if (!is_memory(p)) { if (how == READ) continue; return false; }  // (hardware that's read: read_seen says)
+        if (!is_memory(p) && !(how == READ && as_memory(p))) { if (how == READ) continue; return false; }  // (hardware that's read: read_seen says)
         u32 h = p * 0x9E3779B1u >> 22;
         while (slots[h] && words[slots[h] - 1].at != p) h = (h + 1) & 1023;
         if (!slots[h]) {
             if (words.size() >= 600) return false;
-            words.push_back({p, be32(c.mem + p), 0}), slots[h] = words.size();
+            words.push_back({p, says(c, p), 0}), slots[h] = words.size();
         }
         Word &w = words[slots[h] - 1];
         if (how != READ) w.how |= from <= p && p + 4 <= to ? WRITTEN | WHOLE : WRITTEN;
@@ -44,11 +48,11 @@ bool Still::touch(const Cpu &c, u32 ea, u32 bytes, u32 how) {
     }
     return true;
 }
-bool Still::as_it_was(const Cpu &c) const { return std::all_of(words.begin(), words.end(), [&](const Word &w) { return !(w.how & READ) || be32(c.mem + w.at) == w.was; }); }
+bool Still::as_it_was(const Cpu &c) const { return std::all_of(words.begin(), words.end(), [&](const Word &w) { return !(w.how & READ) || says(c, w.at) == w.was; }); }
 
 bool Still::step(System &s) {
     Cpu &c = s.cpu;
-    const u32 w = be32(s.ram(c.pc)), op = w >> 26, d = w >> 21 & 31, a = w >> 16 & 31, b = w >> 11 & 31, x = w >> 1 & 0x3FF, base = a ? c.gpr[a] : 0;
+    const u32 w = be32(c.mem + code_place(c.pc)), op = w >> 26, d = w >> 21 & 31, a = w >> 16 & 31, b = w >> 11 & 31, x = w >> 1 & 0x3FF, base = a ? c.gpr[a] : 0;
     if (needs_fp(w)) { if (!(c.msr & MSR_FP)) return false; floats = true; }
     if (op == 17) return false;
     bool ok = true;
@@ -78,9 +82,11 @@ bool Still::step(System &s) {
 }
 
 // What may be the time's: the registers no routine keeps for another
+constexpr u32 FLOATS = 14;  // (those of them for numbers that aren't whole: some wait in milliseconds)
 static void spoil(Cpu &c, const u8 *was, const u8 *now) {
     const auto differ = [&](const void *p, size_t n) { const size_t o = (u8 *)p - (u8 *)&c; return memcmp(was + o, now + o, n) != 0; };
     for (u32 k = 0; k < 13; k++) if (k != 1 && k != 2 && differ(&c.gpr[k], 4)) c.gpr[k] ^= 0x5A5A5A5A;
+    for (u32 k = 0; k < FLOATS; k++) for (double &v : c.fpr[k]) if (differ(&v, 8)) { u64 b; memcpy(&b, &v, 8), b ^= 0x9A5A5A5A5A5A5A5A, memcpy((void *)&v, &b, 8); }
     for (u32 k = 0; k < 8; k++) if (differ(&c.cr[k], 1)) c.cr[k] ^= 14;
     if (differ(&c.ctr, 4)) c.ctr ^= 0x5A5A5A5A;
     if (differ(&c.ca, 4)) c.ca ^= 1;
@@ -97,7 +103,7 @@ static bool same(const Cpu &c, const u8 *was, bool clock, bool floats) {
     }
     if (clock) {
         for (u32 k = 0; k < 13; k++) if (k != 1 && k != 2) let(&c.gpr[k], 4);
-        let(c.cr, 8), let(&c.ctr, 4), let(&c.ca, 4);
+        let(c.cr, 8), let(&c.ctr, 4), let(&c.ca, 4), let(c.fpr, FLOATS * sizeof c.fpr[0]);
     }
     return !memcmp(mine, was, PART);
 }
@@ -221,7 +227,7 @@ bool Still::round(System &s, u32 most) {
     for (steps = 0; steps < most && c.cycles > 0 && !found && !busy; steps++) {
         // (what it comes from may have left something that no round leaves, though nothing reads it: from further on, then)
         // One that looks at the clock begins there: all it made of what the clock said before is done with
-        const u32 w = be32(s.ram(c.pc));
+        const u32 w = be32(c.mem + code_place(c.pc));
         if (w >> 26 == 31 && (w >> 1 & 0x3FF) == 371 && look) begin(), look = false, looked = true;
         else if (steps == next) next *= 2, looked ? void(look = true) : begin();
         now.push_back(spot(c));
@@ -233,7 +239,7 @@ bool Still::round(System &s, u32 most) {
 }
 
 static bool still_so(System &s, const Still::Round &r) {
-    return s.time() < r.until && (!r.list || s.list_status(r.list == Still::ALL) == r.status) && std::all_of(r.seen.begin(), r.seen.end(), [&](const Still::Word &w) { return be32(s.cpu.mem + w.at) == w.was; });
+    return s.time() < r.until && (!r.list || s.list_status(r.list == Still::ALL) == r.status) && std::all_of(r.seen.begin(), r.seen.end(), [&](const Still::Word &w) { return says(s.cpu, w.at) == w.was; });
 }
 
 void Still::happened(System &s) {
@@ -291,8 +297,8 @@ bool Still::look(System &s, u32 known) {
         c.read = g_read, c.write = g_write;
         if (at && still_so(s, *at)) return holds = at, at->used = s.time(), true;
         if (at && at->clock) for (const Word &w : at->seen) {  // something it reads changed: maybe nobody looks at it
-            const u32 p = w.at ^ place(c), v = be32(c.mem + w.at);
-            if (v != w.was && doubtful.size() < 8 && std::find(matter.begin(), matter.end(), p) == matter.end()) std::erase_if(doubtful, [&](const Doubt &d) { return d.at == w.at; }), doubtful.push_back({w.at, w.was, v, true});
+            const u32 p = w.at ^ place(c), v = says(c, w.at);
+            if (v != w.was && is_memory(w.at) && doubtful.size() < 8 && std::find(matter.begin(), matter.end(), p) == matter.end()) std::erase_if(doubtful, [&](const Doubt &d) { return d.at == w.at; }), doubtful.push_back({w.at, w.was, v, true});
         }
     }
     most = known ? 4 * known + 64 : 4000;
@@ -325,7 +331,7 @@ bool Still::look(System &s, u32 known) {
     // (much the same goes for what a long one does: a game's own round, whole, with nothing to do while it loaded. Then it has)
     if (known > 200 && steps >= most) longer = std::clamp<u64>(2 * longer, s.hz() / 500, s.hz() / 2), next_long = s.time() + longer;
     if (!s.reference) for (u32 n = 0; n < 4000 && !code_at(s.code, c.pc); n++) {  // (as far as its translation can take it from)
-        const u32 w = be32(s.ram(c.pc));
+        const u32 w = be32(c.mem + code_place(c.pc));
         if (!(c.msr & MSR_FP) && needs_fp(w)) { s.exception(0x800); break; }
         c.cycles--, ppc_step(c, w);
     }

@@ -1,5 +1,6 @@
 // The translator against the reference: random runs of instructions done by ppc_step and by the code translate.cpp makes of them, from the
-// same registers and memory; all of both must be the same afterwards. Built for ARM64, run by qemu-aarch64 (tests/run.sh).
+// same registers and memory; all of both must be the same afterwards. Built for ARM64, run by qemu-aarch64 (tests/run.sh); and for
+// a PC, whose code is made of the same words (src/ppc/x64.h).
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <map>
 
+#include "../src/ppc/estimates.h"
 #include "../src/ppc/translate.h"
 
 void log_line(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); }
@@ -30,7 +32,7 @@ static u32 hw_read(Cpu *c, u32 a, u32 n) {
     if (show) printf("  read %u at %08x\n", n, a); hw_log = hw_log * 31 + a + n + in_fifo(c) * 7, moved(c, a); const u32 v = a * 2654435761u ^ a >> 7; return n == 4 ? v : v & ((1u << 8 * n) - 1); }
 static void hw_write(Cpu *c, u32 a, u64 v, u32 n) {
     if (of_memory(a)) { for (u32 k = 0; k < n; k++) c->mem[(a + k) & PHYS] = (u8)(v >> 8 * (n - 1 - k)); return; }  // (as the runtime's does)
-    if ((a & PHYS) == 0x0C008000) { for (u32 k = n; k--;) *c->wgp++ = (u8)(v >> 8 * k); return; }
+    if ((a & PHYS & ~31u) == 0x0C008000) { for (u32 k = n; k--;) *c->wgp++ = (u8)(v >> 8 * k); return; }
     if (n == 8) return hw_write(c, a, v >> 32, 4), hw_write(c, a + 4, (u32)v, 4);  // (a double or a pair: the bus sees the same bytes)
     if (show) printf("  write %u at %08x: %llx\n", n, a, (unsigned long long)v);
     hw_log = hw_log * 37 + a * 3 + n + (n == 8 ? v : v & ((1ull << 8 * n) - 1)) * 1000003 + in_fifo(c) * 11, moved(c, a); }
@@ -142,8 +144,10 @@ static u32 make(const Form &f, u32 at) {
     return w;
 }
 
+static bool numbers;  // NUMBERS=1: nothing that isn't one, nor infinity (a PC gives what isn't a number another sign than the reference, by which way it's come to)
 static double value() {
-    const u32 kind = rnd(16);
+    u32 kind = rnd(16);
+    if (numbers && (kind == 3 || kind == 4)) kind = 15;
     switch (calls && kind > 11 && kind < 15 ? 15 : kind) {
         case 12: return std::bit_cast<double>((u64)rnd(2) << 63 | (u64)rnd(0x800000) << 29);  // a float too small for a normal one, loaded
         case 13: return (double)(float)((s32)rnd() * 1e-28);  // (these make such results)
@@ -225,7 +229,11 @@ static bool passed(u8 *m) {
 int main(int argc, char **argv) {
     const u32 rounds = argc > 1 ? atoi(argv[1]) : 2000, first = argc > 2 ? atoi(argv[2]) : 1;
     const char *only = argc > 3 ? argv[3] : nullptr;
-    few = getenv("FEW");
+    few = getenv("FEW"), numbers = getenv("NUMBERS");
+    // the estimates' lines, all of them, are those of the consoles' chip
+    u32 lines = 2166136261u;
+    for (const auto &t : {k_estimates.ones, k_estimates.roots}) for (u32 k = 0; k < 32; k++) lines = (lines ^ t[k]) * 16777619;
+    if (lines != 0x6702BE16) return printf("the estimates aren't the chip's: %08x\n", lines), 1;
     // each side's physical memory, its two ends joined: the translated code adds an offset after the mask, which only a random address can
     // tell
     constexpr u64 GB = 1u << 30, EDGE = 1 << 20;
@@ -247,7 +255,11 @@ int main(int argc, char **argv) {
         for (u64 a = 0; a < 4 * GB; a += 2ull << HW_BIT) mmap(m + a, 1ull << HW_BIT, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, files[1], a % GB);
         struct sigaction act {};
         act.sa_flags = SA_SIGINFO, act.sa_sigaction = [](int, siginfo_t *, void *c) {
+#ifdef __x86_64__
+            auto &pc = ((ucontext_t *)c)->uc_mcontext.gregs[REG_RIP];
+#else
             auto &pc = ((ucontext_t *)c)->uc_mcontext.pc;
+#endif
             if (const u64 to = code_fault(k, pc)) { pc = to; return; }
             printf("a fault at %llx, seed %u:\n", (unsigned long long)pc, seed0);
             for (u32 w : text) printf(" %08x", w);
@@ -266,6 +278,8 @@ int main(int argc, char **argv) {
     code_init(k, code, code, CAP);
     const u32 fixed = k.size;
     k.paged = paged = getenv("PAGED");
+    const bool by_pieces = getenv("PIECES");  // (and begun anywhere, by who has anything in the registers)
+    u32 doors = 0;
     static u8 area[0x14000], after[0x14000];
     std::map<std::string, u32> bad;
     static Cpu init, x, y;
@@ -286,6 +300,10 @@ int main(int argc, char **argv) {
             if (rnd(4) < rows) text[j] = ops[rnd(5)] << 26 | rnd(32) << 21 | to << 16 | 0x8000;
             else if (!rnd(12)) text[j] = 15u << 26 | to << 21 | 0xCC01;
         }
+        // pairs written there too, as numbers of any kind: by the very address, or by two registers
+        const u32 door = seed0 % 7 == 3 ? 14 + rnd(18) : 0;
+        for (u32 j = 0; door && j < LEN; j++) if (rnd(2))
+            text[j] = rnd(3) ? 60u << 26 | rnd(32) << 21 | door << 16 | rnd(16) << 12 | (rnd(4) ? 0 : 4 * rnd(4)) : 4u << 26 | rnd(32) << 21 | door << 11 | rnd(16) << 7 | 7 << 1;
         // a comparison, "equal" joined to one of its other two results as compilers do it, and a jump by that with something in between
         if (seed0 % 3 == 1) {
             const u32 at = rnd(LEN - 5), field = rnd(8), ops[] = {10u << 26, 11u << 26, 31u << 26, 31u << 26 | 32 << 1, 63u << 26, 63u << 26 | 32 << 1};
@@ -293,6 +311,13 @@ int main(int argc, char **argv) {
             text[at] = ops[rnd(6)] | field << 23 | rnd(32) << 16 | rnd(32) << 11;
             text[at + 1] = 19u << 26 | (into | to) << 21 | (into | (other ? 2 : rnd(2))) << 16 | (into | (other ? rnd(2) : 2)) << 11 | 449 << 1;
             text[at + 3] = 16u << 26 | (rnd(2) ? 12 : 4) << 21 | (into | (rnd(3) ? to : rnd(4))) << 16 | (1 + rnd(LEN - at - 4)) << 2;
+        }
+        // a loop that copies, one by one, which is done at once
+        const u32 loop = seed0 % 6 == 5 ? rnd(4) : ~0u, unit = rnd(3), ctr = rnd(2), down = rnd(2), R = 14 + rnd(12);
+        if (loop != ~0u) {
+            const u32 by = (down ? 0 - (1u << unit) : 1u << unit) & 0xFFFF, op = unit == 0 ? 35 : unit == 1 ? 41 : 33, regs[] = {R, R + 1, R + 2, rnd(8) ? 0 : 3 + rnd(8)};
+            text[loop] = op << 26 | regs[3] << 21 | regs[0] << 16 | by, text[loop + 1] = (op + 4) << 26 | regs[3] << 21 | regs[1] << 16 | by;
+            if (ctr) text[loop + 2] = 0x4200FFF8; else text[loop + 2] = 13u << 26 | regs[2] << 21 | regs[2] << 16 | 0xFFFF, text[loop + 3] = 0x4082FFF4;
         }
         // rows of pairs one after another: how far they are tells what kind of numbers they hold, if nothing else does
         if (seed0 % 4 == 2) for (u32 j = 0, by = 2u << rnd(3), at = rnd(64) * 4, gq = rnd(8), base = rnd(32), op = rnd(2) ? 56 : 60; j < LEN; j++)
@@ -315,11 +340,18 @@ int main(int argc, char **argv) {
         for (u32 j = 0; j < 32; j++) init.gpr[j] = ints(), init.fpr[j][0] = value(), init.fpr[j][1] = value();
         for (u32 j = 0; j < 8; j++) init.cr[j] = 1 << rnd(4);
         if (rows && rnd(8)) init.gpr[to] = 0xCC010000;
+        if (door) init.gpr[door] = 0xCC008000;
+        if (loop != ~0u) {
+            const u32 near = rnd(3) ? 0x2000 : 1 + rnd(40);
+            init.gpr[R] = (rnd(2) ? 0x80100000 : 0xC0100000) + 0x3000 + (rnd(0x1000) & (rnd(4) ? ~3u : ~0u)), init.gpr[R + 1] = init.gpr[R] + (rnd(2) ? near : 0 - near) * (rnd(2) ? 4 : 1), init.gpr[R + 2] = 1 + rnd(200);
+        }
         if (dma != ~0u) init.gpr[3] = 0x80100000 + rnd(0x4000) * 4, init.gpr[4] = 0xE0000000 | rnd(0x4000);
         const u32 types[] = {0, 4, 5, 6, 7};
-        for (u32 j = 1; j < 8; j++) init.gqr[j] = (types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8) << 16 | types[rnd(5)] | (rnd(3) ? rnd(64) : 0) << 8;
+        const auto scale = [&] { return rnd(3) ? rnd(3) ? rnd(64) : 60 + rnd(4) : 0; };  // (those that go to the left a few places have their own way)
+        for (u32 j = 1; j < 8; j++) init.gqr[j] = (types[rnd(5)] | scale() << 8) << 16 | types[rnd(5)] | scale() << 8;
         init.plain_call = rnd(2), init.spr[SPR_HID0] = rnd(), init.srr0 = TEXT + 4 * back_to, init.srr1 = 0x3000 | rnd(4);
-        init.ca = rnd(2), init.so = !rnd(4), init.ctr = 1 + rnd(3), init.lr = rnd(), init.pc = TEXT, init.cycles = 1000, init.mem = mem, init.pages = k.pages, init.code = code, init.ring = init.ring_at = k.ring;
+        init.ca = rnd(2), init.so = !rnd(4), init.ctr = 1 + rnd(loop != ~0u && ctr ? 200 : 3), init.lr = rnd(), init.pc = TEXT, init.cycles = 1000, init.mem = mem, init.pages = k.pages, init.code = code, init.ring = init.ring_at = k.ring;
+        if (by_pieces && rnd(2)) init.pc = TEXT + 4 * rnd(LEN);
         init.read = hw_read, init.write = hw_write, init.rare = ppc_rare, init.xer_count = rnd(9), init.msr = 0x3000, init.spr[25] = paged;
         for (u32 j = 0; j < sizeof area; j += 4) { const u32 v = rnd() | (calls ? 0x8000 : 0); memcpy(area + j, &v, 4); }
         if (show) for (u32 j = 0; j < 32; j++) printf("%sr%u %08x%s", j % 8 ? "  " : "", j, init.gpr[j], j % 8 == 7 ? "\n" : "");
@@ -345,9 +377,11 @@ int main(int argc, char **argv) {
         for (u32 j = 0; j < std::size(text); j++) put32(mem + (TEXT & PHYS) + 4 * j, text[j]);
         k.size = fixed, k.floats0 = seed0 & 1, k.units.clear(), k.in_page.clear(), k.sites.clear();
         for (u32 j = 1; j < 8; j++) k.usual[j] = {rnd(4) ? init.gqr[j] : rnd(2) ? 0 : init.gqr[rnd(8)], ~0u};  // (nearly always so)
+        for (u32 j = 1; j < 8; j++) for (const bool load : {false, true}) k.kinds[j][load][init.gqr[j] >> (load ? 16 : 0) & 7] = rnd(3);
         k.varies = rnd() & rnd();
         if (u32 *const p = k.pages[page_of(TEXT)]; p != k.none) for (u32 j = 0; j < std::size(text); j++) p[(TEXT >> 2 & 1023) + j] = 0;  // (the last run's places)
-        if (!translate(k, mem, TEXT, TEXT + sizeof text, {TEXT})) return 1;
+        k.waiting.clear(), k.ahead.clear();
+        if (by_pieces ? !translate_from(k, mem, TEXT) : !translate(k, mem, TEXT, TEXT + sizeof text, {TEXT})) return 1;
         y = init, y.mem = its, stopped = false, hw_log = 0, y.wgp = fifo[1];
         if (getenv("DUMP")) { FILE *o = fopen(getenv("DUMP"), "wb"); fwrite(code, 1, k.size, o), fclose(o), printf("enter at %x, the run at %x, %x bytes; back to %u; parts %u\n", k.enter, fixed, k.size, back_to, seed0 >> 1 & 1); for (u32 w : text) printf(" %08x", w); puts(""), fflush(stdout); }
         // left at times, as a slice's end does, and gone on with where it was; MSR_FP off meanwhile, at times
@@ -357,7 +391,8 @@ int main(int argc, char **argv) {
             else if (y.cycles < 0) y.cycles = 1000;
             if (!code_at(k, y.pc) && !translate_from(k, mem, y.pc)) return printf("nothing at %08x, seed %u\n", y.pc, seed0), 1;
             code_run(k, y);
-            if (y.trap) y.trap = 0, y.msr |= MSR_FP;
+            if (y.trap == 2) { if (y.trap = 0; !translate_apart(k, mem, y.pc)) return 1; doors++; }
+            else if (y.trap) y.trap = 0, y.msr |= MSR_FP;
             else if (parts && !stopped && rnd(2)) y.msr &= ~MSR_FP;
         }
         bool same_mem = !memcmp(after, mem + 0x100000 - 0x2000, sizeof area);
@@ -382,9 +417,12 @@ int main(int argc, char **argv) {
             for (u32 h = 0; h < 2; h++) if (!same(x.fpr[j][h], y.fpr[j][h])) printf("  f%u.%u: %.17g, translated %.17g (was %.17g)\n", j, h, x.fpr[j][h], y.fpr[j][h], init.fpr[j][h]);
         }
         for (u32 j = 0; j < 8; j++) if (x.cr[j] != y.cr[j]) printf("  cr%u: %x, translated %x\n", j, x.cr[j], y.cr[j]);
+        if (filled != in_fifo(&y)) printf("  %u bytes in the list, translated %u\n", filled, in_fifo(&y));
+        for (u32 j = 0; j < filled; j += 4) if (memcmp(fifo[0] + j, fifo[1] + j, 4)) printf("  the list's %u: %08x, translated %08x\n", j, be32(fifo[0] + j), be32(fifo[1] + j));
         if (x.ca != y.ca || x.so != y.so || x.ctr != y.ctr || x.lr != y.lr || x.pc != y.pc) printf("  ca %u %u so %u %u ctr %x %x lr %x %x pc %x %x\n", x.ca, y.ca, x.so, y.so, x.ctr, y.ctr, x.lr, y.lr, x.pc, y.pc);
     }
     printf("%u rounds of %u instructions, %u wrong, %u left out, %u last digits\n", rounds, LEN, failures, left_out, digits);
+    if (by_pieces) printf("%u came with other numbers\n", doors);
     std::multimap<u32, std::string, std::greater<u32>> top;
     for (auto &b : bad) top.insert({b.second, b.first});
     u32 n = 0;

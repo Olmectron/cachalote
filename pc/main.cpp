@@ -37,6 +37,7 @@
 #include "../src/front/stage.h"
 #include "../src/icon/cover.h"
 #include "../src/icon/package.h"
+#include "../tests/curl_net.h"
 #include "../src/input/feel.h"
 #include "../src/input/jpeg_enc.h"
 #include "../src/input/mic.h"
@@ -49,7 +50,12 @@
 #include "../src/mods/codes.h"
 #include "../src/mods/textures.h"
 #include "../src/input/link.h"
+#include "../src/net/report.h"
+#include "../src/net/shelf.h"
 #include "../src/net/together.h"
+#include "../n64/deck.h"
+#include "../n64/gb.h"
+#include "../n64/gfx.h"
 
 static FILE *g_log = stderr;
 void log_line(const char *f, ...) { va_list a; va_start(a, f), vfprintf(g_log, f, a), va_end(a); }
@@ -57,7 +63,12 @@ void log_line(const char *f, ...) { va_list a; va_start(a, f), vfprintf(g_log, f
 // What has no memory has some that means nothing at its physical addresses, for whoever follows a wrong pointer there. (NOFAULTS: the other way)
 static bool g_faults;
 static Code *g_code;
-#ifdef __aarch64__
+#ifdef __x86_64__
+static u64 &where(void *c) { return (u64 &)((ucontext_t *)c)->uc_mcontext.gregs[REG_RIP]; }
+#else
+static u64 &where(void *c) { return (u64 &)((ucontext_t *)c)->uc_mcontext.pc; }
+#endif
+static int g_memory = -1;
 static u8 *memory_everywhere() {
     constexpr u64 MB = 1 << 20, GB = 1 << 30, MEM1 = 32 * MB, MEM2 = 64 * MB, LOCKED = 0x4000, NOTHING = 32 * MB, SIZE = MEM1 + MEM2 + NOTHING + LOCKED;
     const int fd = memfd_create("memory", 0);
@@ -67,21 +78,22 @@ static u8 *memory_everywhere() {
     for (u64 a : {0ull, 0x80000000ull, 0xC0000000ull}) map(a, 0, MEM1), map(a + 0x10000000, MEM1, MEM2);
     for (u64 a : {0x20000000ull, 0xE0000000ull}) map(a, MEM1 + MEM2 + NOTHING, LOCKED);
     for (u64 a = MEM1; a < 0x20000000; a += NOTHING) if (a < 0x08000000 || a >= 0x14000000) map(a, MEM1 + MEM2, NOTHING);
-    close(fd);
+    g_memory = fd;
     struct sigaction act {};
     act.sa_flags = SA_SIGINFO, act.sa_sigaction = [](int, siginfo_t *, void *c) {
-        auto &pc = ((ucontext_t *)c)->uc_mcontext.pc;
+        u64 &pc = where(c);
         if (const u64 to = g_code ? code_fault(*g_code, pc) : 0) pc = to;
         else signal(SIGSEGV, SIG_DFL);  // (and it comes again)
     };
     sigaction(SIGSEGV, &act, nullptr), g_faults = true;
     return m;
 }
-#endif
+static u8 *g_at;
+void plat_window() {
+    if (g_memory >= 0 && mmap(g_at + WINDOW, 32 << 20, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, g_memory, 32 << 20) == MAP_FAILED) perror("memory"), exit(1);
+}
 u8 *plat_memory() {
-#ifdef __aarch64__
-    if (!getenv("NOFAULTS")) if (u8 *m = memory_everywhere()) return m;
-#endif
+    if (!getenv("NOFAULTS")) if (u8 *m = memory_everywhere()) return g_at = m;
     void *m = mmap(nullptr, 0x40000000 + (2 << 20), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED || mprotect(m, 0x20004000 + (2 << 20), PROT_READ | PROT_WRITE)) perror("memory"), exit(1);  // (what nothing answers is seen)
 #ifdef __aarch64__
@@ -106,6 +118,12 @@ void plat_joy_starts() {}
 void plat_share_starts() {}
 void plat_link_starts(bool) {}
 void plat_pause() { std::this_thread::yield(); }
+#ifdef __aarch64__  // (the other PC's translator has its own)
+namespace n64 {
+void code_memory(u8 *&rw, u8 *&rx, u32 &cap) { cap = 64 << 20, rw = rx = (u8 *)mmap(nullptr, cap, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); }
+void code_flush(u8 *, u8 *rx, u32 n) { __builtin___clear_cache((char *)rx, (char *)rx + n); }
+}
+#endif
 void plat_code_memory(Code &k) {
     constexpr u32 CAP = 256u << 20;
     if (!k.rx) k.rx = k.rw = (u8 *)mmap(nullptr, CAP, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -266,13 +284,24 @@ struct NetFolder final : icon::Net {
         FILE *f = fopen((folder + "/" + host + path).c_str(), "rb");
         printf("[net] %s%s: %d\n", host.c_str(), path.c_str(), f ? 200 : 404);
         if (!f) return 404;
-        body.resize(4 << 20), body.resize(fread(body.data(), 1, body.size(), f)), fclose(f);
+        body.resize(32 << 20), body.resize(fread(body.data(), 1, body.size(), f)), fclose(f);
         return 200;
     }
 };
 static void pretend_home(FrontHost &h, const std::string &out) {
     static std::set<u64> there;
     const std::string home = h.home;
+    report::after(home);
+    // (SELF: the file that's changed for another version's. NET=curl: the internet there is, and not that folder)
+    if (const char *self = getenv("SELF")) h.self = self, h.console = "switch", h.now = [] { return (s64)time(nullptr); };
+    if (const char *a = getenv("ADDRESS")) h.address = [a] { return std::string(a); };
+    h.net = [=]() -> std::unique_ptr<icon::Net> {
+        if (const char *n = getenv("NET"); n && !strcmp(n, "curl")) return std::make_unique<CurlNet>();
+        if (access((home + "/net").c_str(), R_OK)) return nullptr;
+        auto n = std::make_unique<NetFolder>();
+        n->folder = home + "/net";
+        return n;
+    };
     if (access((home + "/keys.txt").c_str(), R_OK)) return;
     h.icon_there = [](u64 id) { return there.count(id) > 0; }, h.take_icon = [](u64 id, std::string &) { return there.erase(id) > 0; };
     h.put_icon = [=](const icon::Shortcut &s, const std::vector<u32> &picture, std::string &why) {
@@ -292,12 +321,6 @@ static void pretend_home(FrontHost &h, const std::string &out) {
         if (all.empty()) { name += ", mine"; return; }
         const size_t e = std::min(all.find('|'), all.size());
         name = all.substr(0, e), all.erase(0, e + 1);
-    };
-    h.net = [=]() -> std::unique_ptr<icon::Net> {
-        if (access((home + "/net").c_str(), R_OK)) return nullptr;
-        auto n = std::make_unique<NetFolder>();
-        n->folder = home + "/net";
-        return n;
     };
 }
 // All that comes before a game, as the console has it
@@ -351,6 +374,9 @@ static int usage() {
          "  --disc FILE        a disc in the drive of a program that isn't on it\n"
          "  --key FILE         the Wii's common key, 16 bytes, from your own console\n"
          "  --saves FOLDER     memory cards\n"
+         "  --pak K P          what's plugged in the Nintendo 64's controller K, from 0: both (a Rumble Pak and a Controller Pak), rumble, memory, none\n"
+         "  --lent K G S       or a Transfer Pak with what another program lends (tests/lender.cpp): the game number G there, and its save number S (-1: a new one)\n"
+         "  --gameboy K G S    or a Transfer Pak, with the Game Boy's game G and its save S\n"
          "  --then FILE        the disc there is when a program asks for another\n"
          "  --wav FILE         the sound\n"
          "  --scale N          the frame buffer's size (1); 1.5, 2.25 and other quarters too\n"
@@ -387,7 +413,8 @@ static int usage() {
 }
 
 int main(int argc, char **argv) {
-    std::string file, out = "shot", disc_file, then, key = "common-key.bin", wav, home;
+    int lent_to = -1, lent_game = 0, lent_save = 0;
+    std::string paks[4], gameboy[4], gameboy_save[4], file, out = "shot", disc_file, then, key = "common-key.bin", wav, home;
     bool dump = false;
     double times = 1;
     std::vector<std::pair<u32, u32>> film;
@@ -398,7 +425,7 @@ int main(int argc, char **argv) {
     FILE *work = nullptr, *feels = nullptr;
     std::string unplug;
     u32 frames = 300, size = 4, hash = 0, quarters = 0, slanted = 1;
-    u32 record_at = 0, trace_at = 0, gba = 0, own = 0, layout = 0;
+    u32 record_at = 0, trace_at = 0, trace_for = 2, gba = 0, own = 0, layout = 0;
     bool mirror = false;
     std::string cartridge, letters;
     std::vector<std::pair<Press, u32>> advances;  // what's held, and on which port
@@ -410,7 +437,7 @@ int main(int argc, char **argv) {
     auto due = std::chrono::steady_clock::now();
     bool banner = false, icon = false;
     std::string front, front_keys, filter, beside;
-    bool remote = false, apart = false, linked = false, between = false, hurry = false, widen = false;
+    bool remote = false, apart = false, aside = false, linked = false, between = false, hurry = false, widen = false;
     controls::Kind kind = controls::KINDS;
     std::set<u32> records;
     std::string play;
@@ -422,9 +449,6 @@ int main(int argc, char **argv) {
     host.clock = 1700000000;  // (always the same, so that two runs are)
     static const std::map<std::string, u32> names{{"ra", 0x100000}, {"rb", 0x200000}, {"r1", 0x400000}, {"r2", 0x800000}, {"plus", 0x1000000}, {"home", 0x2000000}, {"pl", 0x4000000}, {"pr", 0x8000000}, {"pd", 0x10000000}, {"pu", 0x20000000}, {"swing", 0x40000000}, {"joy", 0x80000000}, {"sl", 0x10000}, {"sr", 0x20000}, {"sd", 0x40000}, {"su", 0x80000}, {"a", Pad::A}, {"b", Pad::B}, {"x", Pad::X}, {"y", Pad::Y}, {"z", Pad::Z}, {"start", Pad::START}, {"up", Pad::UP},
                                                   {"down", Pad::DOWN}, {"left", Pad::LEFT}, {"right", Pad::RIGHT}, {"l", Pad::L}, {"r", Pad::R}};
-#ifndef __aarch64__
-    reference = true;  // (the translator makes AArch64 code)
-#endif
     for (int k = 1; k < argc; k++) {
         const std::string a = argv[k];
         auto next = [&]() -> std::string { if (k + 1 >= argc) exit(usage()); return argv[++k]; };
@@ -448,6 +472,9 @@ int main(int argc, char **argv) {
         else if (a == "--then") then = next();  // the disc there is when a program asks for another
         else if (a == "--key") key = next();
         else if (a == "--saves") host.saves = next();
+        else if (a == "--pak") { const int k = std::stoi(next()) & 3; paks[k] = next(); }
+        else if (a == "--lent") { lent_to = std::stoi(next()) & 3, lent_game = std::stoi(next()), lent_save = std::stoi(next()); }
+        else if (a == "--gameboy") { const int k = std::stoi(next()) & 3; gameboy[k] = next(), gameboy_save[k] = next(); }
         else if (a == "--dump") dump = true;
         else if (a == "--home") home = next();  // where its cheats and its textures are, in Dolphin's folders
         else if (a == "--wav") wav = next();
@@ -465,9 +492,10 @@ int main(int argc, char **argv) {
         else if (a == "--hash") hash = std::stoul(next());
         else if (a == "--work") work = fopen(next().c_str(), "w");
         else if (a == "--record") { const std::string v = next(); for (size_t p = 0; p < v.size(); p = std::min(v.find(',', p), v.size() - 1) + 1) records.insert(std::stoul(v.substr(p))); }
-        else if (a == "--trace") trace_at = std::stoul(next());
+        else if (a == "--trace") { const std::string v = next(); trace_at = std::stoul(v); if (const size_t p = v.find('+'); p + 1) trace_for = std::stoul(v.substr(p + 1)); }  // FIELD[+HOW MANY]
         else if (a == "--play") play = next();
         else if (a == "--no-gl") gl = false;
+        else if (a == "--quick") g_quick_colors = true;  // (colors as the consoles' programs have them)
         else if (a == "--front") front = next();  // (before --keys)
         else if (a == "--filter") filter = next();
         else if (a == "--around") beside = next();
@@ -497,6 +525,7 @@ int main(int argc, char **argv) {
             for (u32 j = 0; j < controls::KINDS; j++) if (k == controls::k_kind_keys[j]) kind = (controls::Kind)j;
         }
         else if (a == "--apart") apart = true;
+        else if (a == "--aside") aside = true;  // large parts of the program are translated on a thread of their own, as on a console
         else if (a == "--gba") gba = std::stoul(next());
         else if (a == "--own") own = std::stoul(next()), W = 1920, H = 1080;
         else if (a == "--plug") {
@@ -554,7 +583,7 @@ int main(int argc, char **argv) {
                 o.controls.kind[0] = atoi(g);
             }
             const int asked = Front::settings(h, o, "play.iso", wii, true, "The game's name", [&](const u32 *over) { if (over) h.r->note((const u8 *)over, 1280, 720, true); picture(s, p, rgb.data()); }, {}, false,
-                {language::offered(wii ? language::WII : language::GAMECUBE, 'P'), (int)language::nearest(language::console, ~0u), wii ? 1 : -1});
+                {language::offered(wii ? language::WII : language::GAMECUBE, 'P'), true, (int)language::nearest(language::console, ~0u), wii ? 1 : -1});
             return printf("asked: %d\n", asked), h.tell(), fflush(stdout), _exit(0), 0;
         }
 #endif
@@ -571,8 +600,9 @@ int main(int argc, char **argv) {
     char magic[4]{};
     in.read(magic, 4);
     const bool program = file.size() > 4 && (!strcasecmp(file.c_str() + file.size() - 4, ".dol") || !strcasecmp(file.c_str() + file.size() - 4, ".elf"));
+    const bool cartridge_game = n64::named_as_rom(file);
     std::unique_ptr<Disc> disc;
-    if (!program) disc_file = file;
+    if (!program && !cartridge_game) disc_file = file;
     if (!disc_file.empty()) {
         std::string why;
         if (!(disc = open_disc(disc_file, key, why))) return printf("%s: %s\n", disc_file.c_str(), why.c_str()), 1;
@@ -601,7 +631,7 @@ int main(int argc, char **argv) {
     signal(SIGALRM, [](int) { g_system->quit = true; });
     s.reference = reference, s.disc = disc.get(), s.widen = widen, s.speak(together && !cable ? together->setup().language : language::nearest(language::console, s.languages()));
     if (gl) s.gx->render = start_renderer(size, apart);
-    s.feeder->reader.background = s.mixer.background = apart, s.gx->share.helper(apart), s.chip_waits = !apart;
+    s.aside.background = aside, s.feeder->reader.background = s.mixer.background = apart, s.gx->share.helper(apart), s.chip_waits = !apart;
     auto plan = [&] {
         JoyPlan p;
         p.wireless = false;
@@ -616,10 +646,12 @@ int main(int argc, char **argv) {
     if (!letters.empty()) { if (FILE *f = fopen(letters.c_str(), "rb")) ui::g_font = fread(font.data(), 2, font.size(), f) == font.size() ? font.data() : nullptr, fclose(f); }
     std::unique_ptr<Link> other(linked ? new_link(false) : nullptr);
     if (gl && times != 1) s.gx->render->wants = [times, shown = 0u](u32 n) mutable { return shown += !n, Wish{(shown + n) * times, (float)times, times == std::floor(times)}; };
+#ifndef NO_GL
     if (gl && !film.empty()) g_seen = [&, at = 0u, n = 0u]() mutable {
         n = std::exchange(at, s.frames) == s.frames ? n + 1 : 0;
         if (filmed(at, 0)) png(out + "-" + std::to_string(at) + "-" + std::to_string(n) + ".png", g_rgb, W, H);
     };
+#endif
     if (gl) s.gx->render->timeless = true, s.gx->render->between = between, s.gx->render->hurry = hurry, s.gx->render->widen = widen, s.gx->render->sized(0, quarters), s.gx->render->slanted(slanted);
     if (gl && other) s.gx->render->share(other.get());
     static controls::Player who;
@@ -673,12 +705,14 @@ int main(int argc, char **argv) {
         p.z = held & Pad::Z, p.c = held & Pad::Y;
     };
     const char *const ahead = getenv("AHEAD");  // (pieces of code translated in each field before they're needed, as a console does with the time it has left)
+    const u32 tell_from = getenv("TELL64") ? atoi(getenv("TELL64")) : ~0u, tell_what = getenv("TELL64") && strchr(getenv("TELL64"), ':') ? atoi(strchr(getenv("TELL64"), ':') + 1) : 1, tell_for = getenv("TELL64") && strchr(getenv("TELL64"), '+') ? atoi(strchr(getenv("TELL64"), '+') + 1) : 3;
     host.present = [&](const Picture &p) {
+        n64::g_tell = s.frames >= tell_from && s.frames < tell_from + tell_for ? tell_what : 0;  // (TELL64=FIELD:WHAT+HOW MANY)
         for (int n = ahead ? atoi(ahead) : 0; n > 0 && s.translate_more(); n--) ;
         if (spoil && s.frames == spoil) s.mem[0x1000] ^= 1;
         if (together) if (const std::string t = together->said(); !t.empty()) printf("field %u: %s\n", s.frames, t.c_str());
         if (trace_at && s.frames == trace_at) s.reference = true, s.trace = fopen((out + ".calls").c_str(), "w");
-        if (trace_at && s.frames == trace_at + 2) fclose(s.trace), s.trace = nullptr, s.quit = true;
+        if (trace_at && s.frames == trace_at + trace_for) fclose(s.trace), s.trace = nullptr, s.quit = true;
         auto record = [&] { return out + "-" + std::to_string(record_at) + ".gx"; };
         for (u32 from = 0, to = 0; !unplug.empty() && sscanf(unplug.c_str(), "%u-%u", &from, &to) == 2 && (s.frames == from || s.frames == to);) { s.plug_in(s.frames == to); break; }
         if (pace) std::this_thread::sleep_until(due = std::max(due + std::chrono::microseconds(16683), std::chrono::steady_clock::now() - std::chrono::milliseconds(50)));
@@ -733,7 +767,32 @@ int main(int argc, char **argv) {
     }
     host.home = home;
     s.host = host, s.host.letters = ui::g_font;
-    if (program) {
+    if (cartridge_game) {
+        n64::Rom r;
+        std::string why;
+        if (!n64::open_rom(file, r, why)) return puts(why.c_str()), 1;
+        auto d = std::make_unique<n64::Deck>(s);
+        d->m.reference = reference;
+        if (!d->start(std::move(r), host.saves)) return 1;
+        n64::GbCart::written = shelf::written;
+        if (lent_to >= 0) {  // (the first console that lends)
+            shelf::open(host.saves.empty() ? "." : host.saves, false);
+            const double began = seconds();
+            for (shelf::State was = shelf::OFF;; usleep(20000)) {
+                const shelf::Seen n = shelf::seen();
+                if (n.state != was) printf("lent: state %d; %s\n", was = n.state, n.said.c_str());
+                if (n.state == shelf::LOOKING && !n.rooms.empty()) shelf::go(0), usleep(100000);
+                if (n.taken) { gameboy[lent_to] = n.game, gameboy_save[lent_to] = n.save; break; }
+                if (n.state == shelf::READY) shelf::take(lent_game, lent_save), usleep(100000);
+                if (seconds() - began > 20) return puts("nobody lends"), 1;
+            }
+        }
+        for (u32 k = 0; k < 4; k++) {
+            const n64::Pak is = !gameboy[k].empty() ? n64::Pak::TRANSFER : paks[k] == "rumble" ? n64::Pak::RUMBLE : paks[k] == "memory" ? n64::Pak::MEMORY : paks[k] == "none" ? n64::Pak::NONE : n64::Pak::BOTH;
+            d->plug(k, is, gameboy[k], gameboy_save[k], "");
+        }
+        s.other = std::move(d);
+    } else if (program) {
         std::ifstream f(file, std::ios::binary);
         std::vector<u8> d((std::istreambuf_iterator<char>(f)), {});
         s.boot_state();
@@ -760,11 +819,12 @@ int main(int argc, char **argv) {
         }
     }
     const double t2 = seconds();
+    if (lent_to >= 0) { s.other.reset(), shelf::close(); }
     if (together) printf("%s\n", together->log().c_str()), s.same = nullptr, together.reset();
     if (s.gx_now().tellings != s.feeder->tellings) printf("BAD: the feeder walked past %u tellings, the reader %u\n", s.feeder->tellings, s.gx->tellings);
     if (getenv("STATE")) {
         s.tell_state();
-        if (const char *d = getenv("DUMP")) { FILE *f = fopen(d, "wb"); fwrite(s.mem, 1, 0x01800000, f); if (s.wii) fwrite(s.mem + 0x10000000, 1, 0x04000000, f); fclose(f); }
+        if (const char *d = getenv("DUMP")) { FILE *f = fopen(d, "wb"); fwrite(s.mem, 1, 0x01800000, f); if (s.wii || s.cpu.window) fwrite(s.mem + 0x10000000, 1, s.wii ? 0x04000000 : 0x02000000, f); fclose(f); }
         s.tell_slow();
     }
     if (work) fclose(work);

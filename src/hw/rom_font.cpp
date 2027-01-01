@@ -87,7 +87,10 @@ void letter(const u16 *letters, u32 code, u16 *to) {
     case EURO: to[4] |= 0xFC00, to[5] |= 0xFC00, to[8] |= 0xFC00, to[9] |= 0xFC00; break;
     default: {
         static const u8 marks[][3] = {{0x0E, 0x1C, 0x38}, {0x70, 0x38, 0x1C}, {0x18, 0x3C, 0x66}, {0x76, 0xDC, 0}, {0x66, 0x66, 0}, {0x66, 0x3C, 0x18}};
-        if (m.from >= 'A' && m.from <= 'Z') for (u32 y = 0; y < 16; y++) to[y] = y < 4 || y > 14 ? 0 : g[(y - 4) * 14 / 11];
+        if (m.from >= 'A' && m.from <= 'Z') {
+            static const u8 rows[] = {0, 1, 2, 4, 6, 7, 8, 10, 11, 12, 13};  // (both of each bar's)
+            for (u32 y = 0; y < 16; y++) to[y] = y < 4 || y > 14 ? 0 : g[rows[y - 4]];
+        }
         else std::fill(to, to + 4, 0);  // (an i's dot)
         const s32 at = (s32)middle - 4;
         for (u32 y = 0; y < 3; y++) to[y] |= at > 0 ? marks[m.mark - 1][y] << 8 >> at : marks[m.mark - 1][y] << 8 << -at;
@@ -96,6 +99,8 @@ void letter(const u16 *letters, u32 code, u16 *to) {
 }
 }  // namespace
 
+// The chip's letters are narrow for their cells of 24, a small one some 12 wide: programs that write their stories' words with them count on a line of forty
+// having room on the screen. So these are as wide as they're in cells of 16, and a bit taller than there.
 // Most programs take a letter from its cell's left side on, as wide as it says it is. Some add half that width first, and then what their own cells of 16
 // have to spare, half on each side: 8 points in all, whatever the letter. For those each one is 9 from the left, and no more than 14 wide
 std::vector<u8> rom_font(const u16 *letters, bool further) {
@@ -111,13 +116,32 @@ std::vector<u8> rom_font(const u16 *letters, bool further) {
         u32 all = 0;
         for (u32 j = 0; j < 16; j++) all |= g[j];
         const s32 left = all ? __builtin_clz(all << 16) : 0, right = all ? 16 - __builtin_ctz(all) : 6;
-        // 3 points for each 2 of the letter's, looked at in 16 places each
-        const s32 from = further ? 9 : 0, wide = std::min((right - left) * 3 / 2, further ? 14 : 24);
-        f[0x30 + k] = std::min<s32>(k_cell, wide + 3 - further);
-        const auto lit = [&](s32 x, u32 y) { return x >= left && x < right ? g[y] >> (15 - x) & 1 : 0; };
-        for (u32 y = 0; y < k_cell; y++) for (s32 x = from; x < std::min<s32>(k_cell, from + wide); x++) {
+        // Each point is looked at in 16 places. There it's lit if half of what's near is: its corners come out round and its steps
+        // slanted, while straight sides stay where they are (theirs are letters of 8 by 8, and a program may write large with them). What's made with
+        // single points, as an accent, would be lost so: for that it's what's nearer
+        constexpr s32 fine = 6, most = 16 * fine, rim = 7;
+        static u16 sums[2][most + 2 * rim + 1][most + 2 * rim + 1];  // (of all above and to the left; there's nothing for `rim` places around)
+        u16 single[16];
+        for (u32 j = 0; j < 16; j++) {
+            const u16 both = g[j] & g[j ^ 1];
+            single[j] = g[j] & ~((both & both << 1 & 0xAAAA) * 3 >> 1);
+        }
+        for (s32 w = 0; w < 2; w++) for (s32 y = 0; y < most + 2 * rim; y++) for (s32 x = 0, row = 0; x < most + 2 * rim; x++) {
+            const s32 i = x - rim, j = y - rim;
+            row += i >= 0 && j >= 0 && i < most && j < most && (w ? single : g)[j / fine] >> (15 - i / fine) & 1, sums[w][y + 1][x + 1] = sums[w][y][x + 1] + row;
+        }
+        const s32 from = further ? 9 : 0, wide = std::min(right - left, further ? 14 : 16);
+        f[0x30 + k] = wide + 2;
+        const auto half = [&](s32 w, s32 near, s32 x, s32 y) {
+            const auto &sum = sums[w];
+            const s32 side = 2 * near + 1;
+            x += rim - near, y += rim - near;
+            return sum[y + side][x + side] - sum[y][x + side] - sum[y + side][x] + sum[y][x] > side * side / 2;
+        };
+        const auto lit = [&](s32 x, s32 y) { return y >= 0 && y < most && x >= left * fine && x < right * fine && (half(0, rim, x, y) || half(1, 2, x, y)); };
+        for (u32 y = 0; y < k_cell; y++) for (s32 x = from; x < from + wide; x++) {
             u32 in = 0;
-            for (u32 s = 0; s < 16; s++) in += lit(left + (8 * (x - from) + 2 * (s & 3) + 1) * (right - left) / (8 * wide), (8 * y + 2 * (s >> 2) + 1) / 12);
+            for (s32 s = 0; s < 16; s++) in += lit(left * fine + (8 * (x - from) + 2 * (s & 3) + 1) * (right - left) * fine / (8 * wide), (8 * ((s32)y - 3) + 2 * (s >> 2) + 1) * fine / 10);
             const u32 px = k % k_across * k_cell + x, py = k / k_across * k_cell + y;
             // tiles of 8 by 8
             const u32 at = (py / 8 * (k_side / 8) + px / 8) * 64 + py % 8 * 8 + px % 8;

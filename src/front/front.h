@@ -11,11 +11,15 @@
 #include "games.h"
 #include "host.h"
 
+namespace update { struct Release; }
+struct Updates;
+struct Reports;
 struct Front {
     Front(const Stage &stage, const FrontHost &host);
     ~Front();
     std::string choose();                                    // a game's file, or nothing: the player leaves
     std::unique_ptr<Together> together;                      // who else plays it, if it's with others
+    bool again = false;                                      // there's another version of the program in its place: it's to be started
     std::string name(const std::string &path) const;         // as the list has it
     std::vector<u32> wait(const std::string &path);          // the picture for while it gets ready, 1280x720
     static int settings(const FrontHost &host, Options &o, const std::string &path, bool wii, bool playing, const std::string &title, const std::function<void(const u32 *over)> &show,
@@ -40,6 +44,20 @@ private:
     void go_to(const std::string &path);
     std::string at_now() const { return games.all.empty() ? "" : games.all[at].path; }
     int own_settings();
+    // Its own versions (updates.cpp)
+    std::unique_ptr<Updates> updates;                        // null: they can't be changed here
+    bool version(const update::Release &r, bool came);
+    bool bring_version(const update::Release &r);
+    bool online(const std::string &title, const std::function<std::string(float &part)> &what, const std::function<bool(icon::Net &, std::string &why)> &f, std::string &why);
+    // The logs of games that went wrong (reports.cpp)
+    std::unique_ptr<Reports> reports;
+    void share(const std::string &path);
+    void tell_failed();
+    bool join_account();
+    void logs_rows(ui::Screen &m, int row);
+    void logs_pressed(int row, bool a, int step);
+    void updates_rows(ui::Screen &m, int row);
+    void updates_pressed(int row, bool a, int step);
     // The folders to look for games in, and the places on the network (places.cpp)
     void browse();
     bool change(places::Where &w, bool fresh_one);           // one of those places. True: it's to be kept

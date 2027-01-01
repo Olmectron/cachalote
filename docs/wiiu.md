@@ -133,6 +133,11 @@ seen, and the games tried go on. Who has them, from a console of theirs, may put
   drawn in one picture of two, up to four, and what's on it stays meanwhile. The painter says what a picture takes with it and without (`took`), and the log how it was settled. A picture that's
   begun to be drawn a moment ago, or that the other screen read in the last two seconds, is never left out. In a level of a game drawn by hand, from 43 to 48 pictures a second to 59 or 60. The
   television's come out the same to the last point (`WITHOUT=2` and `WHOLE=3`, on a PC)
+- **dynamic resolution.** The pictures as large as a screen or more are drawn at seven or six eighths of their size, down to half if it's been chosen so, when the chip doesn't reach (`size`, the same
+  `Sizer` as a GameCube's). What's told to the chip in points is made smaller (`View::k`), what's read from 0 to 1 doesn't notice, and the console's screen makes it large again. A picture goes back to its whole
+  size for good, and the log says why, if a program asks how many points it has or reads them one by one, or if it's drawn on along with one that isn't smaller. Where a program asks at what
+  point it is, it's told the one it would be at. One program asks for a picture each two fields whenever one was late, and goes on as fast as it can: what it gives is looked at too (`asks_for`), or its
+  size would be thought right at half the speed. A level of it with 620 drawings went from 47 pictures a second to 58
 - a program may use all of the chip's sixteen places for blocks of numbers, and ours need two: the registers, and what an alpha test compares with. They go wherever that program leaves room
   (`Places`), not always in the same ones: a thing with both came out black on the console
 - a part that's still being compiled holds the picture, for a second in the worst. Not so for what's seen through, over pictures drawn again each time: smoke, sparks, a flash. It's missing until it's
@@ -218,7 +223,7 @@ those places of its own, with a function's arguments and their text, and `FILES=
 or, where nothing gives a program its arguments, the lines of `cachalote/wiiu/test.txt`: `keys=FROM-TO:a,...` by fields, `layout=N`, `fields=N`, names in capitals as those
 a PC reads from its environment (`FRESH=1`: as if no part had ever been compiled; `FLIPS=1` and `LISTS=1`: late pictures at the next field and lists called at the picture's end, as it was once; `PAINT=HASH:EXPRESSION`: that part paints what it has worked out),
 `link=1` for Toronja Link, `reader=FROM-TO` to look for an amiibo in those fields and write to it, `days=N` for a calendar that many ahead, `cores=1` to 3, `sheet=1` for all that's drawn on to be seen in rows, `prof=FIELD` for twenty five seconds of where the time goes, `calls=1` for the system's functions
-most called, `laps=1` for the chip's time by picture drawn on, and `laps=2` by drawing too, with the costliest programs' texts, `tell=1` for the last things the painter was told to be written if the chip stops, `slow=MS` for each
+most called, `smaller=1` or `2` for the dynamic resolution and `eighths=4` to `8` for a size that stays, `laps=1` for the chip's time by picture drawn on, and `laps=2` by drawing too, with the costliest programs' texts, `tell=1` for the last things the painter was told to be written if the chip stops, `slow=MS` for each
 picture that takes more than that, and whose the time was. Its log is
 `cachalote/wiiu/log.txt`, with what each ten seconds were like. `tests/wiiudisc.py` tries the discs' reader with images made up, keys included. `tests/cafe` is a Wii U program of our
 own, made with devkitPro's kit (`build.py`), that asks the system for what few games do, and says of each whether it was as it should: threads and what they wait for, heaps, files and saves

@@ -16,7 +16,7 @@ It takes two keys of your own console, from `/switch/prod.keys`, which **Lockpic
 - The last one you saw of the game
 - Its name, on a card
 - **Yours**: PNG, JPEG or BMP files in `/cachalote/icons`. One named as the game's file goes first
-- With the console on the internet, its covers, from [GameTDB](https://www.gametdb.com). They're only asked for while you look, and all that's sent is the game's code of six letters
+- With the console on the internet, its covers, from [GameTDB](https://www.gametdb.com). They're only asked for while you look, and all that's sent is the game's code of six letters. A Nintendo 64 game's are [Libretro's](https://github.com/libretro-thumbnails), and what's sent is the name of its file
 
 ## Good to know
 

@@ -72,7 +72,7 @@ void System::speak(u32 l) {  // (and the settings' checks right)
     put16(sram, sum), put16(sram + 2, inv);
 }
 System::~System() {
-    joy.reset();
+    joy.reset(), other.reset();
     for (u32 n = 0; n < 2; n++) card_save(n);
     if (ipc) ipc->save_nand(keeper);
     worker.finish(), keeper.finish();
@@ -120,15 +120,34 @@ void System::keep_up() {  // (a field is over)
     const double work = std::min(3.0, (t - s.real) / (field_seconds() * ticks_second()));
     s.real = t;
     if (!host.late || same) return;
+    look_at_ends();
     s.work += (work - s.work) / 32, s.waits += (asked.all - s.asked - s.waits) / 32, s.asked = asked.all, s.fields++;
     if (!s.on) {
         if (s.work < 1.2 || s.waits < 50) s.fields = 0;
         if (s.fields >= 180) s.on = true, cpu.slower = 128, s.fields = 0, LOG("[slower] field %u: %.2f of a field's time for each, with %.0f waits for the chip: the processor is a slower one\n", frames, s.work, s.waits);
     } else if (s.fields >= 20) {
         s.fields = 0;
-        if (s.work > 1.02) cpu.slower = std::min(cpu.slower + 64, 768u);
-        else if (s.work < 0.75) cpu.slower -= std::min(cpu.slower, 64u);
+        if (s.work > 1.15) cpu.slower = std::min(cpu.slower + 64, 768u);
+        else if (s.work > 1) cpu.slower = std::min(cpu.slower + 24, 768u);
+        else if (s.work < 0.9) cpu.slower -= std::min(cpu.slower, s.work < 0.75 ? 64u : 16u);  // (as many pictures as there's time for)
     }
+}
+
+void System::look_at_ends() {  // (a field is over)
+    auto &e = late_end;
+    const double waited = std::exchange(e.waited, 0) / (field_seconds() * ticks_second());
+    e.waits += (waited - e.waits) / 32, e.fields++;
+    if (e.looks && (e.fields == 128 || (e.fields == 48 && e.waits > 1.2 * e.before))) {
+        e.looks = false;
+        if (e.waits < 0.6 * e.before) e.tries = 0;
+        else e.never = ++e.tries > 2;
+        LOG("[ends] field %u: %.2f of a field's time waiting for them, and it was %.2f\n", frames, e.waits, e.before);
+    }
+    if (!e.looks && !e.never && e.fields > (e.tries ? 48 : 128) && pace.work > 1.01 && e.waits > 0.08) e.due = true;
+}
+u64 System::next_field() const {
+    const u32 lines = vi_lines(), last = !(vi[1] & 4) && !(vi[0x36] & 1) && vi_line <= lines / 2 ? lines / 2 : lines;
+    return vi_line_at + (last + 1 - std::min(vi_line, last)) * vi_line_time();
 }
 
 void System::run_until(u64 t) {
@@ -141,7 +160,7 @@ void System::run_until(u64 t) {
                 at[e] = NEVER;
                 switch (e) {
                     case E_VIDEO: video_event(); break;
-                    case E_BEAM: beam_event(false); break;
+                    case E_BEAM: beam_event(); break;
                     case E_SHOW: if (!at_retrace()) show(); break;
                     case E_DEC: dec_pending = true, update_interrupts(); break;
                     case E_AUDIO: audio_event(); break;
@@ -160,12 +179,15 @@ void System::run_until(u64 t) {
                         if (const u64 more = hz() / 50000; joy_port >= 0 && !idle && joy_late < hz() / 1000 && !joy->answers()) { joy_late += more, schedule(E_SERIAL, more); break; }
                         joy_late = 0, serial_done();
                         break;
-                    case E_EXI: exi_interrupts(); break;
+                    case E_EXI:
+                        for (Card &c : cards) if (std::exchange(c.writing, false)) c.interrupt = true;
+                        exi_interrupts();
+                        break;
                     case E_MIC: if (mic->silent = same, mic->on()) mic->full(), exi_interrupts(), schedule(E_MIC, hz() * mic->piece() / mic->rate()); break;
                     case E_SAMPLES: ai_control |= 8, irq(INT_AI, ai_control & 4), ai_schedule(); break;
                     case E_IPC: ipc->event(*this); break;
                     case E_DSP: dsp->event(*this); break;
-                    case E_MIXED: dsp->mixed(*this); break;
+                    case E_MIXED: dsp->mixed_yet(*this); break;
                     case E_REMOTE: ipc->bt_tick(*this); break;
                     case E_USB: ipc->usb_event(*this); break;
                     case E_PE: pe_told(); break;
@@ -182,7 +204,7 @@ void System::run_until(u64 t) {
                 else dec_pending = false, exception(0x900), update_interrupts();
             }
             if (reference) {
-                const u32 inst = be32(ram(cpu.pc));
+                const u32 inst = be32(mem + code_place(cpu.pc));
                 if (!(cpu.msr & MSR_FP) && needs_fp(inst)) { exception(0x800); continue; }
                 if (inst == 0x48000000 && !(cpu.irq & cpu.msr)) { cpu.cycles = -1; break; }  // (waits for an interrupt)
                 cpu.cycles--;
@@ -196,10 +218,10 @@ void System::run_until(u64 t) {
                 continue;
             }
             const u64 t0 = code_at(code, cpu.pc) ? 0 : ticks_now();
-            if (t0 && !is_ram(cpu.pc, 4)) { if (++nowhere > 100) lost = quit = true; exception(0x400); continue; }  // (there's no memory there)
+            if (t0 && !is_ram(cpu.pc, 4) && !(paged(cpu.pc), cpu.window && (cpu.pc ^ WINDOW) >> 25 == 0)) { if (++nowhere > 100) lost = quit = true; exception(0x400); continue; }  // (there's no memory there)
             if (t0 && still.comes_back(*this)) { cpu.cycles = -1; break; }
             if (t0 && (cpu.pc & 0x1FFFFFFF) < 0x100) { LOG("[lost]\n"), tell_state(), lost = quit = true; break; }  // (no code is ever there: a console would stop for good)
-            if (t0 && text_gone && another_program()) { if (mods) mods->run.forget(), mods->run.first(*mods); text_gone = new_tables = code.paged = false, still.let_go(code), still = Still(), translate_all(); }
+            if (t0 && text_gone && another_program()) { if (mods) mods->run.forget(), mods->run.first(*mods); text_gone = new_tables = code.paged = false, cpu.window = nullptr, still.let_go(code), still = Still(), translate_all(); }
             if (new_tables) new_tables = false, translate_all();
             if (!code_at(code, cpu.pc) && !a_module(cpu.pc) && !translate_from(code, mem, cpu.pc)) {
                 LOG("[code] its memory is full: the program is translated again\n");
@@ -208,7 +230,8 @@ void System::run_until(u64 t) {
             }
             if (t0) g_spent.translating += ticks_now() - t0, g_spent.translated++;
             code_run(code, cpu);
-            if (cpu.trap) cpu.trap = 0, exception(0x800);
+            if (const u32 why = std::exchange(cpu.trap, 0); why == 2) { if (!translate_apart(code, mem, cpu.pc)) translate_all(); }
+            else if (why) exception(0x800);
         }
         idle = (cpu.cycles == -1 && !cut) || asked.over, cut = asked.over = false;
         if (behind_since) behind += ticks_now() - behind_since, behind_since = 0;
@@ -241,7 +264,9 @@ bool System::gives_way() {
 }
 
 void System::run_frame() {
+    if (other) return other->field();
     const u32 f = frames;
+    code_settled(code), modules_made();
     behind = 0;
     while ((frames == f || !shown) && !quit) run_until(time() + vi_line_time());
     for (u32 n = 0; n < 2; n++) if (card_not_written[n].exchange(false)) cards[n].dirty = true;
@@ -331,9 +356,9 @@ void System::code_changed(u32 a) {
         const u32 lo = u.lo & PHYS, n = u.hi - u.lo;
         if (a + 32 <= lo || a >= lo + n) continue;
         const u32 from = std::max(a, lo), to = std::min(a + 32, lo + n);
-        if (!memcmp((u8 *)u.words.data() + (from - lo), mem + from, to - from)) continue;
+        if (!memcmp((u8 *)u.words.data() + (from - lo), mem + code_place(u.lo) + (from - lo), to - from)) continue;
         // All that was translated with it goes: blocks go on from one line into the next, and jump to each other without asking
-        if (u.module) modules_lost[u.lo]++, LOG("[code] the module at %08x: %08x changed\n", u.lo, a);
+        if (u.module) module_lost(u.lo, u.module), LOG("[code] the module at %08x: %08x changed\n", u.lo, a);
         else if (n > 1 << 20) text_gone = true, LOG("[code] %08x to %08x is translated again by parts: %08x changed\n", u.lo, u.hi, a);
         if (u.doors.empty()) code.patched[a >> 12]++;  // (nobody had run it, else)
         code_drop(code, u);
@@ -343,9 +368,9 @@ void System::code_forgotten() {
     if (reference) return;
     still.let_go(code);
     for (Code::Unit &u : code.units) {
-        const u32 lo = u.lo & PHYS, n = u.hi - u.lo;
-        if (u.words.empty() || !memcmp(u.words.data(), mem + lo, n)) continue;
-        if (u.module) modules_lost[u.lo]++, LOG("[code] the module at %08x is something else now\n", u.lo);
+        const u32 n = u.hi - u.lo;
+        if (u.words.empty() || !memcmp(u.words.data(), mem + code_place(u.lo), n)) continue;
+        if (u.module) module_lost(u.lo, u.module), LOG("[code] the module at %08x is something else now\n", u.lo);
         else if (n > 1 << 20) text_gone = true, LOG("[code] %08x to %08x is something else now\n", u.lo, u.hi);
         code_drop(code, u);
     }
@@ -366,6 +391,23 @@ static void pointers_into(u32 lo, u32 hi, const u8 *p, u32 n, std::vector<u32> &
 // A program can have parts that are linked while it runs, each somewhere in the memory, and there may be more code in them than in itself. The maker's library
 // has a list of them, with where the code of each begins and ends: it's translated whole, for its calls to go straight to each other, the first time any of
 // it runs. (By pieces from then on if it's changed twice: a module that's linked later changes the calls of the ones before)
+u32 System::module_at(u32 lo) const {
+    u32 m = be32(mem + 0x30C8);
+    for (u32 n = 0; n < 128 && m >> 31 && !(m & 3) && is_ram(m, 0x40); n++, m = be32(mem + (m + 4 & PHYS))) {
+        const u32 count = be32(mem + (m + 0xC & PHYS)), table = be32(mem + (m + 0x10 & PHYS));
+        if (count > 64 || !(table >> 31) || !is_ram(table, 8 * count)) return 0;
+        for (u32 k = 0; k < count; k++) if ((be32(mem + (table + 8 * k & PHYS)) | 2) == (lo | 3)) return be32(mem + (m & PHYS)) + 1;
+    }
+    return 0;
+}
+// (one that's gone, with another in its place, says nothing: the menus and the parts of a game are at the same addresses in turns)
+void System::module_lost(u32 lo, u32 id, u32 times) {
+    if (module_at(lo) != id) { modules_lost.erase(lo); return; }
+    Lost &l = modules_lost[lo];
+    if (l.id != id) l = {id};
+    else if (l.times > 1 && frames - l.at > l.rest) l.times = 0, l.rest = std::min(2 * l.rest, 36000u);
+    l.times += times, l.at = frames;
+}
 bool System::a_module(u32 pc) {
     if (code.paged) return false;
     u32 m = be32(mem + 0x30C8);
@@ -378,24 +420,54 @@ bool System::a_module(u32 pc) {
             const u32 at = be32(mem + (table + 8 * k & PHYS)), lo = at & ~3u, hi = lo + (be32(mem + (table + 8 * k + 4 & PHYS)) & ~3u);
             if (!(at & 1) || pc < lo || pc >= hi) continue;
             const u32 words = (hi - lo) / 4;
-            if (words < 2048 || words > 1 << 20 || !is_ram(lo, hi - lo) || modules_lost[lo] > 1 || code.size + 20ull * words > code.cap / 4 * 3) return false;
-            still.let_go(code);
-            for (Code::Unit &u : code.units) if (!u.words.empty() && u.lo < hi && u.hi > lo) {
-                if (u.hi - u.lo > 1 << 20 && !u.module) return false;  // (inside the program itself?)
-                code_drop(code, u);
+            if (words < 2048 || words > 1 << 20 || !is_ram(lo, hi - lo)) return false;
+            const u32 id = be32(mem + (m + 0 & PHYS)) + 1;
+            if (const auto l = modules_lost.find(lo); l != modules_lost.end() && l->second.id == id && l->second.times > 1 && frames - l->second.at <= l->second.rest) return false;
+            for (const auto &m : making) if (m->whole.lo < hi && m->whole.hi > lo) return false;  // (it's on its way)
+            const auto ways_in = [this, lo, hi](std::vector<u32> &to) {
+                pointers_into(lo, hi, mem, 0x01800000, to);
+                if (wii) pointers_into(lo, hi, mem + 0x10000000, 0x04000000, to);
+            };
+            // A large one takes half a second, with the program stopped. Another processor does it while the program goes on with pieces, made as it gets to them
+            if (aside.background && !same) {
+                auto m = std::make_unique<Making>();
+                if (!whole_begin(code, m->whole, mem, lo, hi)) return false;
+                m->whole.entries = {pc}, m->since = ticks_now(), m->id = id;
+                m->job = aside.post([w = &m->whole, ways_in] { ways_in(w->entries), whole_make(*w); });
+                making.push_back(std::move(m));
+                return false;
             }
+            if (code.size + 20ull * words > code.cap / 4 * 3 || !drop_pieces(lo, hi)) return false;
             std::vector<u32> entries{pc};
-            pointers_into(lo, hi, mem, 0x01800000, entries);
-            if (wii) pointers_into(lo, hi, mem + 0x10000000, 0x04000000, entries);
+            ways_in(entries);
             const u32 before = code.size;
             const u64 t0 = ticks_now();
             if (!translate(code, mem, lo, hi, entries, true)) return false;
-            code.units.back().module = true;
+            code.units.back().module = id;
             LOG("[code] a module, %08x to %08x: %u instructions, %u bytes of AArch64 code, in %.0f ms\n", lo, hi, words, code.size - before, 1000.0 * (ticks_now() - t0) / ticks_second());
             return code_at(code, pc) != 0;
         }
     }
     return false;
+}
+bool System::drop_pieces(u32 lo, u32 hi) {
+    for (const Code::Unit &u : code.units) if (!u.words.empty() && u.lo < hi && u.hi > lo && u.hi - u.lo > 1 << 20 && !u.module) return false;  // (inside the program itself?)
+    still.let_go(code);
+    for (Code::Unit &u : code.units) if (!u.words.empty() && u.lo < hi && u.hi > lo) code_drop(code, u);
+    return true;
+}
+// Those that are ready take the place of their pieces. (One whose calls were changed meanwhile, by another linked after it, is made again: twice, at most)
+void System::modules_made() {
+    while (!making.empty() && aside.ended(making.front()->job)) {
+        const std::unique_ptr<Making> m = std::move(making.front());
+        making.pop_front();
+        Whole &w = m->whole;
+        const u64 t0 = ticks_now();
+        const bool good = whole_put(code, w, module_at(w.lo) == m->id && drop_pieces(w.lo, w.hi));
+        if (good) code.units.back().module = m->id;
+        else module_lost(w.lo, m->id, w.made ? 1 : 2);
+        LOG("[code] a module, %08x to %08x: %u instructions, %s in %.0f ms on the side, and %.1f here\n", w.lo, w.hi, (w.hi - w.lo) / 4, good ? "made" : w.made ? "for nothing: it's changed" : "without room for it", 1000.0 * (t0 - m->since) / ticks_second(), 1000.0 * (ticks_now() - t0) / ticks_second());
+    }
 }
 // A disc may have several programs, and one put another in its place. It's known by where it starts, and by what's in the memory then. What the shop sold
 // has a loader, and its program packed
@@ -449,7 +521,7 @@ bool System::another_program() {
                 if (n && is_ram(to, n)) reads_copies |= std::search(ram(to), ram(to) + n, name, name + 5) != ram(to) + n;
             }
             if (reads_copies) LOG("[code] it reads what it paints\n");
-        }
+        } else worker.post([d = disc] { d->begin(); });
         if (!wii) widen_program();
         return true;
     }
@@ -465,9 +537,19 @@ u32 System::list_status(bool taken) {
     if (same) feeder->finish();
     return (d > cp32(0x28)) | (d < cp32(0x2C)) << 1 | (d == 0) << 2 | (taken && feeder->read(feeder->last()) ? 8 : 0) | (cp_at_break ? 16 : 0);
 }
+// An address past the memory, in a program with page tables of its own. The GameCube's library for virtual memory keeps 32 MB in the sound's, says of each
+// page that it isn't there, and brings it when an access fails. Here nothing fails: from the first page that isn't, all of it is there, for good
+u32 System::paged(u32 a) {
+    if (cpu.window && (a ^ WINDOW) >> 25 == 0) return 0x10000000 | (a & 0x01FFFFFF);
+    const u32 p = ppc_mapped(cpu, a);
+    if (p != a || wii || (a ^ WINDOW) >> 25 || !cpu.spr[SPR_SDR1]) return p & PHYS;
+    LOG("[cpu] virtual memory, the console's library's\n");
+    plat_window(), cpu.window = mem + 0x10000000;
+    return paged(a);
+}
 u32 System::read(u32 a, u32 n) {
     u32 p = a & PHYS;
-    if (p >= PAGED) p = ppc_mapped(cpu, a) & PHYS;
+    if (p >= PAGED) p = paged(a);
     if (!(p >> HW_BIT & 1) || p >= 0x10000000) {
         if (!is_memory(p) || !is_memory(p + n - 1)) return 0;
         const u8 *m = mem + p;
@@ -487,6 +569,7 @@ u32 System::read(u32 a, u32 n) {
         }
         case 0x10:
             if ((r & 0x3F) / 2 == 7) asked_again();
+            if ((r & 0x3F) / 2 >= 8 && (r & 0x3F) / 2 < 12) return gx_now().flush(), gx->box_side((r & 0x3F) / 2 - 8);
             return (r & 0x3F) / 2 == 5 ? pe[5] & 3 : pe[(r & 0x3F) / 2];  // (what happened doesn't show: programs write back what they read)
         case 0x20: {
             if ((r & 0xFF) == 0x2C) return vi_line;
@@ -575,7 +658,7 @@ u32 System::read(u32 a, u32 n) {
 
 void System::write(u32 a, u64 v64, u32 n) {
     u32 p = a & PHYS;
-    if (p >= PAGED) p = ppc_mapped(cpu, a) & PHYS;
+    if (p >= PAGED) p = paged(a);
     if (p < 0x08000000 || p >= 0x10000000) {
         if (!is_memory(p) || !is_memory(p + n - 1)) return;
         u8 *m = mem + p;
@@ -760,7 +843,7 @@ void System::flush_pipe() {
     const u32 size = fifo_end + 32 > fifo_base ? fifo_end - fifo_base + 32 : 0;
     const bool linked = cp[1] & 16;
     const auto full = [&] { return linked && cp32(0x30) + 64 > size; };
-    while (n && size >= 64) {
+    while (n && size >= (linked || !fifo_base ? 64 : 32)) {  // (a list of its own can be of just one line)
         if (full() && (cp_run(), full())) {  // and nobody reads: the processor would wait. It can't here: the rest is kept, and nothing goes over what's there
             memmove(pipe.data(), from, n + rest), cpu.wgp = pipe.data() + n + rest;
             static u32 told = 0;
@@ -813,7 +896,7 @@ Gx &System::gx_now() { return feeder->finish(), *gx; }
 void System::pe_later(bool finish, u32 token, u64 cost) {
     // (a token comes twice, one of them to interrupt: both are told at once)
     if (cost > 16 || pe_waiting.empty() || pe_waiting.back().at != pe_busy) pe_busy = std::max(pe_busy, time()) + cost;
-    pe_waiting.push_back({pe_busy, finish, token, feeder->next(), cost});
+    pe_waiting.push_back({pe_busy, finish, token, feeder->next(), cost, time()});
     if (pe_waiting.size() == 1) schedule(E_PE, pe_busy - time());
 }
 void System::pe_told() {
@@ -821,14 +904,24 @@ void System::pe_told() {
         PeEvent &e = pe_waiting.front();
         // Its reading isn't over. A program with nothing else to do waits; one that's busy goes on, for a chip that takes longer some times
         // than others is nothing new to it. When others run the same program (`same`), it can't be by how this console's reader goes: always as
-        // late as that much drawing often is. What's next to nothing is told in its time: a horror game asks for the end of a few registers' setting,
+        // late as that much drawing often is. The end of what's next to nothing is told in its time: a horror game asks for that of a few registers' setting,
         // and only then gives the function that's called at each end, which waits for ever if it's called for that one
-        const u64 more = hz() / 50000;
-        if (!idle && (same ? pe_late < std::min<u64>(e.cost / 4, hz() / 400) : !chip_waits && pe_late + more <= std::min<u64>(e.cost * 8, hz() / 250) && !feeder->read(e.job))) {
+        // (Not so its tokens: there are engines that put one after each thing they draw, hundreds in a field)
+        const u64 more = std::max<u64>(hz() / 40000, pe_late / 3);
+        if (!idle && (same ? pe_late < std::min<u64>(e.cost / 4, hz() / 400) : !chip_waits && pe_late + more <= std::min<u64>(e.finish ? e.cost * 8 : ~0ull, hz() / 250) && !feeder->read(e.job))) {
             e.at = time() + more, pe_late += more, g_spent.told_late++;
             break;
         }
-        pe_late = 0, feeder->finish(e.job), pe_event(e.finish, e.token);
+        const bool stands = idle && e.finish && !feeder->read(e.job) && e.asked + (u64)(0.85 * field_seconds() * hz()) > next_field();
+        if (stands && late_end.due && pe_waiting.size() == 1) {
+            late_end.due = false, late_end.looks = true, late_end.fields = 0, late_end.before = late_end.waits;
+            e.at = next_field() + 6 * vi_line_time();
+            break;
+        }
+        const u64 t0 = stands ? ticks_now() : 0;
+        pe_late = 0, feeder->finish(e.job);
+        if (stands) late_end.waited += ticks_now() - t0;
+        pe_event(e.finish, e.token);
     }
     if (!pe_waiting.empty()) schedule(E_PE, pe_waiting.front().at - time());
 }
@@ -851,17 +944,16 @@ u32 System::vi_lines() const {
 }
 u64 System::vi_line_time() const {
     const bool pal = (vi[1] >> 8 & 3) == 1, fast = vi[0x36] & 1;  // (progressive: a 54 MHz clock)
-    return (pal ? hz() / 15625 : hz() * 1001ull / 15750000) / (fast ? 2 : 1);
+    return (!pal ? hz() * 1001ull / 15750000 : quick ? hz() * 1001ull / 18750000 : hz() / 15625) / (fast ? 2 : 1);
 }
 u32 System::now_1970() const { return host.clock ? host.clock + frames / 60 : ::time(nullptr) + host.ahead; }
-double System::field_seconds() const { return (double)vi_line_time() * vi_lines() / (vi[1] & 4 || vi[0x36] & 1 ? 1 : 2) / hz(); }
-// The beam's four interrupts, each at a place in a line. They come when the half line they are in is over: programs ask which field it is
-// right after the one at the first field's last half line, and want to hear the next.
-void System::beam_event(bool second) {
-    const u32 of = second ? vi_line == 1 ? vi_lines() : vi_line - 1 : vi_line, half = vi[3] & 0x1FF;
+double System::field_seconds() const { return other ? other->seconds() : (double)vi_line_time() * vi_lines() / (vi[1] & 4 || vi[0x36] & 1 ? 1 : 2) / hz(); }
+// The beam's four interrupts, each at a place in a line. They come at the middle of theirs: programs ask where the beam is right after the one that's at the
+// second half of a field's last line, and want to hear that line and the next field
+void System::beam_event() {
     bool any = false;
     for (u32 j = 0x18; j < 0x20; j += 2) {
-        if (vi[j] >> 12 & 1 && (vi[j] & 0x3FF) == of && ((vi[j + 1] & 0x3FF) > half) == second) vi[j] |= 0x8000;
+        if (vi[j] >> 12 & 1 && (vi[j] & 0x3FF) == vi_line) vi[j] |= 0x8000;
         any |= vi[j] >> 15 && vi[j] >> 12 & 1;
     }
     irq(INT_VI, any);
@@ -871,8 +963,7 @@ void System::video_event() {
     const u32 lines = vi_lines();
     if (++vi_line > lines) vi_line = 1;
     schedule(E_VIDEO, vi_line_time());
-    beam_event(true);
-    for (u32 j = 0x18; j < 0x20; j += 2) if (vi[j] >> 12 & 1 && (vi[j] & 0x3FF) == vi_line) schedule(E_BEAM, vi_line_time() / 2);
+    for (u32 j = 0x18; j < 0x20; j += 2) if (vi[j] >> 12 & 1 && (vi[j] & 0x3FF) == vi_line) schedule(E_BEAM, vi_line_time() / 2 + 8);
     const bool interlaced = !(vi[1] & 4) && !(vi[0x36] & 1);
     if (joy && vi_line % 32 == 0) joy->run(joy_time(time()));
     const u32 into = interlaced && vi_line > lines / 2 ? vi_line - lines / 2 : vi_line;  // (lines of this field)
@@ -1008,10 +1099,10 @@ void System::exi_select(u32 ch, u32 old) {
     else if (was & 1 && !c.data.empty() && c.pos) {
         static const bool tell = getenv("CARD");
         if (tell) LOG(" (%u bytes)", c.pos);
-        if (c.command == 0xF1 && c.pos >= 3) memset(&c.data[c.addr & (c.data.size() - 1) & ~8191u], 0xFF, 8192), c.interrupt = c.dirty = true;
-        if (c.command == 0xF2) c.interrupt = c.dirty = true;
-        if (c.command == 0xF4) std::fill(c.data.begin(), c.data.end(), 0xFF), c.interrupt = c.dirty = true;
-        if (c.interrupt) schedule(E_EXI, hz() / 2000), c.quiet = 0;
+        if (c.command == 0xF1 && c.pos >= 3) memset(&c.data[c.addr & (c.data.size() - 1) & ~8191u], 0xFF, 8192), c.writing = c.dirty = true;
+        if (c.command == 0xF2) c.writing = c.dirty = true;
+        if (c.command == 0xF4) std::fill(c.data.begin(), c.data.end(), 0xFF), c.writing = c.dirty = true;
+        if (c.writing) schedule(E_EXI, hz() / 5000), c.quiet = 0;  // (never at once: programs note what comes next after they've asked)
         c.pos = 0;
     }
 }
@@ -1024,7 +1115,7 @@ u8 System::card_byte(Card &c, u8 v) {
     const u32 mask = c.data.size() - 1;
     switch (c.command) {
         case 0x00: { const u32 id = c.data.size() >> 17; return n < 2 ? 0 : id >> (24 - 8 * (n - 2 & 3)) & 255; }
-        case 0x83: return c.status;
+        case 0x83: return c.writing ? c.status ^ 0x81 : c.status;  // (busy, not ready)
         case 0x85: return n < 2 ? 0 : n & 1 ? 0x21 : 0xC2;
         case 0x89: c.status &= ~0x18; return 0xFF;
         case 0x52: case 0xF2: case 0xF1:
@@ -1277,6 +1368,19 @@ void System::widen_program() {
         if (!is_ram(from, 4) || be32(ram(from)) != 0x3C8EFA35) continue;
         u32 lo = p, shape = 0, has[32]{};
         while (lo > r.lo && p - lo < 0x80 && be32(ram(lo)) >> 16 != 0x9421) lo -= 4;
+        // (many objects have a place or three angles there: a camera's first is turned to radians, and of the others each makes a product, the shape never such a one)
+        u32 uses = 0;
+        for (u32 q = lo, turns = 0, is[3] = {}; q < std::min(lo + 0xC0, r.hi) && be32(ram(q)) != 0x4E800020; q += 4) {
+            const u32 v = be32(ram(q)), op = v >> 26, d = 1u << (v >> 21 & 31), at = ((v & 0xFFFF) - 0x4C) / 4;
+            bool half = false;  // (of the angle)
+            if (op == 59 && (v >> 1 & 31) == 25) for (const auto &[x, y] : {std::pair{v >> 16 & 31, v >> 6 & 31}, std::pair{v >> 6 & 31, v >> 16 & 31}})
+                for (u32 k = 0; k < 3; k++) if (is[k] >> x & 1) { if (turns >> y & 1) uses |= 8 << k; else if (k) uses |= 1 << k; else half = true; }
+            if (op == 48 || op == 50 || op == 59 || op == 63) turns &= ~d, is[0] &= ~d, is[1] &= ~d, is[2] &= ~d;
+            if (op == 48 && (v & 0x1FFFFF) == (w & 0x1FFFFF)) turns |= d;
+            else if (op == 48 && at < 3 && !(v & 3)) is[at] |= d;
+            if (half) is[0] |= d;
+        }
+        if (uses != (8 << 0 | 1 << 1 | 1 << 2)) continue;
         for (u32 q = lo; q < std::min(lo + 0xC0, r.hi) && be32(ram(q)) != 0x4E800020; q += 4) {
             const u32 v = be32(ram(q)), at = v & 0xFFFF;
             if (v >> 26 != 48 || (at != 0x4C && at != 0x50 && at != 0x54)) continue;
@@ -1352,6 +1456,7 @@ bool System::boot_disc() {
 void System::translate_all() {
     if (reference) return;
     if (code.pages) still.let_go(code);
+    aside.finish(), making.clear();
     plat_code_memory(code);
     cpu.pages = code.pages, cpu.code = code.rx, cpu.ring = cpu.ring_at = code.ring;
     code.floats0 = !(cpu.gqr[0] & QUANTIZED);

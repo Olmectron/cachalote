@@ -7,7 +7,7 @@
 #include "scroll.h"
 
 struct Menu {
-    enum Asked { STAY, CLOSE, LEAVE, START, ARRANGE, FOR_ALL, HOME, AGAIN, TYPE };  // AGAIN: it's to start from the beginning; TYPE: `typed` is asked for, with what `ask` says. What whoever shows it must do
+    enum Asked { STAY, CLOSE, LEAVE, START, ARRANGE, FOR_ALL, HOME, AGAIN, TYPE, PLUG, LOG_NOW };  // AGAIN: it's to start from the beginning; TYPE: `typed` is asked for, with what `ask` says; PLUG: a Game Boy's game for the Transfer Pak of player `plug`; LOG_NOW: the log is to be kept, and `kept_log` says how it went. What whoever shows it must do
     Menu(Options &o, bool wii, bool playing, bool docked, bool cafe = false, const Began &began = {});  // cafe: a Wii U's, that has options of its own, and only some of the others'
     Asked keys(const Input &in);   // sixty times a second
     const ui::Screen &screen();    // as it is now
@@ -19,10 +19,14 @@ struct Menu {
     const char *ask = nullptr;
     std::string text;              // what there's to begin with
     void typed(const std::string &t);
+    int plug = 0;
+    bool logs = false;             // it can be
+    void kept_log(bool good) { said = good ? k_desk ? "It's kept, in the logs folder beside the program." : "It's kept. To share it, in the list: Settings, Logs." : "It couldn't be written on the card.", changed = true; }
     float cost = 0;                // ms the graphics chip takes to show a picture as it's chosen here, 0: not known
-    struct Place { int section = 0, item = 0; bool in_rows = false, searching = false; };
-    Place place() const { return s.section < (int)pages.size() ? Place{s.section, s.item, s.in_rows, searching} : Place{}; }
+    struct Place { int section = 0, item = 0; bool in_rows = false, searching = false; u32 one = 0; };
+    Place place() const { return s.section < (int)pages.size() ? Place{s.section, s.item, s.in_rows, searching, one} : Place{}; }
     void go(const Place &p);
+    void held_as(bool single) { one = single; }  // whose list of buttons is seen first
 
 private:
     struct Row { std::string name, value; int what, which; const char *about; };

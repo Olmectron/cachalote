@@ -4,6 +4,7 @@
 #pragma once
 #include <cmath>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 #include "../mods/textures.h"
@@ -12,7 +13,7 @@
 
 // One draw: the registers OpenGL's state is made from, and where its parts are in the packet
 struct Draw {
-    u32 gen, z, blend, alpha, pixel, scissor[3], range[2];
+    u32 gen, z, blend, alpha, pixel, scissor[3], range[2];  // (gen: and one of no register's, the 30th: what's nearer than the nearest plane is seen as if it were at it)
     u32 mode, mask, size;
     u32 vb, vb_size, ib, ib_count;  // bytes, bytes, indexes, indexes: none, and only the state it brings counts
     s32 key[2], uniforms;           // -1: as the draw before; uniforms: which of `changes`
@@ -25,7 +26,7 @@ struct Draw {
 };
 constexpr float LINES_UP = 1 / 12.0f;  // how far to the left and above lines and points go, in its pixels: it looks at 7/12 of each, not at its middle, and theirs end there
 
-struct Upload { u32 id, width, height, format, levels, tlut_format, raw, tlut; bool over; };  // raw, tlut: places in Packet::raw; over: it's painted over in part (Inlay)
+struct Upload { u32 id, width, height, format, levels, tlut_format, raw, tlut; bool over; u32 y = 0, rows = 0; };  // raw, tlut: places in Packet::raw; over: it's painted over in part (Inlay); rows: only these of it are given, from y on (0: it all is)
 struct Inlay { u32 id, from, x, y, w, h; float across, down; };  // the copy at `from`, that much of its texture, painted at x, y of the texture `id`, w by h of its points
 struct Replaced { u32 id; std::shared_ptr<const Textures::Image> image; };  // a texture that's another one from now on (mods/textures.h)
 struct Bind { u32 unit, id, mode0, mode1; bool copy, mips; u32 w = 0, h = 0; };    // id: a texture's, 0 for black, or a copy's address; w, h: the size that one's texture has from now on (0: as it was)
@@ -44,6 +45,7 @@ struct Shown {
     float part[4] = {0, 0, 1, 1};  // what's seen of the copy: x, y from above, w, h. A program may leave out its borders
     u32 number = 0;                // of the pictures shown, and when the field it was made in began, in ticks (0: nobody asks): for who watches (Painter::done)
     u64 began = 0;
+    bool brighter = false;         // Renderer::brighter
     u32 items = 0;                 // with pictures in between: how many are given to the screen at once, on their first one; or 0
     bool cut() const { return part[2] < 1 || part[3] < 1; }
     Place all() const {            // where all of it would be
@@ -155,18 +157,26 @@ struct Packet {
     std::vector<ShaderKey> keys;
     Changes changes;
     std::vector<Uniforms> uniforms;  // the same, each whole, for who wants them so: after whole()
-    void whole() {
+    void whole() {  // (by the draws: one of them may have had its own put at the end, Wide::before)
         Uniforms now;
         uniforms.clear();
-        for (u32 k = 0; k < changes.from.size(); k++) changes.each(k, [&](u32 at, u32 n, const u8 *p) { memcpy((u8 *)&now + at, p, n); }), uniforms.push_back(now);
+        for (const Draw &d : draws) if (d.uniforms >= 0) {
+            changes.each(d.uniforms, [&](u32 at, u32 n, const u8 *p) { memcpy((u8 *)&now + at, p, n); });
+            if ((size_t)d.uniforms == uniforms.size()) { uniforms.push_back(now); continue; }
+            if ((size_t)d.uniforms > uniforms.size()) uniforms.resize(d.uniforms + 1);
+            uniforms[d.uniforms] = now;
+        }
     }
     std::string path;
     const Copied *next = nullptr;  // the first copy after it, if it has none and that one is waiting to be painted too
     Pile<u8> vb, raw;
     Pile<u16> ib;
+    Pile<u8> others;               // (a picture in between: the vertices that aren't the program's own. A draw has its own here if its `vb` says so)
+    static constexpr u32 OTHERS = 1u << 31;
+    const Pile<u8> &rows_of(const Draw &d) const { return d.vb & OTHERS ? others : vb; }
     void clear() {
         ops.clear(), draws.clear(), uploads.clear(), binds.clear(), copies.clear(), inlays.clear(), replaced.clear(), shown.clear(), peeks.clear(), looked.clear(), looks.clear(), moves.clear(), glances.clear(), glanced.clear(), notes.clear(), texts.clear(), arounds.clear(), tiles.clear(), tile.clear(), keys.clear(), uniforms.clear();
-        vb.clear(), raw.clear(), ib.clear(), changes.clear();
+        vb.clear(), raw.clear(), ib.clear(), others.clear(), changes.clear();
     }
 };
 constexpr u32 TILE_W = 240, TILE_H = 160;
@@ -201,6 +211,38 @@ Painter *new_painter(u32 quarters, const std::function<void()> &shown);  // the 
 Painter *new_dk_painter(u32 quarters, void *window, const std::function<void()> &before, const std::function<void()> &after);
 
 // ---- what both painters use (shaders.cpp)
+// Whether what's drawn with a program that isn't made yet can be left out: it would be there again a moment later. Not if a copy of it stays, one to a
+// place where there was none lately (a name or a face that's drawn once), or if the next picture is drawn over this one. A packet ends at a copy
+// at the latest; when that one isn't in sight yet, what fills the picture is taken for the scene
+// (faces are drawn by turns in one place, each once: that a place was copied to before says nothing, only that it is in picture after picture)
+struct Passing {
+    struct Often { u32 last = 0, run = 0; };  // the last picture, and how many before it
+    std::unordered_map<u32, Often> copied;    // by place
+    u32 pictures = 1;
+    static constexpr u32 OFTEN = 20;
+    bool cleared = false;    // the last picture was, once shown
+    bool often(u32 to) { const auto o = copied.find(to); return o != copied.end() && o->second.run >= OFTEN && pictures - o->second.last <= 2; }
+    bool can_wait(const Packet &p) {
+        const Copied *c = p.copies.empty() ? p.next : &p.copies[0];
+        bool can = cleared;
+        if (c) can = c->shown ? c->clear && c->clear_color : often(c->to);
+        else for (const Draw &d : p.draws) {
+            const auto from = [&](u32 n) { return d.scissor[n] >> 12 & 0x7FF; };
+            can = can && d.fills && from(1) - from(0) > 480;
+        }
+        for (const Copied &x : p.copies) {
+            if (x.shown) {
+                cleared = x.clear && x.clear_color;
+                if (!(++pictures & 1023)) std::erase_if(copied, [&](const auto &o) { return pictures - o.second.last > 2; });
+                continue;
+            }
+            Often &o = copied[x.to];
+            if (o.last != pictures) o.run = pictures - o.last <= 2 ? o.run + 1 : 0, o.last = pictures;
+        }
+        return can;
+    }
+};
+std::string brighter_shader(std::string text);  // one that shows a picture, for Shown::brighter
 std::string filter_shader(const std::string &text);  // with `map` and `old` (the picture and the one before), shape (its size and how much larger it's shown), number and uv declared before it
 inline constexpr const char *k_filter_head =         // (those of deko3d's painter)
     "layout(binding = 8) uniform sampler2D map;\nlayout(binding = 9) uniform sampler2D old;\n"
@@ -214,14 +256,17 @@ struct Part {
     u32 at(u32 v) const { return v * quarters / 4; }
     u32 to(u32 v) const { return (v * quarters + 3) / 4; }
 };
-// All of what's drawn next starts from nothing: the size can change
-inline bool all_clear(const Copied &c) { return c.shown && c.clear && c.clear_color && c.clear_depth && c.w >= EFB_W * 7 / 8 && c.h >= 200; }
+// A picture ends and its depths are cleared, so the size can change. If its colors aren't cleared too, what was there goes on at the new one: some programs
+// only clear the depths, for they paint over all the rest
+inline bool all_clear(const Copied &c) { return c.shown && c.clear && c.clear_depth && c.w >= EFB_W * 4 / 5 && c.h >= 200; }
 // How much of what's sent to another console a picture fills: it's 4:3, and one of 16:9 leaves bars above and below
 inline u32 tall(const Shown &s) { return s.w * 3 > s.h * 4 + s.h / 2 ? Sharing_H * 3 / 4 : Sharing_H; }
 // How many samples a texture seen at a slant gets: the program's own number, or the user's if it's more. Only where it's smooth when it's far
 inline u32 slant_of(const Bind &b, u32 asked) {
     if (b.copy || !(b.mode0 >> 7 & 1)) return 0;
-    return std::max(1u << std::min(b.mode0 >> 19 & 3, 2u), asked);
+    // (what's asked for is for what's painted on things, which has smaller sizes of itself for when it's far. One with none may be a table, of light's colors say,
+    // that's looked up by an angle: several of its points together are a color that's of none)
+    return std::max(1u << std::min(b.mode0 >> 19 & 3, 2u), b.mips ? asked : 1);
 }
 // The parts of the screen that what's around the picture is drawn in: x, y, w, h
 template <class F> void beside(const Surround &a, F part) {

@@ -31,6 +31,7 @@ void System::Mods::call(u32 a) {
     for (; more && s.cpu.pc != BACK && !s.quit; more--) {
         if (!at(s.cpu.pc, 4) || (!code_at(s.code, s.cpu.pc) && !translate_from(s.code, s.mem, s.cpu.pc))) break;
         s.cpu.slice = s.cpu.cycles = 1000, code_run(s.code, s.cpu);
+        if (std::exchange(s.cpu.trap, 0) == 2 && !translate_apart(s.code, s.mem, s.cpu.pc)) break;
     }
     static bool told;
     if (s.cpu.pc != BACK && !std::exchange(told, true)) LOG("[codes] a function of theirs, at %08x, didn't come back: it was at %08x\n", a, s.cpu.pc);

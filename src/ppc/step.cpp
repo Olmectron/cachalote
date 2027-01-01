@@ -1,11 +1,9 @@
 // One PowerPC instruction at a time, written to be read against the manual: the reference the translator is checked against on the PC,
 // and what the translated code calls for the few instructions it leaves (translate.cpp's rare ones).
 #include <cmath>
-#ifdef __aarch64__
-#include <arm_neon.h>
-#endif
 
 #include "cpu.h"
+#include "estimates.h"
 
 namespace {
 u32 bits(u32 v, u32 from, u32 n) { return v >> (32 - from - n) & ((1u << n) - 1); }  // (the manual counts bits from the top)
@@ -13,25 +11,6 @@ u32 rotl(u32 v, u32 n) { return n ? v << n | v >> (32 - n) : v; }
 u32 mask(u32 mb, u32 me) {
     const u32 a = 0xFFFFFFFFu >> mb, b = 0xFFFFFFFFu << (31 - me);
     return mb <= me ? a & b : a | b;
-}
-
-// One over the square root, an estimate: the consoles' has some 12 bits right, and programs work the rest out. The host's own with a step after it has 16,
-// in a third of the time its square root and its division take
-double rsqrte(double v) {
-#ifdef __aarch64__
-    const float64_t e = vrsqrted_f64(v);
-    return e * vrsqrtsd_f64(v, e * e);
-#else
-    // (the same to the last bit: that estimate is in the processor's manual)
-    if (!(v > 0) || std::isinf(v)) return 1.0 / std::sqrt(v);
-    int exp;
-    const u32 f = (u32)(std::frexp(v, &exp) * 1024) & 511;  // (v is 1.f by 2 to the exp - 1; its first nine bits)
-    const bool odd = (exp += 1022) & 1;
-    u32 a = odd ? (128 + (f >> 2)) * 2 + 1 : (256 + (f >> 1) & ~1u) * 2 + 2, b = 512;
-    while (a * (b + 1) * (b + 1) < 1u << 28) b++;
-    const double e = std::ldexp((double)((b + 1) / 2), (3068 - exp) / 2 - 1031);
-    return e * (std::fma(-v, e * e, 3) / 2);
-#endif
 }
 
 bool is_hw(const Cpu &c, u32 ea) { return HARDWARE && (ea >> HW_BIT & 1 || ((ea & PHYS) >= PAGED && c.spr[SPR_SDR1])); }
@@ -62,6 +41,22 @@ void cr_signed(Cpu &c, u32 f, s32 a, s32 b) { c.cr[f] = (a < b ? 8 : a > b ? 4 :
 void cr_unsigned(Cpu &c, u32 f, u32 a, u32 b) { c.cr[f] = (a < b ? 8 : a > b ? 4 : 2) | c.so; }
 u64 raw(double d) { return std::bit_cast<u64>(d); }
 double dbl(u64 v) { return std::bit_cast<double>(v); }
+
+// One over a number and one over its square root, estimates: programs work the rest out from there, and some count on how far the consoles' own are. One step from it never
+// goes over what's right, so a direction that's made so isn't longer than one: a program that asks for the angle of it stops if it is.
+double rsqrte(double v) {
+    const u64 b = raw(v);
+    if ((b >> 52) - 1 >= 0x7FE) return 1.0 / std::sqrt(v);  // (nothing, less than nothing, and what has no end)
+    const u32 line = k_estimates.roots[b >> 48 & 31], along = b >> 37 & 2047;
+    return dbl((3068 - (b >> 52)) / 2 << 52 | (u64)(line - (line & 2047) * (along + 1)) << 26);
+}
+double recip(double v) {
+    const u64 b = raw(v), sign = b & 1ull << 63;
+    const u32 e = b >> 52 & 2047, line = k_estimates.ones[b >> 47 & 31], along = b >> 37 & 1023;
+    if (e - 895 < 254) return dbl(sign | (u64)(2045 - e) << 52 | (u64)((line - (line & 1023) * (along + 1)) >> 1) << 29);
+    return v != v ? v : !(b << 1) ? 1.0 / v : dbl(sign | (e < 895 ? 0x47EFFFFFE0000000ull : 0));  // (too small: the most a float has)
+}
+
 // The consoles' systems turn on the mode where arithmetic gives 0 for a result too small for a normal number (FPSCR's NI): a program that
 // asks whether a length is 0 before it divides by it counts on that. It's always so here. What's only loaded, moved and stored stays as it
 // is, whatever it was: a float that small is, as a double, one too small as well, its fraction at the same place, and arithmetic takes it for 0.
@@ -348,7 +343,9 @@ bool op31(Cpu &c, Op &o) {
             }
             return true;
         }
-        case 1014: memset(c.mem + (ea & PHYS & ~31u), 0, 32); return true;  // dcbz
+        case 1014:  // dcbz
+            memset(c.window && ea >> 25 == WINDOW >> 25 ? c.window + (ea & 0x1FFFFE0) : c.mem + (ea & PHYS & ~31u), 0, 32);
+            return true;
         case 86: case 54: case 278: case 246: case 470: case 598: case 854: case 566: return true;  // the data cache, order: nothing to do
         case 982: sys_code_changed(c, ea); return true;
         // system
@@ -395,7 +392,7 @@ bool op59(Cpu &c, Op &o) {
         case 18: r = A / B; break;
         case 20: r = A - B; break;
         case 21: r = A + B; break;
-        case 24: r = 1.0 / B; break;
+        case 24: r = recip(B); break;
         case 25: r = A * C; break;
         case 28: r = fused(A, C, -B); break;
         case 29: r = fused(A, C, B); break;
@@ -479,7 +476,7 @@ bool op4(Cpu &c, Op &o) {
         case 20: x = single(A[0] - B[0]), y = single(A[1] - B[1]); goto put;
         case 21: x = single(A[0] + B[0]), y = single(A[1] + B[1]); goto put;
         case 23: x = flat(A[0]) >= -0.0 ? C[0] : B[0], y = flat(A[1]) >= -0.0 ? C[1] : B[1]; goto put;
-        case 24: x = single(1.0 / B[0]), y = single(1.0 / B[1]); goto put;
+        case 24: x = recip(B[0]), y = recip(B[1]); goto put;
         case 25: x = single(A[0] * C[0]), y = single(A[1] * C[1]); goto put;
         case 26: x = single(rsqrte(flat(B[0]))), y = single(rsqrte(flat(B[1]))); goto put;
         case 28: x = fused(A[0], C[0], -B[0]), y = fused(A[1], C[1], -B[1]); goto put;
@@ -614,7 +611,7 @@ void ppc_step(Cpu &c, u32 inst) {
 u32 classed_by(const u8 *mem, u32 pc) {
     u32 written = 0;
     for (u32 k = 1; k <= 8; k++) {
-        const u32 w = be32(mem + ((pc - 4 * k) & PHYS)), op = w >> 26, x = w >> 1 & 0x3FF, x5 = x & 31, d = w >> 21 & 31;
+        const u32 w = be32(mem + code_place(pc - 4 * k)), op = w >> 26, x = w >> 1 & 0x3FF, x5 = x & 31, d = w >> 21 & 31;
         if ((op == 16 && w & 1) || (op >= 17 && op <= 19)) break;  // (it's gone on after one that depends on something)
         const bool sum = x5 >= 18 && x5 != 23;
         if (op == 59 || (op == 63 && (sum || x == 12)) || (op == 4 && (sum || (x5 >= 10 && x5 < 16)))) return written >> d & 1 ? ~0u : d;
@@ -638,7 +635,29 @@ u32 ppc_mapped(const Cpu &c, u32 ea) {
     return ea;
 }
 
+static u8 *plain(const Cpu &c, u32 ea, u32 size) {  // where some memory is, all of it in one piece; 0: it isn't so, or isn't memory
+    const u32 last = ea + size - 1, from = ea & PHYS;
+    if (HARDWARE && c.window && (ea ^ WINDOW) >> 25 == 0) return (ea ^ last) >> 25 ? nullptr : c.window + (ea & 0x1FFFFFF);
+    if (!HARDWARE) return (ea ^ last) >> 30 ? nullptr : c.mem + from;
+    return (ea ^ last) >> 25 || (from >> 25 && from >> 26 != 0x10000000 >> 26) ? nullptr : c.mem + from;
+}
+template <class T> static void copy_by(Cpu &c, u32 &from, u32 &to, u32 &count, u32 by, u32 each) {
+    for (; count > 1 && c.cycles > 0; count--, c.cycles -= each) from += by, to += by, store<T>(c, to, load<T>(c, from));
+}
+static void copy(Cpu &c, u32 inst) {
+    const u32 lg = inst >> 1 & 3, by = inst & 1 ? -(1u << lg) : 1u << lg, each = inst & 8 ? 3 : 4;
+    u32 &from = c.gpr[inst >> 16 & 31], &to = c.gpr[inst >> 11 & 31], &count = inst & 8 ? c.ctr : c.gpr[inst >> 21 & 31];
+    const u32 times = std::min(count - 1, (u32)std::max<s32>(c.cycles, 0) / each), size = times << lg;
+    if (!count || !times) return;
+    const u32 up = inst & 1 ? 0 - size : by;  // (the lowest one's place)
+    const u8 *const s = plain(c, from + up, size);
+    u8 *const d = plain(c, to + up, size);
+    // (what it has just written may be what it reads next: a piece repeated)
+    if (s && d && (size_t)(inst & 1 ? s - d : d - s) - 1 >= size - 1) return memmove(d, s, size), from += by * times, to += by * times, count -= times, c.cycles -= times * each, void();
+    lg == 0 ? copy_by<u8>(c, from, to, count, by, each) : lg == 1 ? copy_by<u16>(c, from, to, count, by, each) : copy_by<u32>(c, from, to, count, by, each);
+}
 void ppc_rare(Cpu *c, u32 inst, u32 pc) {
+    if (inst >> 26 == OP_COPY && (inst & 0x7F0) == COPY_MARK) return copy(*c, inst);
     c->pc = pc;
     ppc_step(*c, inst);
 }

@@ -117,6 +117,7 @@ enum Fp : u32 {
     FMOV_WS = 0x1E260000, FMOV_SW = 0x1E270000,  // a w register from an s one, an s one from a w one
 };
 constexpr u32 ins_s(u32 d, u32 i, u32 n, u32 j) { return 0x6E000400 | (i << 3 | 4) << 16 | j << 2 << 11 | n << 5 | d; }  // mov vd.s[i], vn.s[j]
+constexpr u32 imm_2s(u32 d, u32 imm8) { return 0x0F00F400 | (imm8 >> 5) << 16 | (imm8 & 31) << 5 | d; }  // fmov vd.2s, #imm: 0x40 to 0x70 are an eighth to one, 0 to 0x30 are two to sixteen
 constexpr u32 dup_s1(u32 d, u32 n) { return 0x5E0C0400 | n << 5 | d; }                                                // mov sd, vn.s[1]
 
 // ---- added for PowerPC
@@ -149,7 +150,7 @@ constexpr u32 MSR_FPCR = 0xD51B4400;  // msr fpcr, x0
 constexpr u32 vmov(u32 d, u32 n) { return VMOV | n << 16 | n << 5 | d; }
 enum V2d : u32 {
     VFADD = 0x4E60D400, VFSUB = 0x4EE0D400, VFMUL = 0x6E60DC00, VFDIV = 0x6E60FC00, VFMLA = 0x4E60CC00, VFNEG = 0x6EE0F800, VFABS = 0x4EE0F800,
-    VFRSQRTE = 0x6EE1D800, VFRSQRTS = 0x4EE0FC00, FRSQRTE_D = 0x7EE1D800, FRSQRTS_D = 0x5EE0FC00, VFMUL_E = 0x4FC09000, VFMLA_E = 0x4FC01000, VFCMGE0 = 0x6EE0C800, VBSL = 0x6E601C00, VONE = 0x6F03F600,
+    VFMUL_E = 0x4FC09000, VFMLA_E = 0x4FC01000, VFCMGE0 = 0x6EE0C800, VBSL = 0x6E601C00, VONE = 0x6F03F600,
 };
 constexpr u32 ELEM1 = 1 << 11;  // with the _E ones: element 1 of the last operand
 // of two floats
