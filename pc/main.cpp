@@ -358,7 +358,7 @@ static int usage() {
          "  --clock N          the time it starts at, in seconds since 1970: programs take their chance from it\n"
          "  --reference        no translation: instructions one by one\n"
          "  --hash N           print a checksum of the memory every N fields\n"
-         "  --work FILE        each field's milliseconds here, of them for new code, the vertices so far and where it is, to that file\n"
+         "  --work FILE        each field's milliseconds here, of them for new code, the vertices so far, where it is, those for pages brought, how many, and accesses not to memory, to that file\n"
          "  --apart            the commands' reading and OpenGL each on a thread of its own, as on the console\n"
          "  --record N,N,...   four pictures' drawing from each of those fields on, to PREFIX-N.gx\n"
          "  --trace N          two fields' calls from field N on, by the reference, to PREFIX.calls\n"
@@ -754,7 +754,7 @@ int main(int argc, char **argv) {
         const double before = own();
         const Spent was = g_spent;
         s.run_frame();
-        if (work) fprintf(work, "%u %.1f %.1f %u %08x\n", s.frames, 1000 * (own() - before), (g_spent.translating - was.translating) * 1e3 / ticks, s.gx->vertices, s.cpu.pc);
+        if (work) fprintf(work, "%u %.1f %.1f %u %08x %.1f %u %u\n", s.frames, 1000 * (own() - before), (g_spent.translating - was.translating) * 1e3 / ticks, s.gx->vertices, s.cpu.pc, (g_spent.paging - was.paging) * 1e3 / ticks, g_spent.paged - was.paged, g_spent.away - was.away);
         if (hash && s.frames % hash == 0) {
             u64 h = 1;
             for (u32 a = 0x3400; a < 0x01800000; a += 8) { u64 v; memcpy(&v, s.mem + a, 8); h = (h ^ v) * 0xFF51AFD7ED558CCDull, h ^= h >> 32; }

@@ -62,6 +62,11 @@ forgotten.
   back as they were written. On the Switch 2, where accesses don't fault, a program that
   gives the tables' register something is translated again, with its addresses looked at for those, too: they have a bit that memory's don't. The locked cache's have it as well, and take the
   slow way there.
+- **Memory that isn't there** (`System::page_in`). The maker's library gives a GameCube's program more memory than it has: addresses from 0x7E000000 on, whose pages are in the sound's memory and come to some
+  of the processor's as they're touched, by the exception of an access its tables don't have. One game keeps the list of what it has loaded there. Without the exception what it wrote was nowhere and
+  it read zeros, so it loaded something twice, and looked for the second one for ever in a file that had it once. Translated code can't stop in the middle of an instruction, so the program's handler is run
+  right there by the reference, to its end: the registers are put back, and the access is done again. It waits for the sound memory's copy with interrupts off, which is all that
+  has to happen meanwhile, so the time that takes goes by at once: gone round one instruction at a time it was 3 to 4 ms for each page, and a second where a game brings 250 in a field. The tables' marks for pages read and written are kept too: by them it chooses the page that goes, and whether it has to be taken back. `dcbz` doesn't look at the tables
 
 - **What a loop keeps from one time round to the next.** Each block that's jumped to used to start with nothing known: which registers are floats, and that floating point may be used,
   was found again each time round. Now it's worked out for a whole range, from all the ways to each block (`State`), and a branch makes what's missing only on the way that's taken.
@@ -802,7 +807,7 @@ then is what the program had no place for: the chip got all), and 64 KB go and c
   without its thread.
 - `scenes` in place of a file, on the console, draws all that's in `sdmc:/cachalote/scenes` (`*.gx` and their `.show`; a Wii's start with w)
   and keeps each picture beside it, `.dk` or `.gl`: width, height, and the pixels. `tests/dktexts.sh` tries a scene's shaders with uam on the PC.
-- A field that took much more than its time is told in the log with whose it was: graphics, the painter, code that had to be made, the disc. `0-0:slow` among the keys counts, each five seconds, what
+- A field that took much more than its time is told in the log with whose it was: graphics, the painter, code that had to be made, the disc, the program's pages brought (and how many, and the accesses not to memory). `0-0:slow` among the keys counts, each five seconds, what
   left the translated code for a slow way, and from where.
 - `tests/pace.cpp` has the pace of the pictures by itself, against a screen and a chip made up: programs of sixty and thirty a second, light, dear and with tails.
 - A program that stops drawing for five seconds, or jumps to where there's no code, leaves its state in the log.

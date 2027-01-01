@@ -623,7 +623,8 @@ u32 classed_by(const u8 *mem, u32 pc) {
     }
     return ~0u;
 }
-u32 ppc_mapped(const Cpu &c, u32 ea) {
+u32 ppc_mapped(const Cpu &c, u32 ea, bool write, bool &missing) {
+    missing = false;
     const u32 where = c.spr[SPR_SDR1], s = c.sr[ea >> 28];
     if (!where || s >> 31) return ea;
     const u32 id = s & 0xFFFFFF, index = ea >> 12 & 0xFFFF, hash = (id & 0x7FFFF) ^ index;
@@ -631,11 +632,14 @@ u32 ppc_mapped(const Cpu &c, u32 ea) {
         const u32 h = second ? ~hash : hash, group = (where & 0xFE000000) | ((where >> 16 & 0x1FF) | (h >> 10 & where & 0x1FF)) << 16 | (h & 0x3FF) << 6;
         if (!is_memory(group & PHYS)) return ea;
         for (u32 j = 0; j < 8; j++) {
-            const u8 *e = c.mem + (group & PHYS) + 8 * j;
-            if (be32(e) == (1u << 31 | id << 7 | second << 6 | index >> 10)) return (be32(e + 4) & ~4095u) | (ea & 4095);
+            u8 *const e = c.mem + (group & PHYS) + 8 * j;
+            if (be32(e) != (1u << 31 | id << 7 | second << 6 | index >> 10)) continue;
+            const u32 page = be32(e + 4), marked = page | 0x100 | (write ? 0x80 : 0);
+            if (marked != page) put32(e + 4, marked);
+            return (page & ~4095u) | (ea & 4095);
         }
     }
-    return ea;
+    return missing = true, ea;
 }
 
 void ppc_rare(Cpu *c, u32 inst, u32 pc) {

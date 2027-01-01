@@ -1123,8 +1123,8 @@ static std::string play(Chosen &chosen) {
         const u64 now = armGetSystemTick();
         const u64 painting = r.painting;
         if (const auto ms = [](u64 t) { return armTicksToNs(t) / 1e6; }; ms(now - ticks) > 60)  // (a stop that's felt: whose it was)
-            LOG("[slow] field %u: %.0f ms, %.0f of them for the painter, who painted for %.0f: graphics %.0f, of it textures %.0f; translating %.0f; waiting for the disc %.0f; %u programs so far\n", s.frames, ms(now - ticks), ms(r.waited - waited_before), ms(painting - painted_before),
-                ms(g_spent.graphics - before.graphics), ms(g_spent.textures - before.textures), ms(g_spent.translating - before.translating), ms(g_spent.disc - before.disc), r.programs.load());
+            LOG("[slow] field %u: %.0f ms, %.0f of them for the painter, who painted for %.0f: graphics %.0f, of it textures %.0f; translating %.0f; waiting for the disc %.0f; bringing pages %.0f (%u); %u accesses not to memory; %u programs so far\n", s.frames, ms(now - ticks), ms(r.waited - waited_before), ms(painting - painted_before),
+                ms(g_spent.graphics - before.graphics), ms(g_spent.textures - before.textures), ms(g_spent.translating - before.translating), ms(g_spent.disc - before.disc), ms(g_spent.paging - before.paging), g_spent.paged - before.paged, g_spent.away - before.away, r.programs.load());
         waited_before = r.waited, painted_before = painting;
         busy += t0 - ticks, worst = std::max(worst, t0 - ticks), late += armTicksToNs(t0 - ticks) > 16600000;
         ticks = now;
@@ -1152,6 +1152,7 @@ static std::string play(Chosen &chosen) {
                 LOG("[pace] from the controllers to the screen: %.1f ms, %.2f pictures before; %u late; begins %.1f ms before (%.1f of guard, %.1f ahead), the screen's each %.3f, at most %.2f off\n", armTicksToNs(t.held) / 1e6, t.before, t.late,
                     armTicksToNs(t.lead) / 1e6, armTicksToNs(t.guard) / 1e6, armTicksToNs(t.ahead) / 1e6, armTicksToNs(t.each * 100) / 1e8, armTicksToNs(t.stray) / 1e6);
             }
+            if (p.paged) LOG("[paged] %u pages brought, %.2f ms for each field\n", p.paged, each(p.paging));
             if (s.gave_way) LOG("[later] %u slices of threads left for the next field so far\n", s.gave_way);
             LOG("[sound] %u ms wait to be heard, at least; dry %u times, %u left out, so far\n", (u32)sound::least / 48, (u32)sound::dry, (u32)sound::full);
             if (g_link) g_link->fps = (u32)(0.5 + 300e9 / armTicksToNs(ticks - since));

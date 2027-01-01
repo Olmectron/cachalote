@@ -51,8 +51,9 @@ inline bool is_memory(u32) { return true; }
 constexpr bool HARDWARE = true;
 constexpr u32 PHYS = 0x3FFFFFFF;      // from an effective address to a physical one: the consoles' systems map memory just so
 // What a program maps by pages of its own (few do, and just some data): `ea` as the tables have it now, or as it is without them. Such addresses are
-// past all memory, so accesses to them come to C++.
-u32 ppc_mapped(const Cpu &c, u32 ea);
+// past all memory, so accesses to them come to C++. The page is marked as read, or written, for who looks at that to choose which one goes.
+// missing: whether there are tables and they don't have it.
+u32 ppc_mapped(const Cpu &c, u32 ea, bool write, bool &missing);
 constexpr u32 PAGED = 0x20004000;  // where the physical addresses end that have anything behind
 // The physical addresses with memory (24 MB, or 64 more, and the locked cache; what's asked of others gets 0, not a fault)
 inline bool is_memory(u32 p) { return p < 0x02000000 || (p >= 0x10000000 && p < 0x14000000) || (p >= 0x20000000 && p < 0x20004000); }

@@ -137,6 +137,9 @@ struct System {
 
     // ---- the processor's side
     void exception(u32 vector);
+    u32 paged(u32 addr, bool write);    // the physical address of one the program maps by pages of its own, which it may have to bring first
+    bool page_in(u32 addr, bool write);
+    bool paging = false;                // the program's own handler is at it
     void update_interrupts();
     void irq(u32 bit, bool on);
     u32 read(u32 addr, u32 size);
@@ -299,6 +302,7 @@ struct System {
     void audio_event();
     void dsp_interrupts();
     void aram_dma();
+    void aram_done();
     struct Dsp;
     Dsp *dsp;  // the sound processor, at a high level (hw/dsp.cpp)
     u32 mem_regs[0x40]{};

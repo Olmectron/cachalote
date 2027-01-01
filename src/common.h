@@ -41,7 +41,7 @@ inline u64 ticks_second() {
     return 1;
 #endif
 }
-struct Spent { u64 graphics = 0, drawing = 0, disc = 0, translating = 0; u32 draws = 0, copies = 0, pictures = 0, peeks = 0, translated = 0, vertices = 0; u64 textures = 0, hashed = 0, walking = 0, reader = 0, joy = 0, mixing = 0; u32 told_late = 0, away = 0; u64 waits = 0, saved = 0; u32 tried = 0, stepped = 0, held = 0; };  // (reader, joy, mixing: waiting for them; away: what translated code asked C++ to read or write; waits: looking for the program's waiting loops, how often and by how many instructions, how often one was known, and the cycles not done)
+struct Spent { u64 graphics = 0, drawing = 0, disc = 0, translating = 0; u32 draws = 0, copies = 0, pictures = 0, peeks = 0, translated = 0, vertices = 0; u64 textures = 0, hashed = 0, walking = 0, reader = 0, joy = 0, mixing = 0; u32 told_late = 0, away = 0; u64 waits = 0, saved = 0; u32 tried = 0, stepped = 0, held = 0; u64 paging = 0; u32 paged = 0; };  // (paging, paged: bringing pages of a program's own, System::page_in, and how many; reader, joy, mixing: waiting for them; away: what translated code asked C++ to read or write; waits: looking for the program's waiting loops, how often and by how many instructions, how often one was known, and the cycles not done)
 inline Spent g_spent;
 inline u32 be32(const void *p) { u32 v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
 inline u64 be64(const void *p) { u64 v; memcpy(&v, p, 8); return __builtin_bswap64(v); }

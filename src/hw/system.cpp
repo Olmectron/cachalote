@@ -145,7 +145,7 @@ void System::run_until(u64 t) {
                     case E_SHOW: if (!at_retrace()) show(); break;
                     case E_DEC: dec_pending = true, update_interrupts(); break;
                     case E_AUDIO: audio_event(); break;
-                    case E_ARAM: dsp_control = (dsp_control & ~0x200) | 0x20, dsp_interrupts(); break;
+                    case E_ARAM: aram_done(); break;
                     case E_COVER: cover_event(); break;
                     case E_DISC:
                         if (ipc && !ipc->reading.empty()) { ipc->disc_event(*this); break; }
@@ -257,6 +257,46 @@ void System::exception(u32 v) {
     cpu.srr1 = cpu.msr & MSR_KEPT;
     cpu.msr &= ~(MSR_EE | MSR_PR | MSR_FP | MSR_IR | MSR_DR | MSR_RI | 0x0D00);
     cpu.pc = v;
+}
+// Memory that isn't there. The maker's library gives a GameCube's program more than it has: addresses from 0x7E000000 on, whose pages are in the sound's memory and come
+// to some of the processor's when they're touched. The access is an exception, the program's handler brings the page (and takes another one back, if it was written), and the
+// access is done again. Translated code can't stop in the middle of an instruction, so the handler is run here, to its end, one instruction at a time: it returns to a place
+// where there's no code, the registers are as they were, and only the memory and the time aren't. It waits for the sound memory's copy with interrupts off: that's the only
+// thing that has to happen meanwhile, and the time it takes is passed over. Programs with tables and no handler of theirs (the system's own doesn't begin with a branch) read zeros there, as before.
+u32 System::paged(u32 a, bool write) {
+    bool missing;
+    u32 p = ppc_mapped(cpu, a, write, missing);
+    if (missing && page_in(a, write)) p = ppc_mapped(cpu, a, write, missing);
+    return p & PHYS;
+}
+bool System::page_in(u32 a, bool write) {
+    constexpr u32 BACK = 4, RFI = 0x4C000064, MOST = 20000000;
+    if (paging || a >> 31 || be32(ram(0x300)) >> 26 != 18) return false;  // (above, the system's blocks map everything)
+    const u64 t0 = ticks_now();
+    alignas(16) u8 kept[offsetof(Cpu, irq)];
+    memcpy(kept, &cpu, sizeof kept);
+    paging = true;
+    cpu.pc = BACK, exception(0x300);
+    cpu.spr[SPR_DAR] = a, cpu.spr[SPR_DSISR] = 0x40000000 | (write ? 0x02000000 : 0);
+    bool done = false;
+    for (u32 n = 0; n < MOST && !done && !quit; n++) {
+        if (at[E_ARAM] != NEVER) {  // (it would go round some thirty thousand instructions till the copy's over: that time goes by at once)
+            if (const u64 now = time(); at[E_ARAM] > now) cpu.cycles -= (s32)(((at[E_ARAM] - now) << 8) / (256 + cpu.slower)) + 1;
+            at[E_ARAM] = NEVER, aram_done();
+        }
+        if (!is_ram(cpu.pc, 4)) break;
+        const u32 w = be32(ram(cpu.pc));
+        if (!(cpu.msr & MSR_FP) && needs_fp(w)) { exception(0x800); continue; }
+        cpu.cycles--, ppc_step(cpu, w);
+        done = w == RFI && cpu.pc == BACK;
+    }
+    if (static u32 told = 0; !done && told++ < 8) LOG("[paged] the page of %08x didn't come: its handler was at %08x\n", a, cpu.pc);
+    const s32 left = cpu.cycles;
+    memcpy((void *)&cpu, kept, sizeof kept);
+    cpu.cycles = left, paging = false;
+    if (left < 0) cut = true;  // (time went by, it isn't that the program waits)
+    g_spent.paging += ticks_now() - t0, g_spent.paged++;
+    return done;
 }
 void System::update_interrupts() { cpu.irq = (pi_cause & pi_mask & 0x7FFF) || dec_pending ? MSR_EE : 0; }
 void System::irq(u32 bit, bool on) {
@@ -467,7 +507,10 @@ u32 System::list_status(bool taken) {
 }
 u32 System::read(u32 a, u32 n) {
     u32 p = a & PHYS;
-    if (p >= PAGED) p = ppc_mapped(cpu, a) & PHYS;
+    if (p >= PAGED) {
+        if (n > 1 && (a & 4095) + n > 4096) { u32 v = 0; for (u32 k = 0; k < n; k++) v = v << 8 | read(a + k, 1); return v; }  // (in two pages)
+        p = paged(a, false);
+    }
     if (!(p >> HW_BIT & 1) || p >= 0x10000000) {
         if (!is_memory(p) || !is_memory(p + n - 1)) return 0;
         const u8 *m = mem + p;
@@ -575,7 +618,10 @@ u32 System::read(u32 a, u32 n) {
 
 void System::write(u32 a, u64 v64, u32 n) {
     u32 p = a & PHYS;
-    if (p >= PAGED) p = ppc_mapped(cpu, a) & PHYS;
+    if (p >= PAGED) {
+        if (n > 1 && (a & 4095) + n > 4096) { for (u32 k = 0; k < n; k++) write(a + k, v64 >> 8 * (n - 1 - k) & 255, 1); return; }
+        p = paged(a, true);
+    }
     if (p < 0x08000000 || p >= 0x10000000) {
         if (!is_memory(p) || !is_memory(p + n - 1)) return;
         u8 *m = mem + p;
@@ -1197,6 +1243,7 @@ void System::audio_event() {  // one buffer done, or the first: the next one sta
     dsp_interrupts();
 }
 void System::dsp_interrupts() { irq(INT_DSP, (dsp_control & 8 && dsp_control & 16) || (dsp_control & 0x20 && dsp_control & 0x40) || (dsp_control & 0x80 && dsp_control & 0x100)); }
+void System::aram_done() { dsp_control = (dsp_control & ~0x200) | 0x20, dsp_interrupts(); }
 void System::aram_dma() {
     const u32 n = ar_count & 0x7FFFFFFF;
     const bool out = ar_count >> 31;
