@@ -2442,9 +2442,25 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     t.e(MSR_FPCR | ZR);
     t.e(0xA8CA7BFD), t.e(RET);
     (void)leave2;
-    // hardware registers: the address in w16, a value in x17
+    // hardware registers: the address in w16, a value in x17.
+    // Where accesses fault (Code::faults), one that did so once comes here for ever, and it may be a function that copies anything, or what
+    // looks into a program's own pages: most of what it does later is to memory, which needs no call
+    const auto memorys = [&](bool load, u32 s) {
+        if (!HARDWARE || !k.faults) return;
+        const u32 hw = t.here();
+        t.e(tb(TBNZ, T0, HW_BIT));
+        const u32 page = t.here();
+        t.e(tb(TBNZ, T0, PAGED_BIT));
+        const u32 turned = s == 3 ? REVX : s == 2 ? REV : REV16, v = load ? T0 : T1;
+        t.e(logic_imm(AND, T0, T0, PHYS));
+        if (!load && s) t.e(rr(turned, T1, T1));
+        t.e(ls_idx(load, s, v, MEM, T0));
+        if (load && s) t.e(rr(turned, T0, T0));
+        t.e(RET), t.patch(hw, t.here()), t.patch(page, t.here());
+    };
     for (u32 s = 0; s < 4; s++) {
         stubs.read[s] = place();
+        memorys(true, s);
         t.e(push2(14, 15)), t.e(push2(T2, T2));
         state(t, false, false);
         if (s == 3) {
@@ -2457,6 +2473,7 @@ void code_init(Code &k, u8 *rw, u8 *rx, u32 cap) {
     }
     for (u32 s = 0; s < 4; s++) {
         stubs.write[s] = place();
+        memorys(false, s);
         // what's written most, the graphics FIFO, needs no call: Cpu::wgp is where it goes, and C++ empties it when the slice ends
         auto turn = [&] { t.e(logic_imm(EOR, T0, T0, 0x0C000000)), t.e(logic_imm(EOR, T0, T0, 0x8000)); };
         turn(), t.e(HARDWARE ? logic_imm(ANDS, ZR, T0, PHYS & ~31u) : dp(SUBS, ZR, T0, T0 + 1));  // (any of its 32 bytes is the same door)

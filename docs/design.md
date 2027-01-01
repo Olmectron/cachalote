@@ -24,7 +24,8 @@ forgotten.
 - **Memory at each of its addresses** (`Code::faults`: the Switch 1, and the PC's tests on AArch64). There the block is 4 GB of addresses with the
   memory mapped wherever the console has it, so an access is one instruction, with no mask and no test. One that isn't to memory stops the
   processor, the fault is taken (`switch/memory.cpp`), and that access is written over with a branch to the way that asks C++ (`code_fault`): each
-  stops once. Some 150 of a program's do. It takes the program's own handle, which the homebrew loader gives; without it, or on the Switch 2, it's
+  stops once. Some 150 of a program's do. That way looks first whether the address is memory's after all, and then needs no call: a function that copies anything, or one that reads a program's own pages, is sent there by
+  one access and does all its others there too (Prince of Persia: some 65 thousand a field in a fight, about 11 ms of its 20 on a Switch, by what each took in its longest fields). It takes the program's own handle, which the homebrew loader gives; without it, or on the Switch 2, it's
   the way above. `NOFAULTS=1` on the PC and `:masks` among the console's keys ask for that one.
 - **Big pages.** That memory and the made code are aligned as the processor's pages of 2 MB are. A program's code is some 20 MB that run all over,
   and libnx puts it at any address, by pages of 4 KB: the processor's own list of pages is too short for that (`:small` among the keys: as it was).
