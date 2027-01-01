@@ -24,8 +24,9 @@ forgotten.
 - **Memory at each of its addresses** (`Code::faults`: the Switch 1, and the PC's tests on AArch64). There the block is 4 GB of addresses with the
   memory mapped wherever the console has it, so an access is one instruction, with no mask and no test. One that isn't to memory stops the
   processor, the fault is taken (`switch/memory.cpp`), and that access is written over with a branch to the way that asks C++ (`code_fault`): each
-  stops once. Some 150 of a program's do. That way looks first whether the address is memory's after all, and then needs no call: a function that copies anything, or one that reads a program's own pages, is sent there by
-  one access and does all its others there too (Prince of Persia: some 65 thousand a field in a fight, about 11 ms of its 20 on a Switch, by what each took in its longest fields). It takes the program's own handle, which the homebrew loader gives; without it, or on the Switch 2, it's
+  stops once. Some 150 of a program's do. An instruction that faulted once takes the slow way from then on, but its later
+  accesses may well be to ordinary memory: a function that copies anything is used for both. So the slow way first checks for ordinary memory, and only calls C++ for the rest.
+  This mode needs the program's own handle, which the homebrew loader gives; without it, or on the Switch 2, it's
   the way above. `NOFAULTS=1` on the PC and `:masks` among the console's keys ask for that one.
 - **Big pages.** That memory and the made code are aligned as the processor's pages of 2 MB are. A program's code is some 20 MB that run all over,
   and libnx puts it at any address, by pages of 4 KB: the processor's own list of pages is too short for that (`:small` among the keys: as it was).
@@ -63,14 +64,18 @@ forgotten.
   back as they were written. On the Switch 2, where accesses don't fault, a program that
   gives the tables' register something is translated again, with its addresses looked at for those, too: they have a bit that memory's don't. The locked cache's have it as well, and take the
   slow way there.
-- **Memory that isn't there** (`System::page_in`). The maker's library gives a GameCube's program more memory than it has: addresses from 0x7E000000 on, whose pages are in the sound's memory and come to some
-  of the processor's as they're touched, by the exception of an access its tables don't have. One game keeps the list of what it has loaded there. Without the exception what it wrote was nowhere and
-  it read zeros, so it loaded something twice, and looked for the second one for ever in a file that had it once. Translated code can't stop in the middle of an instruction, so the program's handler is run
-  right there by the reference, to its end: the registers are put back, and the access is done again. It waits for the sound memory's copy with interrupts off, which is all that
-  has to happen meanwhile, so the time that takes goes by at once: gone round one instruction at a time it was 3 to 4 ms for each page, and a second where a game brings 250 in a field. The tables' marks for pages read and written are kept too: by them it chooses the page that goes, and whether it has to be taken back. `dcbz` doesn't look at the tables
-- **The pages used last are kept** (`Cpu::kept`), as a processor keeps them: 64 that were read and 64 that were written, which the slow paths of translated code look in before they ask C++. Without them each access walked the
-  tables in C++, 0.16 us on a Switch: Prince of Persia moves lists of its own there by words as it loads, 4.9 million accesses in a field, and stood still for 0.8 s. They're forgotten as a processor's are (`tlbie`, which
-  translated code left out till then, and the segments' and tables' registers), and after each page brought
+- **Memory brought by pages** (`System::page_in`). Nintendo's library can give a GameCube program more memory than the console has. The extra addresses start at 0x7E000000, and their pages are
+  kept in the sound's memory. Touching a page that isn't in main memory raises an exception, and the program's own handler copies it in.
+  - *How it's done:* translated code can't stop in the middle of an instruction. So the reference interpreter runs the handler to its end on the spot, the registers are put back, and the
+    access is done again.
+  - *The wait:* the handler waits for the copy from the sound's memory, with interrupts off. That time is skipped at once: interpreting the loop took 3 to 4 ms a page, and a game may bring
+    250 pages in a field.
+  - *Marks:* the tables' marks for pages read and written are kept up to date, because the handler uses them to choose which page to replace and whether to save it first.
+  - *Limits:* a program without a handler of its own reads zeros there. `dcbz` doesn't look at the tables yet.
+  - *Symptom without it:* Prince of Persia keeps its list of loaded resources there. The list was lost, so it loaded something twice and searched for ever for a second copy.
+- **The pages used last are remembered** (`Cpu::kept`), like a processor's TLB: 64 entries for reading and 64 for writing. Translated code's slow way looks there before it calls C++ to walk the
+  tables, which takes 0.16 us on a Switch. Prince of Persia makes up to 4.9 million such accesses in one field as it loads: without this it stood still for 0.8 s. Entries are forgotten at `tlbie`, when
+  the segment registers or SDR1 change, and after each page brought.
 
 - **What a loop keeps from one time round to the next.** Each block that's jumped to used to start with nothing known: which registers are floats, and that floating point may be used,
   was found again each time round. Now it's worked out for a whole range, from all the ways to each block (`State`), and a branch makes what's missing only on the way that's taken.
@@ -811,7 +816,7 @@ then is what the program had no place for: the chip got all), and 64 KB go and c
   without its thread.
 - `scenes` in place of a file, on the console, draws all that's in `sdmc:/cachalote/scenes` (`*.gx` and their `.show`; a Wii's start with w)
   and keeps each picture beside it, `.dk` or `.gl`: width, height, and the pixels. `tests/dktexts.sh` tries a scene's shaders with uam on the PC.
-- A field that took much more than its time is told in the log with whose it was: graphics, the painter, code that had to be made, the disc, the program's pages brought (and how many, and the accesses not to memory). `0-0:slow` among the keys counts, each five seconds, what
+- A field that took much more than its time is told in the log with whose it was: graphics, the painter, code that had to be made, the disc, and the program's pages (the time, how many, and how many accesses went to C++). `0-0:slow` among the keys counts, each five seconds, what
   left the translated code for a slow way, and from where.
 - `tests/pace.cpp` has the pace of the pictures by itself, against a screen and a chip made up: programs of sixty and thirty a second, light, dear and with tails.
 - A program that stops drawing for five seconds, or jumps to where there's no code, leaves its state in the log.

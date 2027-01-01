@@ -358,7 +358,7 @@ static int usage() {
          "  --clock N          the time it starts at, in seconds since 1970: programs take their chance from it\n"
          "  --reference        no translation: instructions one by one\n"
          "  --hash N           print a checksum of the memory every N fields\n"
-         "  --work FILE        each field's milliseconds here, of them for new code, the vertices so far, where it is, those for pages brought, how many, and accesses not to memory, to that file\n"
+         "  --work FILE        each field's milliseconds here, of them for new code, the vertices so far, where it is, those for pages brought, how many, and accesses that went to C++, to that file\n"
          "  --apart            the commands' reading and OpenGL each on a thread of its own, as on the console\n"
          "  --record N,N,...   four pictures' drawing from each of those fields on, to PREFIX-N.gx\n"
          "  --trace N          two fields' calls from field N on, by the reference, to PREFIX.calls\n"
