@@ -14,6 +14,18 @@ struct Pace {
     using Ticks = double;
     // second: in ticks
     explicit Pace(Ticks second) : field(second / 60), least_guard(second / 1000), spare(second / 1000), guard(least_guard) {}
+    void restart_timing() {
+        std::lock_guard l(mutex);
+        seen = astray = strays = twos = 0;
+        working = false;
+        cost_at = 0;
+        aimed = shown = count;
+        line = turn = 0;
+        began = 0;
+        own_clock = counted = waits = 0;
+        fields = slower = 0;
+        given_up = false;
+    }
     // ---- the screen's times: each one it says it is, smoothed
     void screen(u64 now) {
         std::lock_guard l(mutex);

@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "../src/disc/disc.h"
+#include "../src/input/tempo.h"
 #include "../src/front/games.h"
 #include "../src/front/around.h"
 #include "../src/front/filters.h"
@@ -441,8 +442,11 @@ alignas(0x1000) u8 parts[4][0x1000];
 Thread thread;
 float place;       // between the last frame got and the next
 s16 last[2];
+std::atomic<float> multiplier{1.f};
+Tempo tempo;
+bool preserve = false;
 void put(const s16 *p, u32 n, u32 rate) {
-    const float step = rate / 48000.0f * (1 + std::clamp(((float)least - (float)kept) / 192000, -0.0075f, 0.0075f));
+    const float step = (preserve ? 1.f : multiplier.load(std::memory_order_relaxed)) * rate / 48000.0f * (1 + std::clamp(((float)least - (float)kept) / 192000, -0.0075f, 0.0075f));
     for (u32 k = 0; k < n; k++, p += 2) {
         for (; place < 1; place += step) {
             const u32 h = head.load(std::memory_order_relaxed);
@@ -542,6 +546,10 @@ static void stop(const Code &k, const n64::Code *other) {  // other: a cartridge
 }  // namespace prof
 
 // ---- the controllers
+static FastForward g_ff;
+static bool g_allow_ff;
+static std::atomic<u32> g_ff_target{0};
+static std::atomic<bool> g_ff_mute{false};
 static Options g_options;  // this game's
 static controls::Player g_players[4];
 static std::unique_ptr<Link> g_link;  // Toronja Link
@@ -637,6 +645,11 @@ static u32 g_quiet[4];  // what closed the settings isn't the program's until it
 static controls::Hand fingers_of(u32 k, controls::Kind is) {
     controls::Hand h = pads::hand(k, g_options.controls, is);
     g_quiet[k] &= h.buttons, h.buttons &= ~g_quiet[k];
+    if (!k && g_allow_ff && g_options.ff_key) {
+        g_ff.sample(k, h.buttons, g_options.ff_key, g_options.ff_toggle);
+        if (g_ff.suppressed & controls::ZL) h.trigger[0] = 0;
+        if (g_ff.suppressed & controls::ZR) h.trigger[1] = 0;
+    }
     return h;
 }
 // What a player holds, less what's held for the next layout: that isn't the program's
@@ -919,6 +932,7 @@ static void measure(System &s) {
     static readings::Measured m;
     Renderer &r = *s.gx->render;
     const Options &o = g_options;
+    const u32 target = g_ff_target.load();
     if (!o.show_fps && !o.show_size && !o.show_stats) { if (std::exchange(there, false)) r.readings(nullptr, 0, 0); last = 0; return; }
     if (last && s.frames - fields < 30) return;
     const u64 now = armGetSystemTick(), took = now - last;
@@ -948,7 +962,12 @@ static void measure(System &s) {
     }
     last = now, fields = s.frames, drawn = r.drawn, seen = r.seen_between;
     if (!good) return;
-    const readings::Drawn d = readings::draw(readings::lines(m, o.show_fps, o.show_size, o.show_stats), on_screen(24));
+    auto lines = readings::lines(m, o.show_fps, o.show_size, o.show_stats);
+    if (target && o.show_fps) {
+        lines[0].text = std::to_string((u32)(m.shown + .5f)) + " FPS";
+        lines.insert(lines.begin()+1, {"Speed " + std::to_string((u32)(m.speed*100+.5f)) + "% / " + std::to_string(target) + "%", readings::WHITE});
+    }
+    const readings::Drawn d = readings::draw(lines, on_screen(24));
     r.readings(d.w ? (const u8 *)d.px.data() : nullptr, d.w, d.h), there = true;
 }
 
@@ -1184,6 +1203,8 @@ static std::string play(Chosen &chosen) {
     g_smooth = g_options.between;
     s.gx->render = start_renderer(g_drawn = g_size ? g_size : g_options.quarters(g_docked));
     if (!s.gx->render) return "OpenGL doesn't start here.";
+    g_ff = {};
+    g_allow_ff = !chosen.together && !g_options.link && controls::can_be_held(g_options.ff_key);
     // With others, what the program can see of this console is what all have
     Together *const others = chosen.together && chosen.together->what() == Together::ALIKE ? chosen.together.get() : nullptr;
     s.same = others, use_shape(s, others), s.speak(others ? others->setup().language : g_options.speaks(s.languages()));
@@ -1205,7 +1226,10 @@ static std::string play(Chosen &chosen) {
     if (s.wii) h.miis = console_miis();
     if (chosen.together) g_options.wireless = 0;  // (the consoles' own network is taken)
     h.letters = ui::g_font = front_host().font;
-    h.sound = [](const s16 *p, u32 n, u32 rate) { sound::put(p, n, rate); if (g_link) g_link->sound(p, n, rate); };
+    h.sound = [](const s16 *p, u32 n, u32 rate) { if (g_ff_mute.load(std::memory_order_relaxed)) return;
+        if (sound::preserve) sound::tempo.feed(p, n, rate, sound::multiplier.load(std::memory_order_relaxed), sound::put);
+        else sound::put(p, n, rate);
+        if (g_link) g_link->sound(p, n, rate); };
     h.pad = read_pad, h.wii_pad = read_wii_pad, g_wii = s.wii, g_cartridge = cartridge, pads::sensors(true);
     if (others) {
         others->held = read_pad, others->held_remote = read_wii_pad;
@@ -1254,6 +1278,28 @@ static std::string play(Chosen &chosen) {
         if (ours) note_until = s.frames;
         asked_for = s.gx->render->shows;
     };
+    bool fast = false;
+    u32 ff_indicator_side = 0;
+    u64 ff_since = 0;
+    double ff_elapsed = 0;
+    const auto speed = [&](bool enable) {
+        if (enable == fast) return;
+        s.gx_now();
+        fast = enable;
+        g_ff_mute = fast && g_options.ff_audio == 1;
+        sound::tempo.reset();
+        sound::preserve = fast && g_options.ff_audio == 0;
+        g_ff_target = fast ? g_options.ff_percent() : 0u;
+        sound::multiplier = fast && g_options.ff_audio != 1 ? g_options.ff_percent()/100.f : 1.f;
+        ff_since = armGetSystemTick();
+        ff_elapsed = 0;
+        g_vsync = fast ? 0u : g_options.vsync;
+        g_smooth = fast ? 0u : g_options.between;
+        s.gx->render->between = fast ? 0u : g_options.between;
+        // Rebase the screen scheduler after leaving uncapped presentation.
+        if (beat::pace) beat::pace->restart_timing();
+        if (!fast && ff_indicator_side) s.gx->render->name(nullptr, 0, 0), ff_indicator_side = 0;
+    };
     h.present = [&](const Picture &p) {
         last = p;
         if (g_options.show_stats) cores::here();  // (this core's: what's measured is asked for from the reader's)
@@ -1264,15 +1310,32 @@ static std::string play(Chosen &chosen) {
         if (std::string w; places::news(w)) write_note(drawer(), w.empty() ? "" : w + " (Hold + and - to leave)"), note_until = w.empty() ? 0 : ~0u;
         if (note_until && s.frames >= note_until) note_until = 0, drawer().note(nullptr, 0, 0);
         if (const u32 n = std::popcount(g_plan.mask(JoyPlan::HERE)); std::exchange(g_layout_changed, false) && n)
-            use_screens(drawer()), write_name(*s.gx->render, screens::name(n, g_options.layout[n - 1])), layout_until = s.frames + 150;
+            use_screens(drawer()), write_name(*s.gx->render, screens::name(n, g_options.layout[n - 1])), layout_until = s.frames + 150, ff_indicator_side = 0;
         if (s.disc && s.disc->number != in_drive) {
             in_drive = s.disc->number, disc_until = s.frames + 180;
             write_name(drawer(), "Disc " + std::to_string(in_drive + 1));
+            ff_indicator_side = 0;
         }
-        if (disc_until && s.frames >= disc_until) disc_until = 0, drawer().name(nullptr, 0, 0);
+        if (disc_until && s.frames >= disc_until) disc_until = 0, ff_indicator_side = 0, drawer().name(nullptr, 0, 0);
         if (layout_until && s.frames >= layout_until) {  // (kept once they've stopped at one)
-            layout_until = 0, drawer().name(nullptr, 0, 0);
+            layout_until = 0, ff_indicator_side = 0, drawer().name(nullptr, 0, 0);
             s.keeper.post([o = g_options, to = settings_file(front_host(), path)] { o.save(to); });
+        }
+        const u32 ff_size = (on_screen(24) * 95u + 50u) / 100u;
+        if (fast && !disc_until && !layout_until && ff_indicator_side != ff_size) {
+            // Premultiplied RGBA: two left-pointing triangles, independent of Show FPS.
+            const u32 side = ff_indicator_side = ff_size, w = side * 2 + 2, h = side + 2;
+            std::vector<u32> px(w * h, 0);
+            for (u32 y = 0; y < side; ++y) for (u32 x = 0; x < side * 2; ++x) {
+                const u32 local = x % side;
+                const int dy = std::abs(int(2*y+1) - int(side));
+                if (local < side/5 || local >= side*4/5 || dy > int((local-side/5)*2)) continue;
+                // A one-pixel border, leaving previously painted white pixels intact.
+                for (u32 j = y; j <= y + 2; ++j) for (u32 i = x; i <= x + 2; ++i)
+                    px[j*w+i] |= 0xff000000;
+                px[(y+1)*w+x+1] = 0xffffffff;
+            }
+            drawer().name(reinterpret_cast<const u8 *>(px.data()), w, h);
         }
         if (prof::from && s.frames == prof::from) prof::start();
         const u64 t0 = armGetSystemTick(), read_by_now = g_spent.reader;
@@ -1308,8 +1371,11 @@ static std::string play(Chosen &chosen) {
         const bool leaving = pads::leaving();
         if ((leaving && !held) || (g_link && g_link->menu())) {
             s.gx_now();
+            g_ff = {};
+            speed(false);
             if (others) others->stopped(true);
             g_stopped = true, held = stop(s, p, chosen, others) ? k_leaves + 1 : 1, g_stopped = false, ticks = armGetSystemTick();
+            g_allow_ff = !chosen.together && !g_options.link && controls::can_be_held(g_options.ff_key);
             if (others) others->stopped(false);
             if (!pads::leaving() && held <= k_leaves) held = 0;
             asked_for = r.shows;
@@ -1364,7 +1430,28 @@ static std::string play(Chosen &chosen) {
         // (what was waited for the others isn't this console being slow)
         if (others) if (const u64 more = (others->waited - std::exchange(waited_for_them, others->waited)) * armGetSystemTickFreq()) should += more, due += more, ticks += more;
         if (others && others->hurry()) return s.gx->render->unseen = true, next(p), void(s.gx->render->unseen = false);  // (too far behind them)
-        const u64 field = s.field_seconds() * armGetSystemTickFreq();
+        if (fast != g_ff.active) {
+            speed(g_ff.active);
+            due = should = present_at = armGetSystemTick();
+            behind = kept_waiting = 0;
+            asked_for = s.gx->render->shows;
+            own_since = 0;
+        }
+        if (fast) {
+            ff_elapsed += s.field_seconds();
+            const u64 dt = armGetSystemTick() - ff_since;
+            if (dt >= armGetSystemTickFreq()/10) {
+                const double ratio = ff_elapsed * armGetSystemTickFreq() / dt;
+                if (g_options.ff_audio != 1) {
+                    const u32 buffered = sound::head.load() - sound::tail.load();
+                    const float correction = buffered > 3600 ? 1.08f : buffered < 960 ? .95f : 1.f;
+                    sound::multiplier = std::clamp((float)ratio*correction, .5f, 5.5f);
+                }
+                ff_since += dt;
+                ff_elapsed = 0;
+            }
+        }
+        const u64 field = s.field_seconds() * armGetSystemTickFreq() * (fast ? 100.0 / g_options.ff_percent() : 1.0);
         const bool own = s.field_seconds() >= 0.0175 || !g_vsync || g_other_pace;
         u64 now = armGetSystemTick();
         // Late by more than a field, not counting the time of a load: what's drawn next may be left out
@@ -1377,17 +1464,19 @@ static std::string play(Chosen &chosen) {
         // (for the pictures in between: late as it goes now. A field lost long ago doesn't count, though it's never made up for)
         const double took = now - std::exchange(present_at, now);
         behind = std::clamp(behind * 0.97 + took - field, 0.0, 4.0 * field);
-        s.gx->render->field_ns = armTicksToNs(field), s.gx->render->late = behind > field / 2 && kept_waiting > behind / 2, s.gx->render->hurry = g_options.skip && now > should;
+        s.gx->render->field_ns = armTicksToNs(field), s.gx->render->late = behind > field / 2 && kept_waiting > behind / 2, s.gx->render->hurry = (fast ? g_options.ff_skip : g_options.skip) && now > should;
         if (!own || now > due + 4 * field) due = now;
         next(p), s.goes_on();
         // The picture's gone: the next field begins when it's time, and only then the controllers are read
         now = armGetSystemTick();
         const u64 own_ended = now;
-        if (beat::pace) beat::pace->fills = g_options.between, beat::pace->limit = g_options.between < 2, beat::pace->by_itself = own, beat::pace->rate = g_screen_rate.load();
+        if (beat::pace) beat::pace->fills = fast ? 0u : g_options.between, beat::pace->limit = fast || g_options.between < 2, beat::pace->by_itself = own, beat::pace->rate = g_screen_rate.load();
         // (waited for the painter, by the program: what the reader waited, if the program waited for the reader)
         const u64 painter = r_waited(s);
         kept_waiting = std::min(kept_waiting * 0.97 + painter, 4.0 * field);  // (and if it's who paints that it waits for: otherwise being late isn't those pictures' doing)
-        const u64 begins = own ? due : beat::pace && !g_early ? beat::pace->next(asked_for + 1, now, painter) : 0;
+        const u64 scheduled = own ? due : beat::pace && !g_early ? beat::pace->next(asked_for + 1, now, painter) : 0;
+        // Never sleep through a stale presentation deadline after a speed change.
+        const u64 begins = std::min(scheduled, now + 2 * field);
         if (begins > now) {
             // (what's left until then is good for code not needed yet: a piece takes a millisecond, two at most)
             const u64 piece = armGetSystemTickFreq() / 500;
@@ -1452,6 +1541,9 @@ static std::string play(Chosen &chosen) {
     scribe::start();
     places::g_patience.seconds = 600;  // (a server that went away, a drive taken out: the game waits, and says for whom)
     while (!s.quit) s.run_frame();
+    speed(false);
+    g_ff = {};
+    g_allow_ff = false;
     places::g_patience.seconds = 0;
     s.gx_now();
     if (!program && s.frames > 600) {  // (for its icon in the HOME menu: icon/game.h)

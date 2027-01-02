@@ -23,8 +23,8 @@ struct Menu {
     bool logs = false;             // it can be
     void kept_log(bool good) { said = good ? k_desk ? "It's kept, in the logs folder beside the program." : "It's kept. To share it, in the list: Settings, Logs." : "It couldn't be written on the card.", changed = true; }
     float cost = 0;                // ms the graphics chip takes to show a picture as it's chosen here, 0: not known
-    struct Place { int section = 0, item = 0; bool in_rows = false, searching = false; u32 one = 0; };
-    Place place() const { return s.section < (int)pages.size() ? Place{s.section, s.item, s.in_rows, searching, one} : Place{}; }
+    struct Place { int section = 0, item = 0; bool in_rows = false, searching = false; u32 one = 0; bool fast = false; };
+    Place place() const { return s.section < (int)pages.size() ? Place{s.section, s.item, s.in_rows, searching, one, ff_page} : Place{}; }
     void go(const Place &p);
     void held_as(bool single) { one = single; }  // whose list of buttons is seen first
 
@@ -41,6 +41,7 @@ private:
     controls::Kind kind = controls::KINDS;  // whose buttons are shown
     u32 one = 0;                            // of a single Joy-Con
     int asking = -1;                        // the action whose buttons are waited for
+    bool ff_page = false;
     bool ready = false;
     u32 most = 0, waited = 0;
     int sure = -1;                          // the row, or button (~), that A does if it's pressed again
