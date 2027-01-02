@@ -12,6 +12,7 @@
 #include "settings.h"
 #include "updates.h"
 #include "../mods/textures.h"
+#include "../icon/steamgrid.h"
 
 using namespace controls;
 using namespace ui;
@@ -36,12 +37,17 @@ std::vector<std::string> wrapped(const std::string &s) {
     return v;
 }
 // "the menus' own" files
+std::string cover_path(const std::string &home, const Game &g) {
+    u64 h = 14695981039346656037ull;
+    for (unsigned char c : g.path) h = (h ^ c) * 1099511628211ull;
+    char b[40]; snprintf(b, sizeof b, "/cache/%016llx.sgdb", (unsigned long long)h); return home + b;
+}
 std::string theme_file(const FrontHost &h) { return h.home + "/theme.txt"; }
 }  // namespace
 
 Front::Front(const Stage &st, const FrontHost &h) : stage(st), host(h), picture(1280 * 720), c{picture.data()} {
     g_font = host.font, games.home = host.home;
-    for (const char *d : {"", "/games", "/settings", "/cache"}) mkdir((host.home + d).c_str(), 0777);
+    for (const char *d : {"", "/games", "/settings", "/cache", "/covers", "/icons", "/logos"}) mkdir((host.home + d).c_str(), 0777);
     tabs.load(host.home);
     theme::load(theme_file(host), host.other_theme);
     if (Updates::can(host)) updates = std::make_unique<Updates>(host);
@@ -121,6 +127,13 @@ void Front::fill() {
         if (tabs.current == Tabs::Favorites && !e.favorite) continue;
         visible.push_back(size_t(&g-games.all.data()));
         e.name = g.name, e.picture = g.picture, e.warn = g.state == Game::BAD;
+        {
+            if (FILE *f = fopen(cover_path(host.home,g).c_str(), "rb")) {
+                std::vector<u32> px(list::PIC_W * list::PIC_H);
+                if (fread(px.data(),4,px.size(),f)==px.size()) e.picture.swap(px);
+                fclose(f);
+            }
+        }
         // (the same game twice: from where each is)
         if (g.id.size() > 3) for (const Game &o : games.all) if (&o != &g && o.name == g.name) { e.name += " (" + region(g.id[3]) + ")"; break; }
         const std::string console = g.program ? "Program" : g.cartridge ? "Nintendo 64" : g.cafe ? "Wii U" : g.wii ? "Wii" : "GameCube";
@@ -186,7 +199,7 @@ std::string Front::choose() {
             }
             view.draw(c, how, at, ROWS, 648, zones);
             if (!games.note.empty()) c.rect(30, 636, 1220, 24, S_ROW), c.text(40, 640, cut(games.note, 74).c_str(), S_WARN);
-            foot(n ? "+  Leave     -  Folders     R3  Change View     Y  Settings     X  Options     A  Choose" : "+  Leave     -  Folders     Y  Settings");
+            foot(n ? "+  Leave     -  Folders     L3  Game Cover     R3  Change View     Y  Settings     X  Options     A  Choose" : "+  Leave     -  Folders     Y  Settings");
         }
         if (!next()) return "";
         if (const update::Release *const r = updates ? updates->news() : nullptr) {
@@ -210,6 +223,13 @@ std::string Front::choose() {
         if (tapped >= n) tapped = -1;
         if (view.moving()) fresh = true;
         if (in.down & PLUS) return "";
+        if (n && (in.down & L3)) {
+            const auto selected = at_now();
+            own_settings(true);
+            if (over) return "";
+            fill(), go_to(selected);
+            continue;
+        }
         if (in.down & R3) how = (how + 1) % list::VIEWS, view.renew(), theme::save(theme_file(host)), fresh = true;
         const int was = at;
         if (tapped >= 0) {  // (the cursor goes there; on the one that has it, as A)
@@ -252,16 +272,20 @@ std::string Front::choose() {
 }
 
 // ---- the program's own settings: how the list looks, the colours of every menu. 1: look for the games again; 2: go through the folders
-int Front::own_settings() {
+int Front::own_settings(bool coversOnly) {
     using namespace theme;
     static const char *const k_part[COLOURS] = {"Background", "Buttons and cursor", "Other buttons", "Values"}, *const k_of[3] = {"hue", "strength", "brightness"};
     static const char *const k_part_about[COLOURS] = {"What is behind everything.", "The button that goes on, and the frame of what is chosen.", "The buttons that aren't chosen, and the row under the cursor.", "What each option is set to."};
     ui::Screen m;
     Scroll scroll;
     m.title = "Settings", m.corner = k_corner, m.sections = {"Games list", "Theme", "Own colours"}, m.buttons = {"Back"};
-    enum class Page { Games, Tabs };
-    Page page = Page::Games;
-    const int tabsRow = host.miis ? 4 : 3;
+    enum class Page { Games, Tabs, Covers, Local, Steam };
+    Page page = coversOnly ? Page::Covers : Page::Games;
+    if (coversOnly) {
+        m.in_rows = true;
+        m.title = plain_name(games.all[visible[at]].name, 32);
+    }
+    const int tabsRow = host.miis ? 4 : 3, coversRow = tabsRow + 1;
     const auto submenu = [&](const char *name) {
         m.rows.push_back({name, ""});
         m.rows.back().submenu = true;
@@ -274,7 +298,10 @@ int Front::own_settings() {
     };
     const auto goBack = [&] {
         switch (page) {
+            case Page::Local: openPage(Page::Covers, 0); break;
+            case Page::Steam: openPage(Page::Covers, 1); break;
             case Page::Tabs: openPage(Page::Games, tabsRow); break;
+            case Page::Covers: openPage(Page::Games, coversRow); break;
             case Page::Games: m.in_rows = false; break;
         }
     };
@@ -282,6 +309,7 @@ int Front::own_settings() {
     if (updates) m.sections.push_back("Updates");
     const int p_logs = (int)m.sections.size();
     m.sections.push_back("Logs");
+    if (coversOnly) m.sections.resize(1);
     Chosen &t = chosen();
     const auto done = [&](int r) { return theme::save(theme_file(host)), r; };
     Hsv hsv{};
@@ -289,13 +317,16 @@ int Front::own_settings() {
         const int row = m.in_rows ? m.item : 0;
         if (fresh) {
             m.rows.clear(), m.about.clear(), m.bg = S_BG, m.painted = true;
-            m.sections[0] = page == Page::Tabs ? "Tabs" : "Games list";
+            m.sections[0] = page == Page::Tabs ? "Tabs" : page == Page::Covers ? "Game covers" :
+                            page == Page::Local ? "SD images" : page == Page::Steam ? "SteamGridDB" : "Games list";
             if (m.section == 0 && page == Page::Games) {
                 m.rows = {{"View", list::k_views[t.view]}, {"Look for games again", ""}, {"Look in another folder", ""}};
                 if (host.miis) m.rows.push_back({"Make or change Miis", ""});
                 submenu("Tabs");
+                submenu("Game covers");
                 if (row == tabsRow) m.about.push_back({"Press A to choose and reorder the tabs. Press B to return."});
-                else m.about.push_back({row == 3 ? "In the console's own editor. The Wii's games find in their list the ones made there, when they start." : row == 0 ? std::string(list::k_views_about[t.view]) + " In the list, R3 changes the view." : row == 1 ? "After copying more of them, or taking some away." : k_desk ? "To choose where else the games are." : "To choose where else on the card the games are."});
+                else if (row == coversRow) m.about.push_back({"Press A to choose covers and HOME icons from the SD card or SteamGridDB."});
+                else m.about.push_back({row == 3 ? "In the console's own editor. The Wii's games find in their list the ones made there, when they start." : row == 0 ? std::string(list::k_views_about[t.view]) + " In the list, R3 changes the view and L3 opens Game covers." : row == 1 ? "After copying more of them, or taking some away." : k_desk ? "To choose where else the games are." : "To choose where else on the card the games are."});
             } else if (m.section == 1) {
                 for (int i = 0; i < k_count; i++) {
                     ui::Row r;
@@ -310,12 +341,28 @@ int Front::own_settings() {
                 }
                 m.rows.push_back({"Back to the theme's own", ""});
                 m.about.push_back({row < 12 ? std::string(k_part_about[row / 3]) + " Letters that wouldn't be read on it are made lighter or darker by themselves." : "Takes all of these colours away: the theme's are used."});
+            } else if (page == Page::Covers) {
+                submenu("SD images");
+                submenu("SteamGridDB");
+                m.about.push_back({row == 0 ? "Choose a cover or HOME icon from your SD card." :
+                    "Set your API key and browse artwork for the selected game."});
             } else if (page == Page::Tabs) {
                 for (int id : tabs.order) m.rows.push_back({tabs.label(id),tabs.enabled(id) ? "On" : "Off"});
                 m.rows.push_back({"Restore default tabs",""});
                 m.about.push_back({"At least one tab stays on. L/R switches tabs. ZL/ZR changes pages. Hiding Favorites keeps your choices. You can change Tab order using X and Y."});
             } else if (m.section == p_updates) updates_rows(m, row);
             else if (m.section == p_logs) logs_rows(m, row);
+            else if (page == Page::Local) {
+                m.rows = {{"Choose menu cover", ""}, {"Restore original cover", ""}};
+                if (host.put_icon) m.rows.push_back({"Choose HOME icon", ""});
+                m.about.push_back({row == 1 ? "Remove the saved cover for this game. Your original files stay on the SD card." :
+                    "Choose a PNG, JPG or BMP from cachalote/covers or cachalote/icons. Press Y to switch folders."});
+            }
+            else if (page == Page::Steam) {
+                m.rows = {{"API key", icon::steamgrid_key(host.home).empty() ? "Not set" : "Configured"}, {"Remove API key", ""}, {"Download covers for selected game", ""}, {"Remove selected game cover", ""}};
+                if (host.put_icon) m.rows.push_back({"Choose HOME icon for selected game", ""});
+                m.about.push_back({"Optional artwork provider. Get a key at steamgriddb.com/profile/preferences/api. For HOME icons press Y in the icon chooser."});
+            }
             else m.about.push_back({"To the list of games."});
             m.item = std::clamp(m.item, 0, std::max(0, (int)m.rows.size() - 1));
             m.help = m.in_rows ? (m.section == 2 ? "Left/Right  Change      B  Back" : "A  Choose      B  Back") : "A  OK      B  Back";
@@ -332,11 +379,12 @@ int Front::own_settings() {
             const ui::Hit h = ui::hit(m, in.tap_x, in.tap_y);
             if (h.kind == ui::Hit::BACK) down |= B;
             if (h.kind == ui::Hit::BUTTON) {
-                if (page == Page::Games) return done(0);
+                if (page == Page::Games || (coversOnly && page == Page::Covers)) return done(0);
                 goBack();
                 continue;
             }
             if (h.kind == ui::Hit::SECTION) {
+                if (coversOnly) continue;
                 openPage(Page::Games);
                 m.section = h.index;
                 m.in_rows = false;
@@ -361,6 +409,7 @@ int Front::own_settings() {
             continue;
         }
         if (down & B) {
+            if (coversOnly && page == Page::Covers) return done(0);
             goBack();
             if (!m.in_rows) done(0);
             continue;
@@ -370,7 +419,8 @@ int Front::own_settings() {
         if (m.section == 2 && m.item != was && m.item < 12 && (m.item / 3 != was / 3 || was >= 12)) hsv = to_hsv(t.colour(m.item / 3));
         if (m.section == 0 && m.rows[m.item].submenu) {
             if (down & A || step > 0) {
-                openPage(Page::Tabs);
+                if (page == Page::Covers) openPage(m.item == 0 ? Page::Local : Page::Steam);
+                else openPage(m.item == tabsRow ? Page::Tabs : Page::Covers);
             }
             continue;
         }
@@ -392,6 +442,35 @@ int Front::own_settings() {
             m.section == p_logs ? logs_pressed(m.item, down & A, step) : updates_pressed(m.item, down & A, step);
             if (over) return done(0);
             if (down & A) in.held = ~0u;
+        } else if (page == Page::Steam || page == Page::Local) {
+            if (down & A) {
+                const bool local = page == Page::Local;
+                const int item = local ? m.item + 2 : m.item;
+                const char *title = local ? "SD images" : "SteamGridDB";
+                std::string key;
+                if (item == 0) {
+                    if (host.type) host.type(key, "SteamGridDB API key");
+                    else say(title, "Put your key in cachalote/steamgriddb.key.");
+                    if (!key.empty() && !icon::steamgrid_save_key(host.home, key)) say(title, "Could not save API key.");
+                }
+                else if (item == 1) { if (!icon::steamgrid_save_key(host.home, "")) say(title, "Could not remove API key."); }
+                else if (item >= 2 && !games.all.empty() && at >= 0 && at < (int)visible.size()) {
+                    const Game g = games.all[visible[at]];
+                    const auto path = cover_path(host.home,g);
+                    if (item == 4) {
+                        if (host.put_icon && !g.program && g.state != Game::BAD) to_home(g, true, local ? Gallery::SD : Gallery::Steam);
+                        else say(title, "This game cannot have a HOME icon.");
+                    } else if (item == 3) {
+                        if (remove(path.c_str()) && errno != ENOENT) say(title, "Could not remove cover.");
+                    } else {
+                        const auto px = local ? local_art(g, false) : artwork(g, false);
+                        if (!px.empty()) say(title, icon::save_art(path, px.data(), px.size() * sizeof(u32))
+                            ? "Cover saved." : "Could not write the cover. Check the SD card and free space.");
+                    }
+                } else if (item >= 2) say(title, "Select a game first.");
+                fill();
+                in.held = ~0u; fresh = true;
+            }
         } else if (m.section == 0) {
             if (m.item == 0 && (step || down & A)) t.view = (t.view + list::VIEWS + (step ? step : 1)) % list::VIEWS, view.renew();
             if (m.item == 3 && down & A) host.miis(), in.held = ~0u;
