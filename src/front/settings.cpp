@@ -13,12 +13,14 @@ enum { R_LOG = -2, R_FPS = 0, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_H
        R_KIND, R_HELD, R_ACTION, R_STICK, R_HALF, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_VSYNC, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE,
        R_PACK, R_DUMP, R_CHEATS, R_PAK, R_PLUG, R_SEARCH, R_CODE, R_S_TYPE, R_S_NUMBER, R_S_FIRST, R_S_ANY, R_S_EQUAL, R_S_CHANGED, R_S_SAME, R_S_MORE, R_S_LESS, R_S_NEW, R_PLACE };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
+constexpr int k_ff = ACTIONS + 1;
+enum { R_FF_PAGE = R_PLACE + 1, R_FF_SPEED, R_FF_KEY, R_FF_MODE, R_FF_SOUND, R_FF_SKIP };
 // A Wii U's two screens, by where they're seen
 static constexpr Options::Screens Options::*k_cafe[] = {&Options::cafe, &Options::cafe_with, &Options::cafe_there};
 
 // A PC's: what it has nothing of isn't in the pages, and what's on the card is beside the program
 static bool for_consoles(int what) {
-    static constexpr int k_not[] = {R_HANDHELD, R_BETWEEN, R_ARRANGE, R_UPRIGHT, R_LEFT, R_LINKED, R_HELD, R_MOTION, R_TOUCH, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_LINK};
+    static constexpr int k_not[] = {R_FF_PAGE, R_HANDHELD, R_BETWEEN, R_ARRANGE, R_UPRIGHT, R_LEFT, R_LINKED, R_HELD, R_MOTION, R_TOUCH, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_LINK};
     return std::find(std::begin(k_not), std::end(k_not), what) != std::end(k_not);
 }
 static std::string on_a_desk(std::string t) {
@@ -242,8 +244,17 @@ std::vector<Menu::Row> Menu::rows() const {
             break;
         }
         case P_ADVANCED:
+            if (ff_page && !cafe) {
+                add("Speed", std::to_string(o.ff_percent()) + "%", R_FF_SPEED, 0, "Target speed while fast forwarding. The counter shows the measured speed and target.");
+                add("Hotkey", asking == k_ff ? "Press them now..." : o.ff_key ? together(o.ff_key) : "None", R_FF_KEY, 0, "Player 1 only. Press A, release, then hold one button or a combination and release. X clears it.");
+                add("Mode", o.ff_toggle ? "Toggle" : "Hold", R_FF_MODE, 0, "Hold to speed up until released. Toggle to switch speed with each press.");
+                add("Audio", o.ff_audio == 0 ? "Keep pitch" : o.ff_audio == 1 ? "Mute" : "Speed up", R_FF_SOUND, 0, "Keep pitch speeds up the sound without raising its pitch. Speed up raises pitch. Mute silences the game.");
+                add("Frame skip", o.ff_skip ? "Auto" : "Off", R_FF_SKIP, 0, "Auto allows dropping pictures to improve emulation speed during fast forward.");
+                break;
+            }
             add("Vertical sync", on(o.vsync), R_VSYNC, 0, "On: each picture is given its turn on the screen, and the game keeps in step with it. Off: the screen shows the last one there is, with nobody waiting. The answer to the buttons can be a little quicker, and the motion less even.");
             if (cafe) break;
+            add("Fast forward", "", R_FF_PAGE, 0, "Player 1 speed, hotkey, mode, audio and frame skip. Press A to open fast forward settings. Press B to return here.");
             if (cheats) add("Save the game's textures", on(o.dump), R_DUMP, 0, "For who makes texture packs: each one that's seen is written on the card, in cachalote/Dump/Textures, with the name a pack has to give it.");
             add("Leave pictures out when late", on(o.skip), R_SKIP, 0, "When the console can't keep up, some pictures aren't drawn, and the game keeps its speed.");
             if (effects) add("Wait for new effects", on(o.patient), R_PATIENT, 0, "An effect takes a moment to be made the first time it's seen. Off: the game goes on, and it's missing for that moment. On: the game stops until it's there. They're kept for other times.");
@@ -255,14 +266,15 @@ std::vector<Menu::Row> Menu::rows() const {
 }
 
 const ui::Screen &Menu::screen() {
+    s.sections[pages.size()-1] = ff_page ? "Fast forward" : "Advanced options";
     const std::vector<Row> r = rows();
     s.item = std::clamp(s.item, 0, std::max(0, (int)r.size() - 1));
     s.rows.clear(), s.about.clear();
     for (const Row &x : r) {
         ui::Row to;
-        to.label = x.name, to.value = x.value;
+        to.label = x.name, to.value = x.value, to.submenu = x.what == R_FF_PAGE;
         if (x.what == R_BETWEEN && o.between) to.colour = ui::S_WARN;
-        if (asking >= 0 && (x.what == R_ACTION ? asking == x.which : x.what == R_NEXT)) to.colour = ui::S_WARN;
+        if (asking >= 0 && (x.what == R_ACTION ? asking == x.which : x.what == R_NEXT || x.what == R_FF_KEY)) to.colour = ui::S_WARN;
         s.rows.push_back(to);
     }
     const bool again = !alike && (late(R_LANGUAGE) || late(R_SHAPE) || late(R_EXACT));
@@ -295,8 +307,8 @@ const ui::Screen &Menu::screen() {
         }
         if (late(at->what)) s.about.push_back({again ? "It counts from the game's next start. \"Start it again\", on the left, does that now." : "It counts from the game's next start. With others, it's the room's.", ui::S_WARN});
     }
-    const bool act = at && (!at->value.compare(0, 5, "press") || at->what == R_S_NUMBER || at->what == R_S_NEW);
-    s.help = asking >= 0 ? "Together, and let go" : !s.in_rows ? playing ? "A  OK      B  Back to the game" : "A  OK      B  Close" : at && (at->what == R_ACTION || at->what == R_NEXT) ? "A  Set   X  None   Y  As it comes   B  Back" : at && at->what == R_PLACE ? "A  Write   X  Hold   Y  Make a cheat   B  Back" : act ? "A  OK      B  Back" : "Left/Right  Change      B  Back";
+    const bool act = at && (at->what == R_FF_PAGE || !at->value.compare(0, 5, "press") || at->what == R_S_NUMBER || at->what == R_S_NEW);
+    s.help = asking >= 0 ? "Together, and let go" : !s.in_rows ? playing ? "A  OK      B  Back to the game" : "A  OK      B  Close" : at && (at->what == R_ACTION || at->what == R_NEXT || at->what == R_FF_KEY) ? "A  Set   X  None   Y  As it comes   B  Back" : at && at->what == R_PLACE ? "A  Write   X  Hold   Y  Make a cheat   B  Back" : act ? "A  OK      B  Back" : "Left/Right  Change      B  Back";
     scroll.fit(s);
     return s;
 }
@@ -318,6 +330,11 @@ void Menu::change(const Row &r, int by) {
         case R_SKIP: o.skip ^= 1; break;
         case R_PATIENT: o.patient ^= 1; break;
         case R_EXACT: o.exact ^= 1; break;
+        case R_FF_PAGE: ff_page = true; s.item = 0; break;
+        case R_FF_SPEED: turn(o.ff_speed, by, 8); break;
+        case R_FF_MODE: o.ff_toggle ^= 1; break;
+        case R_FF_SOUND: turn(o.ff_audio, -by, 3); break;
+        case R_FF_SKIP: o.ff_skip ^= 1; break;
         case R_VSYNC: o.vsync ^= 1; break;
         case R_SMALLER: turn(o.smaller, by, 3); break;
         case R_SLANTED: turn(o.slanted, by, 3); break;
@@ -378,6 +395,7 @@ void Menu::change(const Row &r, int by) {
     }
 }
 void Menu::go(const Place &p) {
+    ff_page = p.fast && !cafe && p.section == (int)pages.size()-1;
     s.section = p.section, s.item = p.item, s.in_rows = p.in_rows, one = p.one, searching = p.searching && cheats && cheats->search;
     if (searching && cheats->search->on) look();
 }
@@ -437,12 +455,14 @@ void Menu::typed(const std::string &t) {
 Menu::Asked Menu::press(const Row &r, u32 down) {
     Settings &c = o.controls;
     const int was = std::exchange(sure, -1);
-    if (r.what >= R_SEARCH && r.what != R_CODE && r.what != R_S_TYPE) return keep(r, down);
+    if (r.what >= R_SEARCH && r.what <= R_PLACE && r.what != R_CODE && r.what != R_S_TYPE) return keep(r, down);
     if (r.what == R_ACTION && down & (X | Y)) {
         const Action &a = actions(shown()).list[r.which];
         c.set(shown(), one, r.which, down & X ? 0 : one ? a.single : a.full);
-    } else if (r.what == R_NEXT && down & (X | Y)) (cafe ? c.next_screens : c.next_layout) = down & X ? 0 : cafe ? L3 | R3 : R3;
+    } else if (r.what == R_FF_KEY && down & (X | Y)) o.ff_key = 0;
+    else if (r.what == R_NEXT && down & (X | Y)) (cafe ? c.next_screens : c.next_layout) = down & X ? 0 : cafe ? L3 | R3 : R3;
     else if (down & A) switch (r.what) {
+        case R_FF_KEY: asking = k_ff, ready = false, most = waited = 0; break;
         case R_NEXT: asking = k_next, ready = false, most = waited = 0; break;
         case R_ACTION: asking = r.which, ready = false, most = waited = 0; break;
         case R_ARRANGE: return ARRANGE;
@@ -461,12 +481,15 @@ Menu::Asked Menu::keys(const Input &now) {
     const std::vector<Row> r = rows();
     const int n = (int)r.size(), places = (int)(s.sections.size() + s.buttons.size());
     if (asking >= 0) {  // the most that's held at once, from none to none
-        const u32 held = in.held & (asking == k_next ? 0xFFFF : ~TOUCH);
+        const u32 held = in.held & (asking >= k_next ? 0xFFFF : ~TOUCH);
         waited++;
         if (!ready) ready = !(held & ~SHAKE);
         else most |= held;
         if (!ready || (!most && waited < 400) || (most && held & most)) return STAY;
-        if (most && asking == k_next) can_be_held(most) ? void((cafe ? o.controls.next_screens : o.controls.next_layout) = most) : void(said = "+ and - open these settings: with those, it takes another button too.");
+        if (most && asking == k_ff) {
+            if (can_be_held(most)) o.ff_key = most;
+            else said = "Choose a button other than + or - and avoid the settings shortcut.";
+        } else if (most && asking == k_next) can_be_held(most) ? void((cafe ? o.controls.next_screens : o.controls.next_layout) = most) : void(said = "+ and - open these settings: with those, it takes another button too.");
         else if (most) o.controls.set(shown(), one, asking, most);
         return asking = -1, changed = true, STAY;
     }
@@ -484,12 +507,12 @@ Menu::Asked Menu::keys(const Input &now) {
         const ui::Hit h = ui::hit(s, in.tap_x, in.tap_y);
         switch (h.kind) {
             case ui::Hit::BACK: down |= B; break;
-            case ui::Hit::BUTTON: s.section = (int)s.sections.size() + h.index, s.in_rows = false; return button(h.index);
-            case ui::Hit::SECTION: s.section = h.index, s.in_rows = false, s.item = 0, sure = -1; return STAY;
+            case ui::Hit::BUTTON: ff_page = false; s.section = (int)s.sections.size() + h.index, s.in_rows = false; return button(h.index);
+            case ui::Hit::SECTION: ff_page = false; s.section = h.index, s.in_rows = false, s.item = 0, sure = -1; return STAY;
             case ui::Hit::ROW: {
                 s.in_rows = true, s.item = h.index;
                 const Row &row = r[h.index];
-                if (h.step && row.value.compare(0, 5, "press") && row.value != "done" && row.what != R_ACTION && row.what != R_NEXT) return sure = -1, change(row, h.step), STAY;
+                if (h.step && row.value.compare(0, 5, "press") && row.value != "done" && row.what != R_ACTION && row.what != R_NEXT && row.what != R_FF_KEY) return sure = -1, change(row, h.step), STAY;
                 return press(row, A);
             }
             case ui::Hit::NONE: return sure = -1, STAY;
@@ -499,13 +522,15 @@ Menu::Asked Menu::keys(const Input &now) {
     if (down & (A | X | Y) && s.in_rows) return press(r[s.item], down);
     sure = -1;
     if (down & (L | ZL | R | ZR)) {  // the sections, from wherever it is
+        ff_page = false;
         const int all = (int)s.sections.size();
         s.section = (std::min(s.section, all - 1) + (down & (L | ZL) ? all - 1 : 1)) % all, s.item = 0;
     } else if (!s.in_rows) {
         if (down & B) return CLOSE;
         if (in.moves & (UP | DOWN)) s.section = (s.section + (in.moves & UP ? places - 1 : 1)) % places, s.item = 0;
         else if (s.section < (int)s.sections.size()) s.in_rows = down & A || in.moves & RIGHT, s.item = 0;
-    } else if (down & B && searching && s.section < (int)pages.size() && pages[s.section] == P_CHEATS) searching = false, s.item = 0;
+    } else if (down & B && ff_page) ff_page = false, s.item = 1;
+    else if (down & B && searching && s.section < (int)pages.size() && pages[s.section] == P_CHEATS) searching = false, s.item = 0;
     else if (down & B) s.in_rows = false;
     else if (in.moves & (UP | DOWN)) s.item = (s.item + (in.moves & UP ? n - 1 : 1)) % n;
     else if (in.moves & (LEFT | RIGHT)) change(r[s.item], in.moves & RIGHT ? 1 : -1);

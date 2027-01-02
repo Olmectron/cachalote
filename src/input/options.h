@@ -5,7 +5,25 @@
 #include "language.h"
 
 extern const char *const k_cafe_layouts[];
+struct FastForward {
+    bool active = false, down = false;
+    u32 suppressed = 0;
+    void sample(u32 player, u32 &buttons, u32 key, bool toggle) {
+        if (player != 0) return;
+        const bool pressed = key && (buttons & key) == key;
+        if (!key || !toggle) active = pressed;
+        else if (pressed && !down) active = !active;
+        down = pressed;
+        suppressed &= buttons;
+        if (pressed) suppressed |= key;
+        buttons &= ~suppressed;
+    }
+};
 struct Options {
+    u32 ff_speed = 1, ff_toggle = 0, ff_key = 0;
+    u32 ff_percent() const { return 150 + 50 * ff_speed; }
+    // 0 preserves pitch, 1 mutes audio, 2 changes pitch.
+    u32 ff_audio = 0, ff_skip = 0;
     controls::Settings controls;
     // the frame buffer's size with the console in its player's hands and in its dock, in quarters of a pixel for each of the GameCube's; 0: as `usual` has it.
     // Among those to choose are the ones that a screen of 720 lines and one of 1080 have a line for each of
