@@ -1,3 +1,4 @@
+#include <cerrno>
 #include "front.h"
 
 #include <dirent.h>
@@ -41,6 +42,7 @@ std::string theme_file(const FrontHost &h) { return h.home + "/theme.txt"; }
 Front::Front(const Stage &st, const FrontHost &h) : stage(st), host(h), picture(1280 * 720), c{picture.data()} {
     g_font = host.font, games.home = host.home;
     for (const char *d : {"", "/games", "/settings", "/cache"}) mkdir((host.home + d).c_str(), 0777);
+    tabs.load(host.home);
     theme::load(theme_file(host), host.other_theme);
     if (Updates::can(host)) updates = std::make_unique<Updates>(host);
     reports = std::make_unique<Reports>(host);
@@ -76,15 +78,19 @@ void Front::foot(const std::string &help) {
         const size_t e = std::min(help.find("     ", p), help.size()), k = std::min(help.find("  ", p), e);
         v.push_back({help.substr(p, k - p), k < e ? help.substr(k + 2, e - k - 2) : ""}), p = std::min(help.find_first_not_of(' ', e), help.size());
     }
+    int used = 0;
+    for (const auto &[key, what] : v) used += text_w(key) + 10 + text_w(what);
+    const int gap = v.size() < 2 ? 30 : std::clamp((1200-used)/(int(v.size())-1), 0, 30);
+    const int pad = std::min(12, gap/2);
     int x = 1240;
     for (size_t i = v.size(); i-- > 0;) {
         const auto &[key, what] = v[i];
         const int w = text_w(key) + 10 + text_w(what);
         x -= w;
         c.text(x, 682, key.c_str(), S_PICK), c.text(x + text_w(key) + 10, 682, what.c_str(), S_TEXT);
-        static const struct { const char *key; u32 b; } k_keys[] = {{"A", A}, {"B", B}, {"X", X}, {"Y", Y}, {"+", PLUS}, {"-", MINUS}, {"R3", R3}};
-        for (const auto &k : k_keys) if (key == k.key) zones.insert(zones.begin(), {x - 12, 660, w + 24, 60, k.b, 0});
-        x -= 30;
+        static const struct { const char *key; u32 b; } k_keys[] = {{"A", A}, {"B", B}, {"X", X}, {"Y", Y}, {"+", PLUS}, {"-", MINUS}, {"L3", L3}, {"R3", R3}};
+        for (const auto &k : k_keys) if (key == k.key) zones.insert(zones.begin(), {x - pad, 660, w + 2*pad, 60, k.b, 0});
+        x -= gap;
     }
 }
 
@@ -106,8 +112,14 @@ bool Front::ask(const std::string &title, const std::string &text, const std::st
 // ---- the list
 void Front::fill() {
     view.all.clear();
+    visible.clear();
     for (const Game &g : games.all) {
+        const int system = g.program ? -1 : g.cartridge ? Tabs::N64 : g.cafe ? Tabs::U : g.wii ? Tabs::Wii : Tabs::Cube;
+        if (tabs.current != Tabs::All && tabs.current != Tabs::Favorites && tabs.current != system) continue;
         list::Entry e;
+        e.favorite = marked(favorite_file(host.home,g.path));
+        if (tabs.current == Tabs::Favorites && !e.favorite) continue;
+        visible.push_back(size_t(&g-games.all.data()));
         e.name = g.name, e.picture = g.picture, e.warn = g.state == Game::BAD;
         // (the same game twice: from where each is)
         if (g.id.size() > 3) for (const Game &o : games.all) if (&o != &g && o.name == g.name) { e.name += " (" + region(g.id[3]) + ")"; break; }
@@ -126,7 +138,7 @@ void Front::fill() {
 }
 void Front::go_to(const std::string &path) {
     at = 0;
-    for (size_t k = 0; k < games.all.size(); k++) if (games.all[k].path == path) at = (int)k;
+    for (size_t k = 0; k < visible.size(); k++) if (games.all[visible[k]].path == path) at = (int)k;
     view.renew();
 }
 std::string Front::choose() {
@@ -143,12 +155,27 @@ std::string Front::choose() {
     if (over) return "";
     if (updates) updates->begin();
     for (;;) {
-        const int n = (int)games.all.size();
+        int n = (int)visible.size();
         int &how = theme::chosen().view;
         at = std::clamp(at, 0, std::max(0, n - 1)), how = std::clamp(how, 0, list::VIEWS - 1);
         if (fresh) {
-            head("Cachalote", n ? std::to_string(at + 1) + " of " + std::to_string(n) : "");
-            if (!n) {
+            head("");
+            int left = 60;
+            c.text(24,34,"L",S_DIM);
+            for (int id : tabs.order) if (tabs.enabled(id)) {
+                const int width = text_w(tabs.label(id))+34;
+                const bool on = id == tabs.current;
+                c.round_rect(left,14,width,54,10,on ? S_HI : S_ROW);
+                c.text(left+17,33,tabs.label(id),on ? S_INK : S_ROW_TEXT);
+                zones.push_back({left,14,width,54,0,-2-id});
+                left += width+10;
+            }
+            c.text(left+8,34,"R",S_DIM);
+            const auto num = std::to_string(n ? at+1 : 0)+"/"+std::to_string(n);
+            c.text(1240-text_w(num),34,num.c_str(),S_DIM);
+            if (!n && tabs.current != Tabs::All)
+                c.text(40,140,tabs.current == Tabs::Favorites ? "Mark a game in X > General > Favorite." : "No games in this tab.",S_DIM);
+            else if (!n) {
                 int y = 120;
                 for (const std::string &l : wrapped(k_desk ? "No games were found.\n\nPut your own discs' images in the games folder, beside this program: .rvz, .iso, .gcm, .ciso, .wbfs or .wad files, and programs, .dol and .elf.\n\n"
                                                              "With  -  you can choose another folder where they are already.\n\n"
@@ -159,7 +186,7 @@ std::string Front::choose() {
             }
             view.draw(c, how, at, ROWS, 648, zones);
             if (!games.note.empty()) c.rect(30, 636, 1220, 24, S_ROW), c.text(40, 640, cut(games.note, 74).c_str(), S_WARN);
-            foot(n ? "+  Leave     -  Folders     R3  View     Y  Settings     X  Options     A  Choose" : "+  Leave     -  Folders     Y  Settings");
+            foot(n ? "+  Leave     -  Folders     R3  Change View     Y  Settings     X  Options     A  Choose" : "+  Leave     -  Folders     Y  Settings");
         }
         if (!next()) return "";
         if (const update::Release *const r = updates ? updates->news() : nullptr) {
@@ -172,9 +199,18 @@ std::string Front::choose() {
         const std::string here = at_now();
         if (sought && (in.down || in.moves || in.tap_x >= 0)) sought = false;
         if (games.take(stage)) { fill(), go_to(here); if (sought) { const int was = at; go_to(last); if (at_now() == last) sought = false; else at = was; } }
+        n = int(visible.size());
+        if (tapped <= -2 || in.down & (L | R)) {
+            if (tapped <= -2) tabs.current = -2-tapped;
+            else tabs.step(in.down & L ? -1 : 1);
+            tabs.save(host.home);
+            fill(), go_to(here);
+            continue;
+        }
+        if (tapped >= n) tapped = -1;
         if (view.moving()) fresh = true;
         if (in.down & PLUS) return "";
-        if (in.down & (L3 | R3)) how = (how + 1) % list::VIEWS, view.renew(), theme::save(theme_file(host)), fresh = true;
+        if (in.down & R3) how = (how + 1) % list::VIEWS, view.renew(), theme::save(theme_file(host)), fresh = true;
         const int was = at;
         if (tapped >= 0) {  // (the cursor goes there; on the one that has it, as A)
             if (tapped == at) in.down |= A;
@@ -182,11 +218,15 @@ std::string Front::choose() {
         }
         const int dx = (in.moves & RIGHT ? 1 : 0) - (in.moves & LEFT ? 1 : 0), dy = (in.moves & DOWN ? 1 : 0) - (in.moves & UP ? 1 : 0);
         if (dx || dy) at = list::List::move(how, at, n, dx, dy, in.pressed());
-        if (in.down & (L | ZL)) at = std::max(0, at - list::List::page(how, ROWS));
-        if (in.down & (R | ZR)) at = std::min(std::max(0, n - 1), at + list::List::page(how, ROWS));
+        if (in.down & ZL) at = std::max(0, at - list::List::page(how, ROWS));
+        if (in.down & ZR) at = std::min(std::max(0, n - 1), at + list::List::page(how, ROWS));
         fresh |= at != was;
         int asked = 0;
-        if (in.down & Y) asked = own_settings(), fresh = true;
+        if (in.down & Y) {
+            asked = own_settings();
+            fill(), go_to(here);
+            in.down = 0;
+        }
         if (over) return "";
         if (in.down & MINUS || asked == 2) browse(), asked = 1;
         if (over) return "";
@@ -196,7 +236,7 @@ std::string Front::choose() {
             continue;
         }
         if (!n || !(in.down & (A | X))) continue;
-        const Game g = games.all[at];
+        const Game g = games.all[visible[at]];
         bool start = false;
         if (in.down & X) {
             if (!(start = settings(g))) continue;
@@ -219,6 +259,25 @@ int Front::own_settings() {
     ui::Screen m;
     Scroll scroll;
     m.title = "Settings", m.corner = k_corner, m.sections = {"Games list", "Theme", "Own colours"}, m.buttons = {"Back"};
+    enum class Page { Games, Tabs };
+    Page page = Page::Games;
+    const int tabsRow = host.miis ? 4 : 3;
+    const auto submenu = [&](const char *name) {
+        m.rows.push_back({name, ""});
+        m.rows.back().submenu = true;
+    };
+    const auto openPage = [&](Page nextPage, int item = 0) {
+        page = nextPage;
+        m.item = item;
+        m.about_at = 0;
+        fresh = true;
+    };
+    const auto goBack = [&] {
+        switch (page) {
+            case Page::Tabs: openPage(Page::Games, tabsRow); break;
+            case Page::Games: m.in_rows = false; break;
+        }
+    };
     const int p_updates = updates ? (int)m.sections.size() : -1;
     if (updates) m.sections.push_back("Updates");
     const int p_logs = (int)m.sections.size();
@@ -230,10 +289,13 @@ int Front::own_settings() {
         const int row = m.in_rows ? m.item : 0;
         if (fresh) {
             m.rows.clear(), m.about.clear(), m.bg = S_BG, m.painted = true;
-            if (m.section == 0) {
+            m.sections[0] = page == Page::Tabs ? "Tabs" : "Games list";
+            if (m.section == 0 && page == Page::Games) {
                 m.rows = {{"View", list::k_views[t.view]}, {"Look for games again", ""}, {"Look in another folder", ""}};
                 if (host.miis) m.rows.push_back({"Make or change Miis", ""});
-                m.about.push_back({row == 3 ? "In the console's own editor. The Wii's games find in their list the ones made there, when they start." : row == 0 ? std::string(list::k_views_about[t.view]) + " In the list, pressing a stick changes it too." : row == 1 ? "After copying more of them, or taking some away." : k_desk ? "To choose where else the games are." : "To choose where else on the card the games are."});
+                submenu("Tabs");
+                if (row == tabsRow) m.about.push_back({"Press A to choose and reorder the tabs. Press B to return."});
+                else m.about.push_back({row == 3 ? "In the console's own editor. The Wii's games find in their list the ones made there, when they start." : row == 0 ? std::string(list::k_views_about[t.view]) + " In the list, R3 changes the view." : row == 1 ? "After copying more of them, or taking some away." : k_desk ? "To choose where else the games are." : "To choose where else on the card the games are."});
             } else if (m.section == 1) {
                 for (int i = 0; i < k_count; i++) {
                     ui::Row r;
@@ -248,11 +310,16 @@ int Front::own_settings() {
                 }
                 m.rows.push_back({"Back to the theme's own", ""});
                 m.about.push_back({row < 12 ? std::string(k_part_about[row / 3]) + " Letters that wouldn't be read on it are made lighter or darker by themselves." : "Takes all of these colours away: the theme's are used."});
+            } else if (page == Page::Tabs) {
+                for (int id : tabs.order) m.rows.push_back({tabs.label(id),tabs.enabled(id) ? "On" : "Off"});
+                m.rows.push_back({"Restore default tabs",""});
+                m.about.push_back({"At least one tab stays on. L/R switches tabs. ZL/ZR changes pages. Hiding Favorites keeps your choices. You can change Tab order using X and Y."});
             } else if (m.section == p_updates) updates_rows(m, row);
             else if (m.section == p_logs) logs_rows(m, row);
             else m.about.push_back({"To the list of games."});
             m.item = std::clamp(m.item, 0, std::max(0, (int)m.rows.size() - 1));
             m.help = m.in_rows ? (m.section == 2 ? "Left/Right  Change      B  Back" : "A  Choose      B  Back") : "A  OK      B  Back";
+            if (m.in_rows && page == Page::Tabs) m.help = "A  Change    X  Move up    Y  Move down    B  Back";
             scroll.fit(m), zones.clear(), theme::paint(c.px), ui::draw(c, m);
         }
         if (!next()) return done(0);
@@ -264,13 +331,22 @@ int Front::own_settings() {
         if (in.tap_x >= 0) {
             const ui::Hit h = ui::hit(m, in.tap_x, in.tap_y);
             if (h.kind == ui::Hit::BACK) down |= B;
-            if (h.kind == ui::Hit::BUTTON) return done(0);
-            if (h.kind == ui::Hit::SECTION) m.section = h.index, m.in_rows = false, m.item = 0;
+            if (h.kind == ui::Hit::BUTTON) {
+                if (page == Page::Games) return done(0);
+                goBack();
+                continue;
+            }
+            if (h.kind == ui::Hit::SECTION) {
+                openPage(Page::Games);
+                m.section = h.index;
+                m.in_rows = false;
+                continue;
+            }
             if (h.kind == ui::Hit::ROW) {
                 const bool same = m.in_rows && m.item == h.index;
                 m.in_rows = true, m.item = h.index;
                 if (h.step) step = h.step;
-                else if (same || m.section == 1) down |= A;
+                else if (same || m.section == 1 || m.rows[h.index].submenu) down |= A;
                 if (m.section == 2 && m.item < 12 && m.item / 3 != was / 3) hsv = to_hsv(t.colour(m.item / 3));
             }
         }
@@ -284,11 +360,35 @@ int Front::own_settings() {
             }
             continue;
         }
-        if (down & B) { m.in_rows = false, done(0); continue; }
+        if (down & B) {
+            goBack();
+            if (!m.in_rows) done(0);
+            continue;
+        }
         if (in.moves & (UP | DOWN)) m.item = (m.item + (in.moves & UP ? n - 1 : 1)) % n;
         else if (!step) step = in.moves & LEFT ? -1 : in.moves & RIGHT ? 1 : 0;
         if (m.section == 2 && m.item != was && m.item < 12 && (m.item / 3 != was / 3 || was >= 12)) hsv = to_hsv(t.colour(m.item / 3));
-        if (m.section == p_updates || m.section == p_logs) {
+        if (m.section == 0 && m.rows[m.item].submenu) {
+            if (down & A || step > 0) {
+                openPage(Page::Tabs);
+            }
+            continue;
+        }
+        if (page == Page::Tabs) {
+            const auto here = at_now();
+            if (m.item < Tabs::Count) {
+                const int by = down & X ? -1 : down & Y ? 1 : 0;
+                if (by) {
+                    const int to = std::clamp(m.item+by,0,int(Tabs::Count)-1);
+                    std::swap(tabs.order[m.item],tabs.order[to]);
+                    m.item = to;
+                } else if (down & A || step) tabs.toggle(tabs.order[m.item]);
+                else continue;
+            } else if (m.item == Tabs::Count && down & A) tabs = Tabs{};
+            else continue;
+            if (!tabs.save(host.home)) say("Tabs","Could not save tab settings.");
+            fill(), go_to(here);
+        } else if (m.section == p_updates || m.section == p_logs) {
             m.section == p_logs ? logs_pressed(m.item, down & A, step) : updates_pressed(m.item, down & A, step);
             if (over) return done(0);
             if (down & A) in.held = ~0u;
@@ -317,6 +417,7 @@ bool Front::settings(const Game &g) {
     const int asked = settings(host, o, g.path, g.wii || g.program || g.cafe, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); },
         host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe, {languages_of(g), !g.cafe && !g.cartridge && of_fifty(g.id), -1, -1, -1, g.cartridge}, g.id.empty() || g.cafe || g.cartridge ? nullptr : &cheats);
     fresh = true, in.held = ~0u;  // (the button that closed it isn't for what's under it)
+    fill(), go_to(g.path);
     return asked == Menu::START && !over;
 }
 

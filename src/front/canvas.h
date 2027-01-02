@@ -143,6 +143,7 @@ struct Row {
     std::string label, value;
     u32 colour = S_VALUE;
     bool dim = false;       // it does nothing now
+    bool submenu = false;
     u32 swatch = 0;         // a colour shown before the value
 };
 struct Line {
@@ -211,6 +212,7 @@ inline Hit hit(const Screen &s, int x, int y) {
         for (int k = 0; k < p.shown; k++) {
             if (y < k_top + k * p.pitch - 6 || y >= k_top + k * p.pitch + p.row_h + 6) continue;
             const int i = p.first + k, vw = text_w(s.rows[(size_t)i].value), vx = k_px + k_pw - 20 - vw;
+            if (s.rows[(size_t)i].submenu) return {Hit::ROW, i, 0};
             return {Hit::ROW, i, x < vx - 24 ? 0 : x < vx + vw / 2 ? -1 : 1};
         }
     }
@@ -256,7 +258,11 @@ inline void draw(Canvas &c, const Screen &s) {
         const int most = (k_pw - 40) / 16, v_most = std::min((int)r.value.size(), most - 8);
         const std::string v = cut(r.value, v_most), label = cut(r.label, most - (v.empty() ? 0 : (int)v.size() + 1));
         c.text(k_px + 20, ty, label.c_str(), r.dim ? S_DIM : S_TEXT);
-        c.text(k_px + k_pw - 20 - text_w(v), ty, v.c_str(), r.dim ? S_DIM : r.colour);
+        if (r.submenu) {
+            const int x = k_px + k_pw - 22, mid = ty + 8;
+            c.stroke(x - 9, mid - 9, x, mid, 4, r.colour);
+            c.stroke(x, mid, x - 9, mid + 9, 4, r.colour);
+        } else c.text(k_px + k_pw - 20 - text_w(v), ty, v.c_str(), r.dim ? S_DIM : r.colour);
         if (r.swatch) c.round_rect(k_px + k_pw - 20 - text_w(v) - 56, ty - 6, 40, 28, 6, S_DIM), c.round_rect(k_px + k_pw - 20 - text_w(v) - 54, ty - 4, 36, 24, 5, r.swatch);
     }
     if (rows > p.shown && p.shown > 0) {  // where in the list this is

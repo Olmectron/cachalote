@@ -9,6 +9,7 @@
 #include "../louder.h"
 
 using namespace controls;
+constexpr int R_FAVORITE = -3;
 enum { R_LOG = -2, R_FPS = 0, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_QUICK, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_MOTORS, R_MIC, R_VOLUME, R_UPRIGHT, R_LEFT, R_OWN, R_LINKED, R_ARRANGE,
        R_KIND, R_HELD, R_ACTION, R_STICK, R_HALF, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_VSYNC, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE,
        R_PACK, R_DUMP, R_CHEATS, R_PAK, R_PLUG, R_SEARCH, R_CODE, R_S_TYPE, R_S_NUMBER, R_S_FIRST, R_S_ANY, R_S_EQUAL, R_S_CHANGED, R_S_SAME, R_S_MORE, R_S_LESS, R_S_NEW, R_PLACE };
@@ -86,7 +87,8 @@ std::vector<Menu::Row> Menu::rows() const {
             if (std::popcount(began.languages) > 1)
                 add("Language", (language::has(began.languages, o.language - 1) ? "" : "Auto: ") + std::string(language::k_names[o.speaks(began.languages)]), R_LANGUAGE, 0,
                     "The one the game finds its console in, and speaks if it has it. Auto: this console's, or the nearest the game's own console had, or English. Some games have a menu of theirs for it instead.");
-            if (home) add("Icon in the HOME menu", home == 2 ? "press A: take it out" : "press A: install it", R_HOME, 0, home == 2 ? "The game, its saves and its options stay on the card." : "To start the game from there, with a picture of your choice: the game's own, its cover from the internet or one of yours, in the card's cachalote/icons.");
+            if (!playing) add("Favorite", on(favorite), R_FAVORITE, 0, "Keep this game in Favorites. Enable the tab in Settings > Games list > Tabs.");
+            if (home) add("Icon in the HOME menu", home == 2 ? "press A: take it out" : "press A: install it", R_HOME, 0, home == 2 ? "The game, its saves and its options stay on the card." : "Press X for SD images or Y for SteamGridDB. You can also use game artwork, online covers or your own files in cachalote/icons.");
             add(cafe ? "Use these for every Wii U game" : "Use these for every game", sure == R_ALL ? "done" : "press A", R_ALL, 0, "Games without options of their own begin with all of these from now on.");
             add("Restore default options", sure == R_USUAL ? "press A again" : said.empty() ? "press A" : "done", R_USUAL, 0, "Puts every option of this game back as it was. Saves are not touched.");
             break;
@@ -337,6 +339,7 @@ void Menu::change(const Row &r, int by) {
         case R_CODE: if (r.which >= 0 && cheats->book.all[r.which].wrong.empty()) cheats->book.set(r.which, !cheats->book.all[r.which].on); break;
         case R_S_TYPE: turn(cheats->search->type, by, Search::TYPES); break;
         case R_MIC: if (k_desk) o.microphone = o.microphone == mic::OFF ? mic::AUTO : mic::OFF; else turn(o.microphone, by, mic::SOURCES); break;
+        case R_FAVORITE: favorite = !favorite; break;
         case R_VOLUME: turn(o.volume, by, std::size(k_volumes)); break;
         case R_SHAPE: {
             if (wii) { o.shape = o.wide(true) ? Options::NARROW : Options::USUAL; break; }

@@ -9,6 +9,7 @@
 #include "../icon/package.h"
 #include "../net/together.h"
 #include "games.h"
+#include "tabs.h"
 #include "host.h"
 
 namespace update { struct Release; }
@@ -29,6 +30,8 @@ private:
     const Stage &stage;
     const FrontHost &host;
     Games games;
+    Tabs tabs;
+    std::vector<size_t> visible;
     list::List view;
     Input in;
     std::vector<u32> picture;                                // 1280x720
@@ -42,7 +45,7 @@ private:
     void head(const std::string &title, const std::string &right = "");
     void fill();
     void go_to(const std::string &path);
-    std::string at_now() const { return games.all.empty() ? "" : games.all[at].path; }
+    std::string at_now() const { return at < 0 || size_t(at) >= visible.size() ? "" : games.all[visible[at]].path; }
     int own_settings();
     // Its own versions (updates.cpp)
     std::unique_ptr<Updates> updates;                        // null: they can't be changed here
