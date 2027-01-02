@@ -12,6 +12,7 @@ inline constexpr const char *k_views_about[VIEWS] = {"A line for each game, with
 constexpr u32 PIC_W = 240, PIC_H = 135;
 struct Entry {
     std::string name, note;                 // the note: what it is, or what keeps it from being played
+    bool favorite = false;
     bool warn = false;
     std::vector<u32> picture;               // PIC_W x PIC_H; empty: none
     std::vector<std::pair<std::string, std::string>> facts;  // for the details
@@ -78,11 +79,21 @@ private:
     // game k's picture, its corners round; one without, its first letter. fade: 0 to 255, how much of it there is
     void picture(Canvas &c, int k, int x, int y, int w, int h, int fade = 255) {
         const Entry &e = all[k];
-        if (!e.picture.empty()) return c.picture(e.picture.data(), PIC_W, PIC_H, x, y, w, h, h / 8, fade);
+        if (!e.picture.empty()) c.picture(e.picture.data(), PIC_W, PIC_H, x, y, w, h, h / 8, fade);
+        else {
         c.glass(x, y, w, h, h / 8, S_LINE, fade);
         const std::string l = plain_name(e.name, 40).substr(0, 1);
         const int z = std::max(1, h / 32);
         c.text(x + w / 2 - 8 * z, y + h / 2 - 8 * z, l.c_str(), theme::readable(S_TEXT, S_LINE), z);
+        }
+        if (e.favorite && fade > 120 && w >= 32 && h >= 28) {
+            c.round_rect(x+4,y+4,24,24,7,0xff181818);
+            for (int j=-9;j<=9;j++) for (int i=-9;i<=9;i++) {
+                const double a = std::atan2(double(i),double(-j));
+                if (i*i+j*j <= std::pow(6.5+2.7*std::cos(5*a),2))
+                    c.rect(x+16+i,y+16+j,1,1,0xff44dfff);
+            }
+        }
     }
     // a name in lines of `most` letters, two at the most
     static std::vector<std::string> two(const std::string &name, int most) {

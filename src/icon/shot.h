@@ -41,7 +41,7 @@ inline Rgba under(const Shot &s, float x0, float y0, float x1, float y1) {
     return r;
 }
 // w x h of the picture from (x, y) in the rectangle of an icon, over what is there
-inline void draw(std::vector<u32> &to, const Shot &s, float x, float y, float w, float h, int tx, int ty, int tw, int th) {
+inline void draw(std::vector<u32> &to, const Shot &s, float x, float y, float w, float h, int tx, int ty, int tw, int th, int stride = SIDE) {
     const float kx = w / (float)tw, ky = h / (float)th;
     for (int j = 0; j < th; j++)
         for (int i = 0; i < tw; i++) {
@@ -49,7 +49,7 @@ inline void draw(std::vector<u32> &to, const Shot &s, float x, float y, float w,
             if (!s.pixels && kx < 1) x0 -= (1 - kx) / 2, x1 += (1 - kx) / 2;  // (a photograph made larger: smooth)
             if (!s.pixels && ky < 1) y0 -= (1 - ky) / 2, y1 += (1 - ky) / 2;
             const Rgba r = under(s, x0, y0, x1, y1);
-            u32 &d = to[(size_t)(ty + j) * SIDE + tx + i], out = 0xff000000u;
+            u32 &d = to[(size_t)(ty + j) * stride + tx + i], out = 0xff000000u;
             for (int k = 0; k < 3; k++) out |= (u32)std::clamp(r.c[k] + (float)(d >> 8 * k & 255) * (1 - r.c[3]) + 0.5f, 0.0f, 255.0f) << 8 * k;
             d = out;
         }

@@ -14,6 +14,7 @@ struct Menu {
     bool changed = true;           // since it was last drawn
     bool effects = false;          // new effects can be made while the picture goes on
     bool alike = false;            // others are playing the same
+    bool favorite = false;
     int home = 0;                  // its icon in the HOME menu: 0 there can't be one, 1 it isn't there, 2 it is
     Cheats *cheats = nullptr;      // none: they aren't for this game
     const char *ask = nullptr;

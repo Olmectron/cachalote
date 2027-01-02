@@ -9,6 +9,7 @@
 #include "../icon/package.h"
 #include "../net/together.h"
 #include "games.h"
+#include "tabs.h"
 #include "host.h"
 
 namespace update { struct Release; }
@@ -29,6 +30,8 @@ private:
     const Stage &stage;
     const FrontHost &host;
     Games games;
+    Tabs tabs;
+    std::vector<size_t> visible;
     list::List view;
     Input in;
     std::vector<u32> picture;                                // 1280x720
@@ -42,8 +45,8 @@ private:
     void head(const std::string &title, const std::string &right = "");
     void fill();
     void go_to(const std::string &path);
-    std::string at_now() const { return games.all.empty() ? "" : games.all[at].path; }
-    int own_settings();
+    std::string at_now() const { return at < 0 || size_t(at) >= visible.size() ? "" : games.all[visible[at]].path; }
+    int own_settings(bool coversOnly = false);
     // Its own versions (updates.cpp)
     std::unique_ptr<Updates> updates;                        // null: they can't be changed here
     bool version(const update::Release &r, bool came);
@@ -68,10 +71,14 @@ private:
     bool settings(const Game &g);                            // true: it starts
     // Its icon in the HOME menu (home.cpp)
     struct ToHome;
-    bool to_home(const Game &g, bool ask);
+    enum class Gallery { All, Steam, SD };
+    bool to_home(const Game &g, bool ask, Gallery gallery = Gallery::All);
+    std::vector<u32> local_art(const Game &g, bool home, icon::Shot *logo = nullptr);
     void say(const std::string &title, const std::string &text) { ask(title, text, "A  OK"); }
     bool choose_picture(ToHome &h, int &at);                 // false: B
-    std::vector<u32> confirm_icon(ToHome &h, const icon::Shot &shot);  // empty: B
+    std::vector<u32> confirm_icon(ToHome &h, const std::string &source, std::vector<u32> made);  // empty: B
+    std::vector<u32> artwork(const Game &g, bool home, icon::Shot *logo = nullptr, u64 match = 0);
+    std::vector<u32> adjust(const icon::Shot &s, bool home, const Game &g, u64 match = 0);
     void put_at(const icon::Shot &s, int x, int y);
     struct Shown { Banner banner; std::unique_ptr<WiiLayout> channel; Tune tune; std::vector<u32> still; };  // still: a Wii U's, 1280x720
     void bar(int pressed, const Game &g);

@@ -6,6 +6,7 @@
 #include "guide.h"
 #include "host.h"
 #include "settings.h"
+#include "tabs.h"
 
 using namespace controls;
 using namespace ui;
@@ -34,6 +35,8 @@ int show_settings(const FrontHost &host, Options &o, const std::string &path, bo
     // (over a game it opens where it was left: what's looked for in its memory takes several times, and an option being tried is changed back)
     static Menu::Place left_at;
     m.alike = host.alike, m.effects = host.effects, m.home = home ? 1 + home(false) : 0, m.cheats = cheats, m.logs = bool(host.save_log);
+    const auto fav = favorite_file(host.home,path);
+    if (!playing) m.favorite = marked(fav);
     if (playing) m.go(left_at);
     // (whose buttons: as it was left, or those of what whoever asks has in their hands, when that's another than the last time)
     static bool by_itself = false;
@@ -56,7 +59,15 @@ int show_settings(const FrontHost &host, Options &o, const std::string &path, bo
         if (!host.read(held, t)) { left = Menu::LEAVE; break; }
         if (first) in.held = held;
         in.next(held, t);
+        const bool before = m.favorite;
         const Menu::Asked asked = m.keys(in);
+        if (before != m.favorite) {
+            if (m.favorite) {
+                if (FILE *f = fopen(fav.c_str(),"wb")) fclose(f);
+            } else remove(fav.c_str());
+            m.favorite = marked(fav);
+            m.changed = true;
+        }
         if (asked == Menu::ARRANGE && host.arrange) host.arrange(), m.changed = true;
         if (asked == Menu::HOME) {
             m.home = 1 + home(true), m.changed = true, in.held = ~0u;

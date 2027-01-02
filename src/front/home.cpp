@@ -155,7 +155,7 @@ bool Front::choose_picture(ToHome &h, int &at) {
     std::string going_was;
     for (fresh = true;;) {
         std::vector<Shot> more;
-        h.moments.step(stage, *h.finder);
+        if (h.finder) h.moments.step(stage, *h.finder);
         {
             const std::lock_guard l(h.finder->mutex);
             more.swap(h.finder->found);
@@ -188,7 +188,7 @@ bool Front::choose_picture(ToHome &h, int &at) {
             const Shot &s = h.shots[at];
             c.text(40, 636, plain_name(s.what, 74 - going.size()).c_str(), s.px.empty() ? S_WARN : S_TEXT);
             c.text(1240 - text_w(going), 636, going.c_str(), S_DIM);
-            foot("B  Back     A  Choose");
+            foot("B  Back     X  SD images     Y  SteamGridDB HOME icons     A  Choose");
         }
         if (!next()) return false;
         const int was = at;
@@ -199,13 +199,14 @@ bool Front::choose_picture(ToHome &h, int &at) {
         if (in.moves & UP && at >= ACROSS) at -= ACROSS;
         touched |= in.down || in.moves || tapped >= 0, fresh |= at != was;
         if (in.down & B) return false;
+        if (in.down & X) return at = -2, true;
+        if (in.down & Y) return at = -1, true;
         if (in.down & A && !h.shots[at].px.empty()) return true;
     }
 }
 
-std::vector<u32> Front::confirm_icon(ToHome &h, const Shot &s) {
+std::vector<u32> Front::confirm_icon(ToHome &h, const std::string &source, std::vector<u32> made) {
     constexpr int N = icon::SIDE, X0 = 48, Y0 = 116;
-    const bool square = s.icon() || std::max(s.w, s.h) * 100 <= std::min(s.w, s.h) * 103;
     const std::vector<std::string> about = [] {
         std::vector<std::string> v;
         for (const char *p : {"It starts this program with the game: if the program is moved, or the game gets another name, the icon won't work.",
@@ -216,8 +217,6 @@ std::vector<u32> Front::confirm_icon(ToHome &h, const Shot &s) {
         }
         return v;
     }();
-    bool fill = false;
-    std::vector<u32> made = icon::icon_of(s, fill);
     for (fresh = true;;) {
         if (fresh) {
             head("Install it in the HOME menu?");
@@ -227,28 +226,31 @@ std::vector<u32> Front::confirm_icon(ToHome &h, const Shot &s) {
             if (name.size() > 4) name.resize(4);
             int y = Y0 + 10;
             for (const std::string &l : name) c.text(340, y, l.c_str(), S_TEXT, 2), y += 42;
-            c.text(340, y + 8, plain_name(h.cut.author, 56).c_str(), S_DIM), c.text(340, Y0 + N - 18, plain_name(s.what, 56).c_str(), S_DIM);
+            c.text(340, y + 8, plain_name(h.cut.author, 56).c_str(), S_DIM), c.text(340, Y0 + N - 18, plain_name(source, 56).c_str(), S_DIM);
             for (size_t k = 0; k < about.size() && k < 9; k++) c.text(40, 410 + 26 * (int)k, about[k].c_str(), S_DIM);
-            foot("B  Back" + std::string(host.type ? "     X  Change the name" : "") + (square ? "" : fill ? "     Y  All of the picture" : "     Y  Fill the icon") + "     A  Install");
+            foot("B  Back" + std::string(host.type ? "     X  Change the name" : "") + "     A  Install");
         }
-        h.moments.step(stage, *h.finder);
+        if (h.finder) h.moments.step(stage, *h.finder);
         if (!next() || in.down & B) return fresh = true, std::vector<u32>();
         if (in.down & X && host.type) {
             std::string name = h.cut.name;
             host.type(name, "Its name in the HOME menu"), fresh = true, in.held = ~0u;
             if (!name.empty()) h.cut.name = name;
         }
-        else if (in.down & Y && !square) fill = !fill, made = icon::icon_of(s, fill), fresh = true;
         else if (in.down & A) return fresh = true, made;
     }
 }
 
-bool Front::to_home(const Game &g, bool asked) {
+bool Front::to_home(const Game &g, bool asked, Gallery gallery) {
     const u64 id = icon::id_of(g.path);
     if (!asked) return host.icon_there(id);
     std::string why;
     in.held = ~0u;
     if (host.icon_there(id)) {
+        if (gallery != Gallery::All) {
+            say(g.name, "Already installed. To change its icon, remove the forwarder first in General > Icon in the HOME menu.");
+            return true;
+        }
         if (!ask(g.name, "Take its icon out of the HOME menu?\n\nThe game, its saves and its options stay on the card.", "B  Back     A  Take it out")) return true;
         if (!host.take_icon(id, why)) say(g.name, "It couldn't be taken out: " + why + ".");
         return host.icon_there(id);
@@ -256,24 +258,37 @@ bool Front::to_home(const Game &g, bool asked) {
     ToHome h;
     const std::string console = g.cafe ? "Wii U" : g.cartridge ? "Nintendo 64" : g.wii ? "Wii" : "GameCube";
     h.cut = {id, g.name, g.maker.empty() ? console : g.maker, g.path};
-    if (g.wii && !g.picture.empty()) h.shots.push_back({"Its channel, small", (int)list::PIC_W, (int)list::PIC_H, g.picture, false, Shot::ICON});
-    if (Shot s{"The last picture you saw of it", 0, 0, {}, false, Shot::SEEN}; picture::read(icon::seen_file(host.home, g.path), s.w, s.h, s.px, why)) h.shots.push_back(std::move(s));
-    h.shots.push_back(name_card(g.name, console));
-    // (one of the player's named as the game, or as its file, goes before all)
-    std::vector<std::string> files = picture::in(host.home + "/icons");
-    for (size_t k = files.size(); k-- > 0;) {
-        if (strcasecmp(stem(files[k]).c_str(), stem(g.file).c_str()) && strcasecmp(stem(files[k]).c_str(), g.name.c_str()) && strcasecmp(stem(files[k]).c_str(), g.id.c_str())) continue;
-        Shot s = own_picture(host.home + "/icons", files[k]);
-        if (s.px.empty()) continue;
-        s.place = Shot::CHOSEN, h.shots.insert(h.shots.begin(), std::move(s)), files.erase(files.begin() + k);
+    std::vector<u32> result;
+    if (gallery != Gallery::All) {
+        const bool sd = gallery == Gallery::SD;
+        auto frame = sd ? local_art(g, true) : artwork(g, true);
+        if (frame.empty()) return false;
+        result = confirm_icon(h, sd ? "SD images" : "SteamGridDB", std::move(frame));
+    } else {
+        if (g.wii && !g.picture.empty()) h.shots.push_back({"Its channel, small", (int)list::PIC_W, (int)list::PIC_H, g.picture, false, Shot::ICON});
+        if (Shot s{"The last picture you saw of it", 0, 0, {}, false, Shot::SEEN}; picture::read(icon::seen_file(host.home, g.path), s.w, s.h, s.px, why)) h.shots.push_back(std::move(s));
+        h.shots.push_back(name_card(g.name, console));
+        // (one of the player's named as the game, or as its file, goes before all)
+        std::vector<std::string> files = picture::in(host.home + "/icons");
+        for (size_t k = files.size(); k-- > 0;) {
+            if (strcasecmp(stem(files[k]).c_str(), stem(g.file).c_str()) && strcasecmp(stem(files[k]).c_str(), g.name.c_str()) && strcasecmp(stem(files[k]).c_str(), g.id.c_str())) continue;
+            Shot s = own_picture(host.home + "/icons", files[k]);
+            if (s.px.empty()) continue;
+            s.place = Shot::CHOSEN, h.shots.insert(h.shots.begin(), std::move(s)), files.erase(files.begin() + k);
+        }
+        h.finder = std::make_unique<Finder>(g, host.home, host.font, files, host.net ? host.net() : nullptr);
+        for (int at = 0; !over && result.empty() && choose_picture(h, at);) {
+            const bool sd = at == -2, steam = at == -1;
+            if (sd || steam) at = 0;
+            auto frame = sd ? local_art(g, true) : steam ? artwork(g, true) : adjust(h.shots[at], true, g);
+            if (!frame.empty()) result = confirm_icon(h, sd ? "SD images" : steam ? "SteamGridDB" : h.shots[at].what, std::move(frame));
+            fresh = true;
+        }
+        h.finder.reset();
     }
-    h.finder = std::make_unique<Finder>(g, host.home, host.font, files, host.net ? host.net() : nullptr);
-    std::vector<u32> made;
-    for (int at = 0; made.empty() && choose_picture(h, at);) made = confirm_icon(h, h.shots[at]);
-    h.finder.reset();
-    if (made.empty() || over) return false;
+    if (result.empty() || over) return false;
     // (its files are made and encrypted, and written on the card: a second or two)
-    auto putting = std::async(std::launch::async, [&] { return plat_worker_starts(), host.put_icon(h.cut, made, why); });
+    auto putting = std::async(std::launch::async, [&] { return plat_worker_starts(), host.put_icon(h.cut, result, why); });
     head(h.cut.name), c.text(40, 116, "Installing it in the HOME menu...", S_TEXT), fresh = true;
     while (putting.wait_for(std::chrono::seconds(0)) != std::future_status::ready) next();
     const bool good = putting.get();
