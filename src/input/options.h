@@ -34,6 +34,7 @@ struct Options {
     u32 least(u32 quarters) const { return smaller ? (quarters * (4 - std::min(smaller, 2u)) + 3) / 4 : 0; }
     u32 samples() const { return slanted ? slanted > 1 ? 16 : 4 : 1; }
     enum Shape : u32 { USUAL, NARROW, MORE, STRETCHED };
+    u32 wii_pal60 = 1, wii_progressive = 1, wii_init = 0;  // PAL60 is only offered on PAL discs
     u32 shape = USUAL;             // the picture's: a Wii's 16:9 and a GameCube's 4:3; both 4:3; 16:9 with more at the sides; as it is, but wide
     bool wide(bool wii) const { return wii ? shape != NARROW : shape >= MORE; }  // it's shown at 16:9
     u32 language = 0;              // the one the game finds its console in: 0, this console's own; or one of language::Language, and 1

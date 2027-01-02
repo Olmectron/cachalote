@@ -21,8 +21,8 @@ void Ipc::make_dirs(const std::string &path) {
 }
 
 // SYSCONF: "SCv0", how many, where each is, then the items: 3 bits of kind and 5 of the name's length, the name, the value
-static bool european(char c) { return !strchr("EJKQTWN", c); }  // of a game, by its code
-static std::vector<u8> settings(bool wide, bool europe, u8 language) {
+using wii_video::european;
+static std::vector<u8> settings(bool wide, bool pal60, bool progressive, u8 language) {
     std::vector<std::vector<u8>> items;
     auto item = [&](u32 kind, const char *name, std::vector<u8> v) {
         const u32 n = strlen(name);
@@ -42,7 +42,7 @@ static std::vector<u8> settings(bool wide, bool europe, u8 language) {
     item(1, "BT.DINF", known), item(1, "BT.CDIF", bytes(0x205));
     item(5, "BT.SENS", {0, 0, 0, 2}), item(3, "BT.BAR", {1}), item(3, "BT.SPKV", {0x58}), item(3, "BT.MOT", {1});
     item(2, "IPL.NIK", {0, 'P', 0, 'l', 0, 'a', 0, 'y', 0, 'e', 0, 'r', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
-    item(3, "IPL.AR", {wide}), item(3, "IPL.ARN", {wide}), item(3, "IPL.SSV", {0}), item(3, "IPL.LNG", {language}), item(3, "IPL.PGS", {1}), item(3, "IPL.E60", {europe});  // (an American game may take that last one for its word)
+    item(3, "IPL.AR", {wide}), item(3, "IPL.ARN", {wide}), item(3, "IPL.SSV", {0}), item(3, "IPL.LNG", {language}), item(3, "IPL.PGS", {progressive}), item(3, "IPL.E60", {pal60});  // (an American game may take that last one for its word)
     item(3, "IPL.SND", {1}), item(3, "IPL.DH", {0}), item(3, "IPL.CD", {1}), item(3, "IPL.CD2", {1}), item(3, "IPL.EULA", {1}), item(3, "IPL.UPT", {2});
     item(5, "IPL.CB", {0, 0, 0, 0}), item(5, "IPL.FRC", {0, 0, 0, 0x28}), item(2, "IPL.IDL", {0, 0}), item(2, "IPL.PC", bytes(0x4A)), item(1, "IPL.SADR", bytes(0x1007));
     item(5, "NET.WCFG", {0, 0, 0, 1}), item(5, "NET.CTPC", {0, 0, 0, 0}), item(5, "DEV.BTM", {0, 0, 0, 0}), item(5, "DEV.VIM", {0, 0, 0, 0}), item(5, "DEV.CTC", {0, 0, 0, 0}), item(3, "DEV.DSM", {1});
@@ -325,7 +325,9 @@ void Ipc::open_nand(System &s) {
     bring(own + "/data");
     const std::string dir = own + "/data";
     for (const std::string d : {"/shared2/sys", "/title/00000001/00000002/data", "/tmp", "/shared1", "/shared2/wc24/mbox", "/shared2/menu/FaceLib", "/sys", "/ticket", "/import", "/meta", dir.c_str()}) make_dirs(d);
-    nodes["/shared2/sys/SYSCONF"].data = settings(s.wide, european(s.disc ? s.disc->id[3] : 'E'), language::on_wii(s.language));
+    const auto video = s.same ? wii_video::Preferences{} : s.video_prefs;  // shared sessions keep stock settings on all peers
+    const bool e60 = video.e60(s.disc ? s.disc->id[3] : 'E');
+    nodes["/shared2/sys/SYSCONF"].data = settings(s.wide, e60, video.progressive, language::on_wii(s.language));
     make_messages(nodes);
     // (playing together all must have the same: what the room's console had, or ours)
     // (or those of a Wii, if their owner has brought them)
