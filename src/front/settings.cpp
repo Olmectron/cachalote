@@ -11,7 +11,7 @@
 
 using namespace controls;
 enum { R_LOG = -2, R_FPS = 0, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_QUICK, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_MOTORS, R_MIC, R_VOLUME, R_UPRIGHT, R_LEFT, R_OWN, R_LINKED, R_ARRANGE,
-       R_KIND, R_HELD, R_ACTION, R_STICK, R_HALF, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_VSYNC, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE,
+       R_KIND, R_HELD, R_ACTION, R_STICK, R_HALF, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_IR_TOP, R_IR_SIDE, R_IR_LOSS, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_VSYNC, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE,
        R_PACK, R_DUMP, R_CHEATS, R_PAL60, R_PROGRESSIVE, R_BOOTVI, R_PAK, R_PLUG, R_SEARCH, R_CODE, R_S_TYPE, R_S_NUMBER, R_S_FIRST, R_S_ANY, R_S_EQUAL, R_S_CHANGED, R_S_SAME, R_S_MORE, R_S_LESS, R_S_NEW, R_PLACE };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
 // A Wii U's two screens, by where they're seen
@@ -211,6 +211,13 @@ std::vector<Menu::Row> Menu::rows() const {
             add("Moving points", on(c.motion_points), R_MOVE, 0, "Moving the controller, or the console, moves where it points. The button for the pointer's middle puts it back there.");
             add("Touch points, on Toronja Link", on(c.link_touch), R_LINK_TOUCH, 0, "The other console's touch screen points.");
             add("Moving points, on Toronja Link", on(c.link_motion), R_LINK_MOVE, 0, "Moving the other console moves where it points.");
+            if (!cafe && !alike) {
+                static const char *const reach[] = {"Auto", "Original", "+20%", "+40%", "+60%", "+80%"};
+                static const char *const sides[] = {"Auto", "Original", "+20%", "+40%", "+50%"};
+                add("IR side reach", sides[o.ir_side], R_IR_SIDE, 0, "Extend left and right for motion and stick. Auto uses +50% in European Mario Strikers only.");
+                add("IR off-screen", o.ir_loss ? "On" : "Off", R_IR_LOSS, 0, "Simulate losing the sensor bar at the last 2% of either axis. Move back towards the center to recover. Games decide how to react.");
+                add("IR top reach", reach[o.ir_top], R_IR_TOP, 0, "Extend the upper limit for both motion and stick. Auto uses +80% in European Mario Strikers and the original range elsewhere.");
+            }
             add("How fast it points", std::to_string(c.speed) + "%", R_SPEED, 0, "More takes less moving.");
             break;
         }
@@ -322,6 +329,9 @@ void Menu::change(const Row &r, int by) {
         case R_PAL60: o.wii_pal60 ^= 1; break;
         case R_BOOTVI: turn(o.wii_init, by, 3); break;
         case R_PROGRESSIVE: o.wii_progressive ^= 1; break;
+        case R_IR_SIDE: turn(o.ir_side, by, 5); break;
+        case R_IR_LOSS: turn(o.ir_loss, by, 2); break;
+        case R_IR_TOP: turn(o.ir_top, by, 6); break;
         case R_FPS: o.show_fps ^= 1; break;
         case R_RESOLUTION: o.show_size ^= 1; break;
         case R_STATS: o.show_stats ^= 1; break;

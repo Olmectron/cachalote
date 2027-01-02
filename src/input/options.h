@@ -7,6 +7,21 @@
 extern const char *const k_cafe_layouts[];
 struct Options {
     controls::Settings controls;
+    u32 ir_side = 0, ir_loss = 0;
+    float pointer_x(float x, bool strikers) const {
+        constexpr float scale[] = {1, 1, 1.2f, 1.4f, 1.5f};
+        return x * (!ir_side && strikers ? 1.5f : scale[ir_side < 5 ? ir_side : 0]);
+    }
+    bool outside(float x, float y) const {
+        return ir_loss && (x > .98f || x < -.98f || y > .98f || y < -.98f);
+    }
+    u32 ir_top = 0; // Auto, original, or one of four extensions of the upward IR range.
+    float pointer_y(float y, bool strikers) const {
+        constexpr float extra[] = {0, 0, .2f, .4f, .6f, .8f};
+        const float reach = !ir_top && strikers ? .8f : extra[ir_top < 6 ? ir_top : 0];
+        // Preserve the bottom edge and move the center and upper edge together.
+        return y + .5f * (y + 1.f) * reach;
+    }
     // the frame buffer's size with the console in its player's hands and in its dock, in quarters of a pixel for each of the GameCube's; 0: as `usual` has it.
     // Among those to choose are the ones that a screen of 720 lines and one of 1080 have a line for each of
     u32 handheld = 0, docked = 0;

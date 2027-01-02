@@ -9,7 +9,8 @@
 
 using namespace controls;
 static const struct { const char *key; u32 most; u32 Options::*field; } k_numbers[] = {{"show.fps", 1, &Options::show_fps}, {"show.resolution", 1, &Options::show_size}, {"show.stats", 1, &Options::show_stats},
-    {"wii.init", 2, &Options::wii_init}, {"wii.pal60", 1, &Options::wii_pal60}, {"wii.progressive", 1, &Options::wii_progressive},
+    {"wii.ir-side", 4, &Options::ir_side}, {"wii.ir-loss", 1, &Options::ir_loss},
+    {"wii.ir-top", 5, &Options::ir_top}, {"wii.init", 2, &Options::wii_init}, {"wii.pal60", 1, &Options::wii_pal60}, {"wii.progressive", 1, &Options::wii_progressive},
     {"cheats", 1, &Options::cheats}, {"texture.pack", 1, &Options::pack}, {"texture.dump", 1, &Options::dump}, {"microphone", 4, &Options::microphone}, {"volume", 3, &Options::volume}, {"link", 2, &Options::link}, {"between", 2, &Options::between}, {"50.at.60", 1, &Options::quick}, {"skip", 1, &Options::skip}, {"wait.effects", 1, &Options::patient}, {"exact.colors", 1, &Options::exact}, {"vsync", 1, &Options::vsync}, {"shape", 3, &Options::shape}, {"language", language::COUNT, &Options::language}, {"smaller", 2, &Options::smaller}, {"slanted", 2, &Options::slanted}, {"gba.wireless", 1, &Options::wireless}, {"gba.mirrored", 1, &Options::mirrored}, {"gba.unheard", 1, &Options::unheard}, {"remote.silent", 3, &Options::remotes}, {"motors.off", 1, &Options::still}};
 const char *const k_cafe_layouts[Options::CAFE_LAYOUTS] = {"TV only", "GamePad only", "Side by side", "Large TV", "Stacked", "Overlay", "Overlay, small"};
 static const struct { const char *key; Options::Screens Options::*field; } k_screens[] = {{"wiiu.screens", &Options::cafe}, {"wiiu.screens.with-link", &Options::cafe_with}, {"wiiu.screens.on-link", &Options::cafe_there}};

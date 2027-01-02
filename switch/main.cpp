@@ -733,6 +733,13 @@ static void read_wii_pad(int n, WiiPad &p) {
     static controls::Arm hand;
     if (joy) hand.follow(h.stick[1][0], h.stick[1][1], h.buttons & controls::L, 0.005f, h.motion), h.points = true, h.stick[1][0] = h.stick[1][1] = 0, h.buttons &= ~controls::L;
     g_players[n].wii(g_options.controls, g_options.controls.of(n, true), h, p);
+    if (p.connected && p.pointing && g_system && !g_system->same) {
+        const auto *disc = g_system->disc;
+        const bool strikers = disc && !disc->installed && !memcmp(disc->id, "R4QP01", 6);
+        if (g_options.outside(p.point_x, p.point_y)) p.pointing = false;
+        if (p.point_x >= -1.f && p.point_x <= 1.f) p.point_x = g_options.pointer_x(p.point_x, strikers);
+        if (p.point_y >= -1.f && p.point_y <= 1.f) p.point_y = g_options.pointer_y(p.point_y, strikers);
+    }
 }
 
 // ---- the list

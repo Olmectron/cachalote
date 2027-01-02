@@ -140,6 +140,53 @@ static void check_preset(const char *id, u32 bi2, bool e60, unsigned lines, unsi
     s->run_frame();
     assert(seen);
 }
+static void test_ir() {
+    Options o;
+    Menu m(o,true,true,false,false,{.wii_region='P'});
+    const auto &sections=m.screen().sections;
+    for (unsigned k=0;k<sections.size();k++)
+        if (sections[k]=="Motion, pointer") { m.go({(int)k,0,true}); break; }
+    for (unsigned i=0;i<5;i++){
+        assert(o.ir_side==i);
+        for(int j=-100;j<=100;j++){
+            float x=j/100.f, out=o.pointer_x(x,true);
+            if (!i) assert(o.pointer_x(x,false)==x && out==1.5f*x);
+            if (i==1) assert(out==x);
+            assert(512-105-out*252>=0 && 512+105-out*252<1024);
+            assert(!o.outside(x,x));
+        }
+        toggle(m,"IR side reach",controls::RIGHT);
+    }
+    assert(!o.ir_side);
+    toggle(m,"IR off-screen",controls::RIGHT);
+    assert(o.outside(-1,0) && o.outside(1,0) && o.outside(0,1) && o.outside(0,-1) && !o.outside(.98f,-.98f));
+    toggle(m,"IR off-screen",controls::LEFT);
+    assert(!o.ir_loss);
+    assert(row(m,"IR top reach")>=0);
+    for(unsigned mode=0;mode<6;mode++) {
+        assert(o.ir_top==mode);
+        float previous=-2;
+        for(int i=-100;i<=100;i++){
+            float y=i/100.f;
+            const float out=o.pointer_y(y,true);
+            if(!mode) assert(o.pointer_y(y,false)==y);
+            if(mode==1) assert(out==y);
+            assert(out>previous);
+            previous=out;
+            float sensor=384+105-out*250;
+            assert(sensor>=0 && sensor<768);
+            if(i==-100) assert(sensor==739);
+            if(i==100 && !mode) assert(sensor>38 && sensor<40);
+        }
+        o.save("ir-test.txt");
+        Options other;
+        assert(other.load("ir-test.txt") && other.ir_top==mode);
+        remove("ir-test.txt");
+        toggle(m,"IR top reach",controls::RIGHT);
+    }
+    assert(!o.ir_top);
+    puts("OK: 6 IR ranges, 201 positions each, menu, persistence, original fallback");
+}
 static void test_party(){
     auto s=std::make_unique<System>(true);
     auto &io=*s->ipc;
@@ -183,6 +230,7 @@ static void test_party(){
 }
 int main() {
     test_party();
+    test_ir();
     for (bool e60 : {true,false}) {
         unsigned lines = e60 ? 525u : 625u;
         check_preset("RSPP01",2,e60,lines,1,false,true);
