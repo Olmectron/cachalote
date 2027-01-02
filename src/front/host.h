@@ -60,7 +60,7 @@ struct FrontHost {
 struct Options;
 struct Cheats;
 // Which languages the game's console could be put in (input/language.h), and whether it's from where televisions had 50 pictures a second, and a Nintendo 64's cartridge; and what a game that's playing found as it started: -1, there's nothing to look at again
-struct Began { u32 languages = 0; bool fifty = false; int language = -1, wide = -1, exact = -1; bool cartridge = false; };
+struct Began { u32 languages = 0; bool fifty = false; int language = -1, wide = -1, exact = -1; bool cartridge = false; char wii_region = 0; int pal60 = -1, progressive = -1, wii_init = -1; };
 std::string short_name(const std::string &path);  // Game::file
 std::string settings_file(const FrontHost &host, const std::string &path);  // a game's
 Options options_of(const FrontHost &host, const std::string &path, bool cafe = false);  // a game's

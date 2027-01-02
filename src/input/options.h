@@ -7,6 +7,21 @@
 extern const char *const k_cafe_layouts[];
 struct Options {
     controls::Settings controls;
+    u32 ir_side = 0, ir_loss = 0;
+    float pointer_x(float x, bool strikers) const {
+        constexpr float scale[] = {1, 1, 1.2f, 1.4f, 1.5f};
+        return x * (!ir_side && strikers ? 1.5f : scale[ir_side < 5 ? ir_side : 0]);
+    }
+    bool outside(float x, float y) const {
+        return ir_loss && (x > .98f || x < -.98f || y > .98f || y < -.98f);
+    }
+    u32 ir_top = 0; // Auto, original, or one of four extensions of the upward IR range.
+    float pointer_y(float y, bool strikers) const {
+        constexpr float extra[] = {0, 0, .2f, .4f, .6f, .8f};
+        const float reach = !ir_top && strikers ? .8f : extra[ir_top < 6 ? ir_top : 0];
+        // Preserve the bottom edge and move the center and upper edge together.
+        return y + .5f * (y + 1.f) * reach;
+    }
     // the frame buffer's size with the console in its player's hands and in its dock, in quarters of a pixel for each of the GameCube's; 0: as `usual` has it.
     // Among those to choose are the ones that a screen of 720 lines and one of 1080 have a line for each of
     u32 handheld = 0, docked = 0;
@@ -34,6 +49,7 @@ struct Options {
     u32 least(u32 quarters) const { return smaller ? (quarters * (4 - std::min(smaller, 2u)) + 3) / 4 : 0; }
     u32 samples() const { return slanted ? slanted > 1 ? 16 : 4 : 1; }
     enum Shape : u32 { USUAL, NARROW, MORE, STRETCHED };
+    u32 wii_pal60 = 1, wii_progressive = 1, wii_init = 0;  // PAL60 is only offered on PAL discs
     u32 shape = USUAL;             // the picture's: a Wii's 16:9 and a GameCube's 4:3; both 4:3; 16:9 with more at the sides; as it is, but wide
     bool wide(bool wii) const { return wii ? shape != NARROW : shape >= MORE; }  // it's shown at 16:9
     u32 language = 0;              // the one the game finds its console in: 0, this console's own; or one of language::Language, and 1

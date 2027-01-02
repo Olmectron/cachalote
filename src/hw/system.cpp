@@ -1440,6 +1440,25 @@ bool System::boot_disc() {
     put32(ram(0x34), bi2), put32(ram(0x38), table), put32(ram(0x3C), fst_room), put32(ram(0xF4), bi2), put32(ram(0xEC), 0x81800000);
     const u32 region = be32(ram(bi2) + 0x18);
     put32(ram(0xCC), region == 2 ? 1 : 0);
+    if (wii && !same && !disc->installed && video_prefs.preset(disc->id)) {
+        // The console's menu leaves VI running even when there is no framebuffer to display.
+        // PAL60: PAL boot region, but 525 lines and a 59.94 Hz field rate. Keep the two
+        // concepts separate. Do not select a framebuffer or force progressive scan.
+        const bool european = wii_video::european(disc->id[3]);
+        const bool fifty = european && !video_prefs.e60(disc->id[3]);
+        put32(ram(0xCC), european ? 1 : 0);
+        // VTR, DCR, HTR0/1, VTO/E and blanking. Timing values documented in YAGCD 5.3.
+        static constexpr u16 hz60[] = {0x0F06,0x0001,0x4769,0x01AD,0x02EA,0x5140,0x0003,0x0018,0x0002,0x0019,0x410C,0x410C,0x40ED,0x40ED};
+        static constexpr u16 hz50[] = {0x11F5,0x0101,0x4B6A,0x01B0,0x02F8,0x5640,0x0001,0x0023,0x0000,0x0024,0x4D2B,0x4D6D,0x4D8A,0x4D4C};
+        static_assert(sizeof hz60 == sizeof hz50);
+        memcpy(vi, fifty ? hz50 : hz60, sizeof hz60);
+        vi[0x18] = fifty ? 0x1139 : 0x1107;
+        vi[0x19] = fifty ? 0x01B1 : 0x01AE;
+        vi[0x1A] = 0x1001, vi[0x1B] = 1;
+        vi[0x1C] = vi[0x1D] = vi[0x1E] = vi[0x1F] = 1;
+        vi[0x24] = 0x2850, vi[0x25] = 0x0100;
+        schedule(E_VIDEO, vi_line_time());
+    }
     if (region == 2 && !wii) {  // the console leaves its screen on, and programs tell the TV by it: PAL's 625 lines, fifty fields
         static const u16 pal[] = {0x11F5, 0x0101, 0x4B6A, 0x01B0, 0x02F8, 0x5640, 0x0001, 0x0023, 0x0000, 0x0024};
         memcpy(vi, pal, sizeof pal);

@@ -315,7 +315,7 @@ bool Front::settings(const Game &g) {
     Cheats cheats;
     if (!g.id.empty() && !g.cafe && !g.cartridge) cheats.book.open(host.home, g.id), cheats.pack = !Textures::folders(host.home, g.id).empty();
     const int asked = settings(host, o, g.path, g.wii || g.program || g.cafe, false, g.name, [&](const u32 *over) { stage.show(nullptr, over); },
-        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe, {languages_of(g), !g.cafe && !g.cartridge && of_fifty(g.id), -1, -1, -1, g.cartridge}, g.id.empty() || g.cafe || g.cartridge ? nullptr : &cheats);
+        host.put_icon && !g.program && g.state != Game::BAD ? std::function<bool(bool)>([&](bool ask) { return to_home(g, ask); }) : nullptr, g.cafe, {languages_of(g), !g.cafe && !g.cartridge && of_fifty(g.id), -1, -1, -1, g.cartridge, g.wii && g.id.size() >= 4 ? g.id[3] : char{}}, g.id.empty() || g.cafe || g.cartridge ? nullptr : &cheats);
     fresh = true, in.held = ~0u;  // (the button that closed it isn't for what's under it)
     return asked == Menu::START && !over;
 }

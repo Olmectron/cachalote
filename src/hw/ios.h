@@ -15,6 +15,10 @@
 #include "usb.h"
 
 struct System::Ipc {
+    static bool party_fix(const System &s) {
+        return s.wii && !s.same && s.disc && !s.disc->installed && !memcmp(s.disc->id, "SUPP01", 6);
+    }
+    std::map<u32, u64> party_due;
     u32 regs[0x100]{};
     std::deque<u32> replies;  // requests answered, to hand back one at a time
     void boot_state(System &s);

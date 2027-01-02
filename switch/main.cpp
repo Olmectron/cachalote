@@ -733,6 +733,13 @@ static void read_wii_pad(int n, WiiPad &p) {
     static controls::Arm hand;
     if (joy) hand.follow(h.stick[1][0], h.stick[1][1], h.buttons & controls::L, 0.005f, h.motion), h.points = true, h.stick[1][0] = h.stick[1][1] = 0, h.buttons &= ~controls::L;
     g_players[n].wii(g_options.controls, g_options.controls.of(n, true), h, p);
+    if (p.connected && p.pointing && g_system && !g_system->same) {
+        const auto *disc = g_system->disc;
+        const bool strikers = disc && !disc->installed && !memcmp(disc->id, "R4QP01", 6);
+        if (g_options.outside(p.point_x, p.point_y)) p.pointing = false;
+        if (p.point_x >= -1.f && p.point_x <= 1.f) p.point_x = g_options.pointer_x(p.point_x, strikers);
+        if (p.point_y >= -1.f && p.point_y <= 1.f) p.point_y = g_options.pointer_y(p.point_y, strikers);
+    }
 }
 
 // ---- the list
@@ -1145,7 +1152,7 @@ static bool stop(System &s, const Picture &p, const Chosen &c, Together *others)
         else svcSleepThread(16000000);
         if (measuring && !--measuring) cost = (r.chip_showing / 100000) / 10.0f;
         if (s.joy && n++ % 2) s.joy->still();
-    }, {}, false, {s.languages(), s.disc && of_fifty(s.disc->id), (int)s.language, s.wii ? s.wide : -1, !g_quick_colors, g_cartridge}, s.disc ? &g_cheats : nullptr);
+    }, {}, false, {s.languages(), s.disc && of_fifty(s.disc->id), (int)s.language, s.wii ? s.wide : -1, !g_quick_colors, g_cartridge, s.wii && s.disc ? s.disc->id[3] : char{}, s.video_prefs.pal60, s.video_prefs.progressive, (int)s.video_prefs.init}, s.disc ? &g_cheats : nullptr);
 #ifdef DESKTOP
     pads::played(true);
 #endif
@@ -1186,6 +1193,7 @@ static std::string play(Chosen &chosen) {
     if (!s.gx->render) return "OpenGL doesn't start here.";
     // With others, what the program can see of this console is what all have
     Together *const others = chosen.together && chosen.together->what() == Together::ALIKE ? chosen.together.get() : nullptr;
+    if (s.wii && !others) s.video_prefs = {g_options.wii_pal60 != 0, g_options.wii_progressive != 0, g_options.wii_init};
     s.same = others, use_shape(s, others), s.speak(others ? others->setup().language : g_options.speaks(s.languages()));
     LOG("[game] %s%s%s; %s; on a %s, %s, %.4gx, shape %d, between %u, %s\n", chosen.title.c_str(), disc ? ", " : "", disc ? disc->id : "", name.c_str(), k_console, g_docked ? "docked" : "handheld", g_drawn / 4.0, (int)g_options.shape, g_options.between,
         chosen.together ? "with others" : "alone");

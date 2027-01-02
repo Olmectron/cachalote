@@ -62,7 +62,7 @@ std::vector<u8> System::Ipc::about(System &s, u64 from) {
 void System::Ipc::restart(System &s, u32 version) {
     LOG("[ios] the system starts again: %u\n", version);
     for (const Reading &r : reading) s.worker.wait(r.job);
-    reading.clear(), replies.clear(), devices.clear(), contents.clear(), bt = {}, usb = {}, s.at[E_USB] = NEVER, usb_look(s);
+    reading.clear(), replies.clear(), party_due.clear(), devices.clear(), contents.clear(), bt = {}, usb = {}, s.at[E_USB] = NEVER, usb_look(s);
     starting = version, s.schedule(E_IPC, s.hz() / 20);
 }
 void System::Ipc::event(System &s) {
@@ -75,6 +75,12 @@ void System::Ipc::event(System &s) {
     }
     if (control & 4) return s.schedule(E_IPC, s.hz() / 20000);  // the last answer wasn't seen yet
     if (replies.empty()) return;
+    // Keep FIFO order if another device wakes IPC before a deferred reply is due.
+    if (auto due = party_due.find(replies.front()); due != party_due.end()) {
+        const u64 now = s.time();
+        if (now < due->second) return s.schedule(E_IPC, due->second - now);
+        party_due.erase(due);
+    }
     regs[2] = replies.front(), replies.pop_front(), control |= 4;
     if (control & 0x10) flags |= 0x40000000;
     s.irq(INT_IPC, flags & regs[13]);
@@ -94,6 +100,16 @@ void System::Ipc::answer(System &s, u32 a, s32 result, u32 us) {
     static const bool tell = getenv("IOS");
     if (tell) LOG("[ios] %08x: %d\n", a, result);
     u8 *m = s.ram(a);
+    if (s.frames > 0 && s.frames < 12000 && party_fix(s)) {
+        const u32 command = be32(m), op = be32(m + 12);
+        const auto device = devices.find(be32(m + 8));
+        const bool fs = command == 6 && device != devices.end() && device->second.name == "/dev/fs";
+        const bool create = fs && (op == 3 || op == 9) && result == 0;
+        if ((result == -106 && (command == 1 || fs)) || create)
+            party_due[a] = s.time() + s.hz() / 500;
+        // A successful rename commits the save. Delay only the reply, in emulated time.
+        if (fs && op == 8 && result == 0) party_due[a] = s.time() + s.hz() / 40;
+    }
     put32(m + 8, be32(m)), put32(m, 8), put32(m + 4, result);
     replies.push_back(a);
     s.schedule(E_IPC, s.hz() / 1000000 * us);

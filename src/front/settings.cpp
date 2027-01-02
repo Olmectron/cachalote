@@ -6,12 +6,13 @@
 #include "gameboy.h"
 #include "screens.h"
 #include "../input/mic.h"
+#include "../input/wii_video.h"
 #include "../louder.h"
 
 using namespace controls;
 enum { R_LOG = -2, R_FPS = 0, R_RESOLUTION, R_STATS, R_HOME, R_ALL, R_USUAL, R_HANDHELD, R_DOCKED, R_SMALLER, R_FILTER, R_BETWEEN, R_QUICK, R_SLANTED, R_LAYOUT, R_NEXT, R_MIRRORED, R_UNHEARD, R_SHAPE, R_AROUND, R_PLAYER, R_CARTRIDGE, R_REMOTES, R_MOTORS, R_MIC, R_VOLUME, R_UPRIGHT, R_LEFT, R_OWN, R_LINKED, R_ARRANGE,
-       R_KIND, R_HELD, R_ACTION, R_STICK, R_HALF, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_VSYNC, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE,
-       R_PACK, R_DUMP, R_CHEATS, R_PAK, R_PLUG, R_SEARCH, R_CODE, R_S_TYPE, R_S_NUMBER, R_S_FIRST, R_S_ANY, R_S_EQUAL, R_S_CHANGED, R_S_SAME, R_S_MORE, R_S_LESS, R_S_NEW, R_PLACE };
+       R_KIND, R_HELD, R_ACTION, R_STICK, R_HALF, R_KIND_USUAL, R_MOTION, R_TOUCH, R_MOUSE, R_MOVE, R_LINK_TOUCH, R_LINK_MOVE, R_SPEED, R_IR_TOP, R_IR_SIDE, R_IR_LOSS, R_LINK, R_WAY, R_SKIP, R_PATIENT, R_EXACT, R_VSYNC, R_CAFE, R_CAFE_SWAPPED, R_LANGUAGE,
+       R_PACK, R_DUMP, R_CHEATS, R_PAL60, R_PROGRESSIVE, R_BOOTVI, R_PAK, R_PLUG, R_SEARCH, R_CODE, R_S_TYPE, R_S_NUMBER, R_S_FIRST, R_S_ANY, R_S_EQUAL, R_S_CHANGED, R_S_SAME, R_S_MORE, R_S_LESS, R_S_NEW, R_PLACE };
 constexpr int k_next = ACTIONS;  // Menu::asking, of the button for the next layout
 // A Wii U's two screens, by where they're seen
 static constexpr Options::Screens Options::*k_cafe[] = {&Options::cafe, &Options::cafe_with, &Options::cafe_there};
@@ -51,6 +52,12 @@ Kind Menu::shown() const {  // the first player's, unless another was asked for
 u32 Menu::advances() const { return wii || began.cartridge || !k_gba ? 0 : std::popcount(o.plan(false).mask(JoyPlan::HERE)); }
 
 bool Menu::late(int what) const {
+    if (what == R_PAL60 || what == R_PROGRESSIVE || what == R_BOOTVI) {
+        if (!playing || !wii || cafe || alike || !began.wii_region) return false;
+        if (what == R_PAL60) return wii_video::european(began.wii_region) && began.pal60 >= 0 && began.pal60 != (int)o.wii_pal60;
+        if (what == R_BOOTVI) return began.wii_init >= 0 && began.wii_init != (int)o.wii_init;
+        return began.progressive >= 0 && began.progressive != (int)o.wii_progressive;
+    }
     const int was = what == R_LANGUAGE ? began.language : what == R_SHAPE ? began.wide : what == R_EXACT ? began.exact : -1;
     return playing && was >= 0 && was != (what == R_LANGUAGE ? (int)o.speaks(began.languages) : what == R_SHAPE ? (int)o.wide(true) : (int)o.exact);
 }
@@ -130,6 +137,12 @@ std::vector<Menu::Row> Menu::rows() const {
             }
             if (wii) add("Picture shape", o.wide(true) ? "16:9" : "4:3", R_SHAPE, 0, "The television the game is told there is. At 16:9 most show more at the sides.");
             else add("Picture shape", o.shape == Options::MORE ? "16:9, more at the sides" : o.shape == Options::STRETCHED ? "16:9, stretched" : "4:3", R_SHAPE, 0, "More at the sides: scenes are drawn wider, and the score and the menus keep their form. Some games leave things out there. Stretched is for those with a wide picture of their own.");
+            if (wii && began.wii_region && !alike) {
+                if (wii_video::european(began.wii_region))
+                    add("PAL60 (EuRGB60)", on(o.wii_pal60), R_PAL60, 0, "Ask PAL games for 60 Hz. For 50 Hz, turn this and Progressive scan off. The game chooses its video mode at startup.");
+                add("Video at boot", o.wii_init == 1 ? "On" : o.wii_init == 2 ? "Off" : "Auto", R_BOOTVI, 0, "Start with the Wii video interface active. Auto uses the game profile. Off uses the original startup. Restart the game to apply.");
+                add("Progressive scan", on(o.wii_progressive), R_PROGRESSIVE, 0, "Ask for 480p if supported. Turn this off to test interlaced video. Takes effect at the next start.");
+            }
             const std::string a = around::name(o.around);
             add("Around the picture", a.empty() ? "None" : a, R_AROUND, 0, "A picture of yours, from the card's cachalote/pictures. If it has a hole, or a rectangle of one color, the game goes there; if not, it's seen at the sides. Not with Game Boy Advances on this screen.");
             break;
@@ -198,6 +211,13 @@ std::vector<Menu::Row> Menu::rows() const {
             add("Moving points", on(c.motion_points), R_MOVE, 0, "Moving the controller, or the console, moves where it points. The button for the pointer's middle puts it back there.");
             add("Touch points, on Toronja Link", on(c.link_touch), R_LINK_TOUCH, 0, "The other console's touch screen points.");
             add("Moving points, on Toronja Link", on(c.link_motion), R_LINK_MOVE, 0, "Moving the other console moves where it points.");
+            if (!cafe && !alike) {
+                static const char *const reach[] = {"Auto", "Original", "+20%", "+40%", "+60%", "+80%"};
+                static const char *const sides[] = {"Auto", "Original", "+20%", "+40%", "+50%"};
+                add("IR side reach", sides[o.ir_side], R_IR_SIDE, 0, "Extend left and right for motion and stick. Auto uses +50% in European Mario Strikers only.");
+                add("IR off-screen", o.ir_loss ? "On" : "Off", R_IR_LOSS, 0, "Simulate losing the sensor bar at the last 2% of either axis. Move back towards the center to recover. Games decide how to react.");
+                add("IR top reach", reach[o.ir_top], R_IR_TOP, 0, "Extend the upper limit for both motion and stick. Auto uses +80% in European Mario Strikers and the original range elsewhere.");
+            }
             add("How fast it points", std::to_string(c.speed) + "%", R_SPEED, 0, "More takes less moving.");
             break;
         }
@@ -265,7 +285,7 @@ const ui::Screen &Menu::screen() {
         if (asking >= 0 && (x.what == R_ACTION ? asking == x.which : x.what == R_NEXT)) to.colour = ui::S_WARN;
         s.rows.push_back(to);
     }
-    const bool again = !alike && (late(R_LANGUAGE) || late(R_SHAPE) || late(R_EXACT));
+    const bool again = !alike && (late(R_LANGUAGE) || late(R_SHAPE) || late(R_EXACT) || late(R_PAL60) || late(R_PROGRESSIVE) || late(R_BOOTVI));
     if (playing) {
         s.buttons = {"Back to the game"};
         if (again) s.buttons.push_back(sure == ~1 ? "A again: start" : "Start it again");
@@ -306,6 +326,12 @@ void Menu::change(const Row &r, int by) {
     Settings &c = o.controls;
     const Kind k = shown();
     switch (r.what) {
+        case R_PAL60: o.wii_pal60 ^= 1; break;
+        case R_BOOTVI: turn(o.wii_init, by, 3); break;
+        case R_PROGRESSIVE: o.wii_progressive ^= 1; break;
+        case R_IR_SIDE: turn(o.ir_side, by, 5); break;
+        case R_IR_LOSS: turn(o.ir_loss, by, 2); break;
+        case R_IR_TOP: turn(o.ir_top, by, 6); break;
         case R_FPS: o.show_fps ^= 1; break;
         case R_RESOLUTION: o.show_size ^= 1; break;
         case R_STATS: o.show_stats ^= 1; break;
