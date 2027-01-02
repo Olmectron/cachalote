@@ -140,7 +140,49 @@ static void check_preset(const char *id, u32 bi2, bool e60, unsigned lines, unsi
     s->run_frame();
     assert(seen);
 }
+static void test_party(){
+    auto s=std::make_unique<System>(true);
+    auto &io=*s->ipc;
+    TestDisc eu("SUPP01"), us("SUPE01"), other("RSPP01");
+    Shared shared;
+    s->disc=&us; assert(!io.party_fix(*s));
+    s->disc=&other; assert(!io.party_fix(*s));
+    s->disc=&eu; s->same=&shared; assert(!io.party_fix(*s));
+    s->same=nullptr; assert(io.party_fix(*s));
+    s->frames=435;
+    const u32 a=0x5000,b=0x5100;
+    put32(s->ram(a),1);
+    io.answer(*s,a,-106);
+    io.answer(*s,b,0);
+    assert(io.party_due.count(a) && !io.party_due.count(b));
+    io.event(*s);
+    assert(io.replies.size()==2 && !(io.regs[1]&4));
+    s->cpu.now+=s->hz()/500;
+    io.event(*s);
+    assert(io.replies.size()==1 && io.regs[2]==a && io.party_due.empty());
+    assert((s32)be32(s->ram(a)+4)==-106);
+    io.regs[1]=0;
+    io.event(*s);
+    assert(io.regs[2]==b && io.replies.empty());
+    io.regs[1]=0;
+    io.devices[4]={"/dev/fs"};
+    put32(s->ram(a),6); put32(s->ram(a)+8,4); put32(s->ram(a)+12,8);
+    io.answer(*s,a,0);
+    assert(io.party_due.at(a)==s->time()+s->hz()/40);
+    s->cpu.now+=s->hz()/50;
+    io.event(*s);
+    assert(!io.replies.empty());
+    s->cpu.now+=s->hz()/200;
+    io.event(*s);
+    assert(io.replies.empty() && io.party_due.empty() && be32(s->ram(a)+4)==0);
+    s->frames = 12000;
+    put32(s->ram(a),1);
+    io.answer(*s,a,-106);
+    assert(io.party_due.empty());
+    puts("OK: Wii Party timing, ordering and return codes");
+}
 int main() {
+    test_party();
     for (bool e60 : {true,false}) {
         unsigned lines = e60 ? 525u : 625u;
         check_preset("RSPP01",2,e60,lines,1,false,true);
